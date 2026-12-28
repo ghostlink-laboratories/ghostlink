@@ -89,8 +89,11 @@ pub fn read_price(account: &AccountInfo, expected_feed_id: &[u8; 32], max_age_se
         publish_time >= clock.unix_timestamp.saturating_sub(max_age_secs.into()),
         PocketError::StaleOracle
     );
-    // Solana's own slot clock, in case its unix timestamp drifts. The
-    // receiver records the current slot, so a posted slot is never ahead.
+    // The receiver stores the slot it wrote the account in. This proves only
+    // that the account was written recently, on a count that does not depend
+    // on the unix clock. It says nothing about when the price was published:
+    // an older price written just now passes here, and the check above is
+    // the one that limits its age.
     require!(
         clock.slot.saturating_sub(posted_slot) <= u64::from(max_age_secs) * ORACLE_SLOTS_PER_SEC,
         PocketError::StaleOracle

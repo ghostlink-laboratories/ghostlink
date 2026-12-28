@@ -29,8 +29,8 @@ pub const MAX_OWNER_PROOF_SECS: i64 = 3_600;
 /// The range an owner may choose `Policy::max_price_age_secs` from.
 pub const MIN_PRICE_AGE_SECS: u16 = 10;
 pub const MAX_PRICE_AGE_SECS: u16 = 300;
-/// The same age on Solana's own slot clock, as a second limit: ten slots a
-/// second, so it holds down to 100 ms a slot.
+/// A second limit, on how long ago the price account was written: ten slots
+/// for each second of the allowed age, so it holds down to 100 ms a slot.
 pub const ORACLE_SLOTS_PER_SEC: u64 = 10;
 /// The widest Pyth confidence interval accepted, in basis points of the price.
 pub const MAX_ORACLE_CONF_BPS: u64 = 100;
