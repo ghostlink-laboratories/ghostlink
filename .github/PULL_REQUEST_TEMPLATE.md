@@ -12,6 +12,7 @@ Never include secrets, real keypairs, private RPC URLs or .env contents.
 <!-- Commands you ran and their results. Name the revision. Say what the evidence does not cover. -->
 
 - [ ] `pnpm -r build && pnpm -r typecheck && pnpm -r test`
+- [ ] Scripts, if `scripts/` changed: `pnpm test:scripts` on Linux or WSL
 - [ ] Rust, if programs changed: `bash scripts/build-programs.sh && bash scripts/test-programs.sh`
 - [ ] Circuits, if circuits changed: proving and verifying keys regenerated together on a development branch
 
@@ -24,4 +25,4 @@ Never include secrets, real keypairs, private RPC URLs or .env contents.
 - [ ] Conventional Commit messages (`feat:`, `fix:`, `docs:`, `test:`, `chore:`)
 - [ ] Regression test added for any authorization, funds or persistence change
 - [ ] Docs updated where behaviour changed
-- [ ] No secrets, keys, private application source or brand assets
+- [ ] No secrets, keys, private application source or brand assets, in **any** commit: `bash scripts/check-source-scope.sh` passes ([why, and how to fix it](https://github.com/Ghostlink-Labs/ghostlink/blob/main/CONTRIBUTING.md#files-ci-refuses))

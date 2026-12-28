@@ -6,8 +6,8 @@ GhostLink is experimental software for local development and test networks. Its 
 
 Report vulnerabilities privately. Never use a public issue, pull request or discussion.
 
-1. Use [private vulnerability reporting](https://github.com/Ghostlink-Labs/ghostlink/security/advisories/new) in this repository's Security tab when it is available.
-2. If it is not, open an issue titled **"Private security contact request"** with no details, and a maintainer will arrange a private channel.
+1. Use [private vulnerability reporting](https://github.com/Ghostlink-Labs/ghostlink/security/advisories/new): Security tab → "Report a vulnerability". Only the maintainers can read it, and you can discuss the fix there.
+2. If that page does not work for you, open an issue titled **"Private security contact request"** with no details, and a maintainer will arrange a private channel.
 
 Include the affected revision, the component, expected and observed behaviour, and a minimal reproduction on a local validator with disposable keys. Never include live secrets. Do not test against other people's deployments, pockets or funds.
 
@@ -16,4 +16,6 @@ Include the affected revision, the component, expected and observed behaviour, a
 - The `main` branch: programs, circuits, SDKs, verifier, reference services and scripts. Report against the latest commit.
 - The hosted devnet demonstration at app.ghostlink.software is operated separately and runs an earlier protocol version with test tokens. Report problems with it the same way, and do not disrupt shared infrastructure or other users.
 
-There is no security response SLA and no bug bounty yet.
+We aim for a first reply within three working days and tell you what we found and when we expect a fix. That is an aim, not a guarantee: the project is small. There is no bug bounty yet. Please give us a reasonable time to fix the problem before you publish it; we credit you in the advisory if you want that.
+
+Advisories in our dependencies are public already, so an ordinary issue is fine for those. The [`dependency-audit`](.github/workflows/dependency-audit.yml) workflow checks for them every day.

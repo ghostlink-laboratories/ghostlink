@@ -1,0 +1,74 @@
+name: Starter task
+description: A small, well-described piece of work for someone new to the code. Usually written by a maintainer or regular contributor.
+labels: ["good first issue", "help wanted"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A good starter task can be done in an evening, touches one package and does not change who can move funds, what a proof binds or an account layout. Write it for someone who has never seen this repository.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What should be true when it is done
+      description: One or two sentences, from the point of view of the person who benefits.
+    validations:
+      required: true
+  - type: textarea
+    id: background
+    attributes:
+      label: Background
+      description: Why it matters, and any word a newcomer would not know. Link the doc that explains it.
+    validations:
+      required: true
+  - type: textarea
+    id: where
+    attributes:
+      label: Where to look
+      description: The files and functions to start from, and an existing test or change to copy the style of.
+      placeholder: |
+        - `packages/sdk/src/errors.ts`: the error texts
+        - `packages/sdk/test/sdk.test.ts`: a similar test
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: Checks a reviewer can tick off, including the test that proves it.
+      value: |
+        - [ ]
+        - [ ] A test that fails without the change
+        - [ ] The commands below pass
+    validations:
+      required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: Commands to run
+      description: The shortest set that proves it works. See "Which checks to run" in CONTRIBUTING.md.
+      render: bash
+      value: |
+        pnpm install --frozen-lockfile
+        pnpm --filter <package>... build
+        pnpm --filter <package> test
+    validations:
+      required: true
+  - type: dropdown
+    id: needs
+    attributes:
+      label: What you need installed
+      options:
+        - Node and pnpm only (any operating system)
+        - The Solana programs toolchain (Linux, WSL or the development container)
+        - The circuits toolchain (circom)
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Not part of this task
+      description: What to leave alone, so the change stays small.
+  - type: markdown
+    attributes:
+      value: |
+        **Want to do it?** Leave a comment so that nobody does the same work twice, then open a pull request when you are ready; you do not have to wait for an answer. Ask anything here or in [Discussions](https://github.com/Ghostlink-Labs/ghostlink/discussions).
