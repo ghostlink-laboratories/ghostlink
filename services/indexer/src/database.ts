@@ -21,6 +21,10 @@ export interface Scan { upperSlot: number;
   positions: Record<string, { until?: string; before?: string; previous?: { signature: string; slot: number }; done: boolean }> }
 const spoolTables = ["pending", "members", "scanned", "edges"] as const;
 type SpoolTable = typeof spoolTables[number];
+/** What the signature lists said about a transaction is sealed: whether it failed decides if it is read at all. */
+const PENDING_TABLE = `CREATE TABLE pending (signature TEXT PRIMARY KEY, slot INTEGER NOT NULL, data BLOB NOT NULL) STRICT;
+          CREATE INDEX pending_slot ON pending(slot);`;
+type Listed = Pick<Pending, "slot" | "failed">;
 const emptyCounts = () => ({ pending: 0, members: 0, scanned: 0, edges: 0 });
 export interface Pending { signature: string; slot: number; failed: boolean; programs: string[] }
 type RecordKind = "registry" | "census" | "pocket" | "activity";
@@ -57,8 +61,7 @@ export class IndexerDatabase {
         if (fresh) {
           db.exec(`CREATE TABLE state (name TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;
           CREATE TABLE records (kind TEXT NOT NULL, position INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(kind,position)) STRICT, WITHOUT ROWID;
-          CREATE TABLE pending (signature TEXT PRIMARY KEY, slot INTEGER NOT NULL, failed INTEGER NOT NULL) STRICT;
-          CREATE INDEX pending_slot ON pending(slot);
+          ${PENDING_TABLE}
           CREATE TABLE members (program TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(program,signature)) STRICT, WITHOUT ROWID;
           CREATE INDEX members_signature ON members(signature);
           CREATE TABLE scanned (program TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(program,signature)) STRICT, WITHOUT ROWID;
@@ -78,8 +81,9 @@ export class IndexerDatabase {
         if (db.prepare("SELECT 1 FROM state WHERE name='snapshot'").get()) {
           throw new Error("state of an earlier indexer version; create a new state directory with initialize.js, it is rebuilt from chain history");
         }
+        if (db.prepare("SELECT 1 FROM pragma_table_info('pending') WHERE name='failed'").get()) this.#upgrade();
         // Never recreate missing hosted schema.
-        for (const columns of ["name,data FROM state", "kind,position,data FROM records", "signature,slot,failed FROM pending", "program,signature FROM members",
+        for (const columns of ["name,data FROM state", "kind,position,data FROM records", "signature,slot,data FROM pending", "program,signature FROM members",
           "program,signature FROM scanned", "older,newer FROM edges"]) db.prepare(`SELECT ${columns} LIMIT 0`).all();
         this.#load(); this.#verifySpool(); // Check identity and continuity before acquiring a lease.
         const lease = this.#get<{ token: string; until: number }>("lease");
@@ -87,6 +91,12 @@ export class IndexerDatabase {
         this.#put("lease", { token: this.#token, until: this.clock() + 90_000 });
       });
     } catch (error) { this.#storage.close(); throw error; }
+  }
+  /** Earlier versions did not seal what a scan had listed. Such a list is read again from the saved cursors; what was applied from it stays. */
+  #upgrade(): void {
+    const scan = this.#get<Scan | null>("scan"), { cursors } = this.#head();
+    this.#storage.db.exec(`DROP TABLE pending; DELETE FROM members; DELETE FROM scanned; DELETE FROM edges; ${PENDING_TABLE}`);
+    if (scan) this.#put("scan", { ...scan, nextProgram: 0, counts: emptyCounts(), positions: Object.fromEntries(scan.programs.map(p => [p, { until: cursors[p], done: false }])) } satisfies Scan);
   }
   get instanceId(): string | undefined {
     const row = this.#storage.db.prepare("SELECT value FROM metadata WHERE name='indexer-instance-v1'").get();
@@ -162,6 +172,11 @@ export class IndexerDatabase {
   #put(name: string, value: unknown): void {
     this.#storage.db.prepare("INSERT INTO state VALUES (?,?) ON CONFLICT(name) DO UPDATE SET data=excluded.data").run(name, this.#seal(value, name));
   }
+  /** What was listed about a pending transaction. */
+  #listed(row: Record<string, unknown>): Listed {
+    const listed = this.#unseal<Listed>(row.data as Uint8Array, `pending:${row.signature}`);
+    if (listed.slot !== row.slot) throw new Error("indexer pending transaction changed"); return listed;
+  }
   #record(kind: RecordKind, position: number, value: unknown): void {
     this.#storage.db.prepare("INSERT INTO records VALUES (?,?,?)").run(kind, position, this.#seal(value, `${kind}:${position}`));
   }
@@ -234,11 +249,11 @@ export class IndexerDatabase {
         scan.counts.scanned++;
         // Keep pagination progress even for transactions newer than this cycle's fixed chain head.
         if (info.slot <= scan.upperSlot) {
-          const prior = this.#storage.db.prepare("SELECT slot,failed FROM pending WHERE signature=?").get(info.signature);
-          if (prior && (prior.slot !== info.slot || Boolean(prior.failed) !== (info.err !== null))) throw new Error("conflicting indexer transaction evidence");
+          const row = this.#storage.db.prepare("SELECT signature,slot,data FROM pending WHERE signature=?").get(info.signature), prior = row && this.#listed(row), failed = info.err !== null;
+          if (prior && (prior.slot !== info.slot || prior.failed !== failed)) throw new Error("conflicting indexer transaction evidence");
           if (!prior) {
             if (pendingCount++ >= this.maximumPending) throw new Error("indexer pending history capacity exhausted");
-            this.#storage.db.prepare("INSERT INTO pending VALUES (?,?,?)").run(info.signature, info.slot, info.err === null ? 0 : 1);
+            this.#storage.db.prepare("INSERT INTO pending VALUES (?,?,?)").run(info.signature, info.slot, this.#seal({ slot: info.slot, failed } satisfies Listed, `pending:${info.signature}`));
             scan.counts.pending++;
           }
           this.#storage.db.prepare("INSERT INTO members VALUES (?,?)").run(program, info.signature);
@@ -257,17 +272,17 @@ export class IndexerDatabase {
   next(limit: number): Pending[] {
     this.assertOwned(); const scan = this.scan();
     if (!scan || scan.nextProgram !== scan.programs.length) return [];
-    let rows = this.#storage.db.prepare("SELECT signature,slot,failed FROM pending ORDER BY slot LIMIT ?").all(limit + 1);
+    let rows = this.#storage.db.prepare("SELECT signature,slot,data FROM pending ORDER BY slot LIMIT ?").all(limit + 1);
     if (rows.length > limit) {
       // Order needs whole slots: leave the last one for later, or take all of it if it is the only one.
       const last = rows.at(-1)!.slot!, whole = rows.filter(row => row.slot !== last);
-      rows = whole.length ? whole : this.#storage.db.prepare("SELECT signature,slot,failed FROM pending WHERE slot=? LIMIT ?").all(last, this.maximumSlot + 1);
+      rows = whole.length ? whole : this.#storage.db.prepare("SELECT signature,slot,data FROM pending WHERE slot=? LIMIT ?").all(last, this.maximumSlot + 1);
       if (rows.length > this.maximumSlot) throw new Error("indexer slot exceeds bounded ordering capacity");
     }
     const slots = new Map<number, Pending[]>();
     for (const row of rows) {
       const slot = Number(row.slot), group = slots.get(slot) ?? []; slots.set(slot, group);
-      group.push({ signature: String(row.signature), slot, failed: Boolean(row.failed),
+      group.push({ signature: String(row.signature), ...this.#listed(row),
         programs: this.#storage.db.prepare("SELECT program FROM members WHERE signature=?").all(row.signature!).map(m => String(m.program)) });
     }
     return [...slots.values()].flatMap(group => this.#ordered(group)).slice(0, limit);
