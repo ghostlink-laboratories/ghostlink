@@ -6,10 +6,13 @@
  * user sees and what the proof is made for.
  */
 import { useEffect, useRef, useState } from "react";
-import { listenForHandoffRequest, rememberDomain, webDomainStore, type HandoffLoginRequest } from "@ghostlink/sdk";
-import { toBase58 } from "@ghostlink/common";
-import { NATIVE_MINT, approveLogin, explainFailure, snapshotFor, type Failure } from "../lib/approve";
+import { listenForHandoffRequest, rememberDomain, webDomainStore, type HandoffFailureCode, type HandoffLoginRequest } from "@ghostlink/sdk";
+import { SLOT_MS_ESTIMATE } from "@ghostlink/common";
+import { approveLogin, explainFailure, snapshotFor, type Failure } from "../lib/approve";
+import { armWhenSeen } from "../lib/arming";
+import { requestFacts, type RequestFacts } from "../lib/consent";
 import { dimmed, s } from "../lib/styles";
+import { SiteReceives } from "./consent";
 import { useIdentity } from "./identity";
 import { Button, Frame, WalletPanel } from "./ui";
 
@@ -21,22 +24,21 @@ type Phase =
   | ({ kind: "failed" } & Failure)
   | { kind: "approved"; appId: string }
   | { kind: "declined" }
-  | { kind: "gave-up" };
+  | { kind: "gave-up"; code: HandoffFailureCode }
+  | { kind: "refused"; origin: string };
 
-/** A slot is about 400 ms: show durations the way a person reads them. */
-function slotsToText(slots: bigint): string {
-  const minutes = Number(slots) * 0.4 / 60;
-  if (minutes < 90) return `about ${Math.max(1, Math.round(minutes))} minutes`;
-  return `about ${Math.round(minutes / 60)} hours`;
-}
-
-/** How long the Approve button stays inactive after the request appears (against click-through tricks). */
-const ARM_DELAY_MS = 1_000;
+/** What the site was told, for the screen that ends an unfinished sign-in: all of it, so nothing is told behind the user's back. */
+export const TOLD_THE_SITE: Record<HandoffFailureCode, string> = {
+  not_completed: "that the sign-in was not completed. It was not told why",
+  unavailable: "that a service this sign-in needs is not available",
+  request_refused: "that this app does not accept its request",
+};
 
 export function Handoff() {
   const { config, client, wallet, identity, run } = useIdentity();
   const [phase, setPhase] = useState<Phase>({ kind: "starting" });
   const [request, setRequest] = useState<HandoffLoginRequest | null>(null);
+  const [facts, setFacts] = useState<RequestFacts | null>(null);
   const [armed, setArmed] = useState(false);
   const [step, setStep] = useState<string | null>(null);
   const started = useRef(false);
@@ -45,32 +47,24 @@ export function Handoff() {
     // Once per page: React's development double-mount must not start a second responder.
     if (started.current) return;
     started.current = true;
-    const responder = listenForHandoffRequest({ onRequest: (r) => { setRequest(r); setPhase({ kind: "request" }); } });
+    const responder = listenForHandoffRequest({
+      onRequest: (r) => { setRequest(r); setPhase({ kind: "request" }); },
+      onRefused: (origin) => setPhase({ kind: "refused", origin }),
+    });
     setPhase(responder.opened ? { kind: "waiting" } : { kind: "no-opener" });
   }, []);
 
-  // Arm Approve only after the request has been visible, in a focused window, for a moment:
-  // a page that opens this window under the user's pointer cannot turn a click meant for it into consent.
+  // The token's decimals and the current slot length, so the request reads in whole tokens and minutes.
   useEffect(() => {
-    if (phase.kind !== "request") return;
-    setArmed(false);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const arm = () => {
-      clearTimeout(timer);
-      if (document.visibilityState === "visible" && document.hasFocus()) timer = setTimeout(() => setArmed(true), ARM_DELAY_MS);
-      else setArmed(false);
-    };
-    arm();
-    window.addEventListener("focus", arm);
-    window.addEventListener("blur", arm);
-    document.addEventListener("visibilitychange", arm);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("focus", arm);
-      window.removeEventListener("blur", arm);
-      document.removeEventListener("visibilitychange", arm);
-    };
-  }, [phase.kind]);
+    if (!request) return;
+    let current = true;
+    void client().then((gl) => requestFacts(gl, request.claim), () => ({ decimals: null, slotMs: SLOT_MS_ESTIMATE }))
+      .then((found) => { if (current) setFacts(found); });
+    return () => { current = false; };
+  }, [request, client]);
+
+  // Only once the request is on screen as the user will approve it, so not before the facts are in.
+  useEffect(() => (phase.kind === "request" && facts ? armWhenSeen({ window, document }, setArmed) : undefined), [phase.kind, facts]);
 
   const approve = async () => {
     if (!request || !wallet || !identity || !request.open) return;
@@ -94,7 +88,7 @@ export function Handoff() {
     if (!request?.claim || !wallet) return;
     const gl = await run("Starting…", client);
     if (!gl) return;
-    const done = await run("Taking a snapshot of your balance (about a minute until it can be proved)…", async () => {
+    const done = await run("Taking a snapshot of your balance (up to a minute until it can be proved)…", async () => {
       await gl.snapshot(snapshotFor(wallet.publicKey, request.claim!.mint));
       await gl.witness({ identity: identity!, wallet: wallet.publicKey, mint: request.claim!.mint, wait: { timeoutMs: 240_000 } });
       return true;
@@ -108,6 +102,15 @@ export function Handoff() {
       <Frame title="Nothing to approve">
         <p>This page answers sign-in requests from other sites. Open it with a site&apos;s sign-in button.</p>
         <p><a href="/">Go to {config.appName}</a></p>
+      </Frame>
+    );
+  }
+  if (phase.kind === "refused") {
+    return (
+      <Frame title="Request refused">
+        <p>This app refused what <strong style={s.code}>{phase.origin}</strong> asked for: a balance check set up
+          in a way that could point to your wallet. Nothing about you was sent. The site was told only {TOLD_THE_SITE.request_refused}.</p>
+        <p>You can close this window.</p>
       </Frame>
     );
   }
@@ -126,11 +129,12 @@ export function Handoff() {
   if (phase.kind === "declined" || phase.kind === "gave-up") {
     return (
       <Frame title={phase.kind === "declined" ? "Declined" : "Not signed in"}>
-        <p>{site.host} was told {phase.kind === "declined" ? "that you declined" : "that the sign-in did not complete"}. You can close this window.</p>
+        <p>{site.host} was told {phase.kind === "declined" ? "that you declined" : TOLD_THE_SITE[phase.code]}. You can close this window.</p>
       </Frame>
     );
   }
 
+  if (!facts) return <Frame title="Sign-in request"><p>Reading the request…</p></Frame>;
   const claim = request.claim;
   const ready = Boolean(wallet && identity) && config.problems.length === 0;
   const canApprove = ready && armed && request.open;
@@ -142,27 +146,17 @@ export function Handoff() {
       {site.protocol === "http:" && <p style={s.note}>This site uses an unencrypted local address. Expect this only while developing.</p>}
       <p style={s.muted}>Check the address. Only approve if it is the site you were using.</p>
 
-      <section style={s.section} aria-labelledby="shares-heading">
-        <h2 id="shares-heading" style={s.h2}>The site will receive</h2>
-        <ul style={s.list}>
-          <li>An ID that only this site sees. It is the same each time you sign in here, and different on every other site.</li>
-          {claim && <li>Proof that your wallet held at least <strong>{claim.threshold.toString()}</strong> base units of
-            token <span style={s.code}>{toBase58(claim.mint) === NATIVE_MINT ? "SOL" : toBase58(claim.mint)}</span> in
-            a snapshot taken within {slotsToText(claim.maxAgeSlots)} before this sign-in.</li>}
-          <li>A sign-in that lasts {slotsToText(granted)}.</li>
-        </ul>
-        <p style={s.muted}>It will not receive your wallet address or anything that links your accounts on different sites.</p>
-      </section>
+      <SiteReceives claim={claim} sessionSlots={granted} facts={facts} />
 
-      {phase.kind !== "failed" && <WalletPanel />}
+      {phase.kind !== "failed" && <WalletPanel register={false} />}
 
       {phase.kind === "failed" && (
         <div role="alert" style={s.error}>
           <p style={{ marginTop: 0 }}>{phase.message}</p>
           <div style={s.row}>
             <Button onClick={() => setPhase({ kind: "request" })}>Try again</Button>
-            {phase.canSnapshot && claim && <Button secondary onClick={() => void snapshot()}>Take a new snapshot</Button>}
-            <Button secondary onClick={() => { request.fail(phase.code); setPhase({ kind: "gave-up" }); }}>Give up</Button>
+            {phase.canSnapshot && claim && <Button secondary onClick={() => void snapshot()}>Take a new, public snapshot</Button>}
+            <Button secondary onClick={() => { request.fail(phase.code); setPhase({ kind: "gave-up", code: phase.code }); }}>Give up</Button>
           </div>
         </div>
       )}
