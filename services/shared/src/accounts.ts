@@ -2,10 +2,22 @@ import { sha256 } from "@noble/hashes/sha256";
 import { PublicKey, type AccountInfo } from "@solana/web3.js";
 import type { Policy } from "@ghostlink/common";
 import { BorshWriter } from "./borsh.js";
-import { CENSUS, POCKET, writePolicy } from "./instructions.js";
+import { CENSUS, POCKET, REGISTRY, writePolicy } from "./instructions.js";
 
 const POCKET_DISC = sha256(new TextEncoder().encode("account:PocketV3")).subarray(0, 8);
 const CENSUS_CONFIG_DISC = sha256(new TextEncoder().encode("account:Config")).subarray(0, 8);
+const BINDING_DISC = sha256(new TextEncoder().encode("account:Binding")).subarray(0, 8);
+/** Discriminator, leaf_index u64, commitment, slot u64. */
+export const BINDING_ACCOUNT_SIZE = 56;
+
+/** A wallet's registration as the registry stores it. The program creates it once and never changes or closes it. */
+export function readBindingAccount(info: AccountInfo<Uint8Array> | null, expectedProgram = REGISTRY): { leafIndex: bigint; commitment: Uint8Array; slot: bigint } {
+  if (!info || info.executable || !info.owner.equals(expectedProgram) || info.data.length !== BINDING_ACCOUNT_SIZE ||
+    !BINDING_DISC.every((b, i) => info.data[i] === b)) throw new Error("not a registry binding account");
+  const data = Buffer.from(info.data);
+  return { leafIndex: data.readBigUInt64LE(8), commitment: Uint8Array.from(data.subarray(16, 48)), slot: data.readBigUInt64LE(48) };
+}
+
 /** Discriminator, fee_lamports u64, bump u8. */
 export const CENSUS_CONFIG_SIZE = 17;
 

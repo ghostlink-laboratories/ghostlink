@@ -9,8 +9,10 @@
  * event only when its rightful program emitted it at the top level.
  */
 import { sha256 } from "@noble/hashes/sha256";
+import type { VersionedTransactionResponse } from "@solana/web3.js";
 import bs58 from "bs58";
 import { DEPLOYMENT } from "./deployment.js";
+import { disc } from "./instructions.js";
 
 export function eventDisc(name: string): Uint8Array {
   return sha256(new TextEncoder().encode(`event:${name}`)).subarray(0, 8);
@@ -260,8 +262,10 @@ export const EVENT_EMITTER: Record<GhostLinkEvent["kind"], string> = {
   PositionWrittenOff: DEPLOYMENT.pocketProgram,
 };
 
-const INVOKE = /^Program (\S+) invoke \[(\d+)\]$/;
-const FINISH = /^Program (\S+) (success$|failed:.*$)/;
+// Program ids are base58. The runtime prefixes everything a program writes ("Program log: ...",
+// "Program data: ..."), so a program that logs "success" or "invoke [2]" never matches these.
+const INVOKE = /^Program ([1-9A-HJ-NP-Za-km-z]+) invoke \[(\d+)\]$/;
+const FINISH = /^Program ([1-9A-HJ-NP-Za-km-z]+) (success$|failed:.*$)/;
 const DATA = /^Program data: (.+)$/;
 
 /**
@@ -306,4 +310,150 @@ export function decodeLogs(logs: string[]): GhostLinkEvent[] {
 /** Wraps event lines in the invoke/success frame a real transaction has (tests, simulations). */
 export function frameAsProgramLogs(programId: string, lines: string[]): string[] {
   return [`Program ${programId} invoke [1]`, ...lines, `Program ${programId} success`];
+}
+
+/**
+ * The line the runtime writes when a transaction's log outgrew its buffer.
+ * Text a program logs is always prefixed, so only the runtime can write
+ * exactly this. Lines before it are whole; lines after it can have gaps.
+ */
+export const LOG_TRUNCATED = "Log truncated";
+const MAX_LOG_LINES = 2048, MAX_LOG_BYTES = 64 * 1024;
+const PROGRAMS: ReadonlySet<string> = new Set([DEPLOYMENT.registryProgram, DEPLOYMENT.censusProgram, DEPLOYMENT.pocketProgram]);
+
+/** One top-level instruction to a GhostLink program, with its accounts resolved. */
+export interface GhostLinkInstruction { program: string; accounts: string[]; data: Uint8Array }
+/** `events` is null when the transaction's log ended before this instruction's lines were complete. */
+export interface InstructionRecord { instruction: GhostLinkInstruction; events: GhostLinkEvent[] | null }
+
+/**
+ * The top-level instructions that call a GhostLink program. Every GhostLink
+ * instruction refuses to run through another program, so a transaction with
+ * none of these did nothing to GhostLink, whatever its log says.
+ */
+export function ghostLinkInstructions(tx: Pick<VersionedTransactionResponse, "transaction" | "meta">): GhostLinkInstruction[] {
+  const message = tx.transaction?.message;
+  if (!message || !Array.isArray(message.staticAccountKeys) || !Array.isArray(message.compiledInstructions)) throw new Error("transaction message unavailable");
+  const keys = message.staticAccountKeys, loaded = tx.meta?.loadedAddresses, out: GhostLinkInstruction[] = [];
+  for (const instruction of message.compiledInstructions) {
+    // The runtime only accepts program ids among the static keys, never from a lookup table.
+    const program = keys[instruction.programIdIndex]?.toBase58();
+    if (!program) throw new Error("transaction instruction names an unknown program");
+    if (!PROGRAMS.has(program)) continue;
+    const all = [...keys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
+    out.push({ program, data: instruction.data, accounts: instruction.accountKeyIndexes.map(index => {
+      const key = all[index]; if (!key) throw new Error("transaction instruction names an unknown account");
+      return key.toBase58();
+    }) });
+  }
+  return out;
+}
+
+/**
+ * Pairs each GhostLink instruction with the events it logged. A log the
+ * runtime cut short, or one too large to read, yields null for the
+ * instructions it no longer covers; any other gap or contradiction throws.
+ */
+export function readTransaction(tx: Pick<VersionedTransactionResponse, "transaction" | "meta">): InstructionRecord[] {
+  const instructions = ghostLinkInstructions(tx);
+  if (!instructions.length) return [];
+  const { frames, complete } = readFrames(tx.meta?.logMessages);
+  if (frames.length > instructions.length || (complete && frames.length !== instructions.length) ||
+    frames.some((frame, i) => frame.program !== instructions[i]!.program)) throw new Error("transaction logs do not match its instructions");
+  return instructions.map((instruction, i) => ({ instruction, events: frames[i]?.events ?? null }));
+}
+
+/** The complete top-level GhostLink frames of a log, in order. */
+export function readFrames(logs: unknown): { frames: { program: string; events: GhostLinkEvent[] }[]; complete: boolean } {
+  if (!Array.isArray(logs) || logs.some(line => typeof line !== "string")) throw new Error("transaction logs unavailable");
+  const frames: { program: string; events: GhostLinkEvent[] }[] = [], stack: string[] = [];
+  let events: GhostLinkEvent[] = [], bytes = 0;
+  for (const [index, line] of (logs as string[]).entries()) {
+    if (line === LOG_TRUNCATED || index >= MAX_LOG_LINES || (bytes += Buffer.byteLength(line)) > MAX_LOG_BYTES) return { frames, complete: false };
+    const invoke = INVOKE.exec(line);
+    if (invoke) {
+      if (Number(invoke[2]) !== stack.length + 1) throw new Error("transaction logs have inconsistent invocation depth");
+      if (!stack.length) events = [];
+      stack.push(invoke[1]!); continue;
+    }
+    const finish = FINISH.exec(line);
+    if (finish) {
+      if (stack.pop() !== finish[1] || (!stack.length && finish[2] !== "success")) throw new Error("transaction logs have inconsistent invocation boundaries");
+      if (!stack.length && PROGRAMS.has(finish[1]!)) frames.push({ program: finish[1]!, events });
+      continue;
+    }
+    if (stack.length !== 1 || !PROGRAMS.has(stack[0]!) || !line.startsWith("Program data: ")) continue;
+    const encoded = line.slice("Program data: ".length), payload = Buffer.from(encoded, "base64");
+    const event = payload.toString("base64") === encoded ? decodeEventData(payload) : null;
+    if (!event || EVENT_EMITTER[event.kind] !== stack[0]) throw new Error("transaction logs contain an unknown or malformed protocol event");
+    events.push(event);
+  }
+  if (stack.length) throw new Error("transaction logs end before invocation completion");
+  return { frames, complete: true };
+}
+
+/**
+ * What a successful GhostLink instruction did, read from the instruction
+ * alone. It stands in for an event whose log line is missing; values only
+ * the program knew (amounts, prices, slots) are absent.
+ */
+export type InstructionFacts =
+  | { kind: "Registered"; wallet: string; commitment: Uint8Array; binding: string }
+  | { kind: "SnapshotTaken"; payer: string; wallet: string; holding: string; feeVault: string }
+  | { kind: "SessionOpened"; pocket: string; appId: Uint8Array; sessionExpirySlot: bigint }
+  | { kind: "Filled"; pocket: string; inMint: string; inMax: bigint; outMint: string }
+  | { kind: "ChangeProposed" | "SessionRevoked" | "ChangeExecuted" | "ChangeCanceled"; pocket: string }
+  | { kind: "SweptHome"; pocket: string; home: string };
+
+type FactReader = (accounts: string[], body: Buffer) => InstructionFacts | null;
+const pocketFact = (kind: "ChangeProposed" | "SessionRevoked" | "ChangeExecuted" | "ChangeCanceled"): [number, number, FactReader] =>
+  [2, 0, accounts => ({ kind, pocket: accounts[1]! })];
+const silent: [number, number, FactReader] = [0, 0, () => null];
+/** Instruction name -> fewest accounts, fewest argument bytes, reader. Orders and offsets as in instructions.ts. */
+const FACTS: Record<string, Record<string, [number, number, FactReader]>> = {
+  [DEPLOYMENT.registryProgram]: {
+    initialize: silent,
+    register: [3, 32, (a, body) => ({ kind: "Registered", wallet: a[1]!, commitment: Uint8Array.from(body.subarray(0, 32)), binding: a[2]! })],
+  },
+  [DEPLOYMENT.censusProgram]: {
+    initialize: silent, set_fee: silent, withdraw_fees: silent,
+    snapshot: [6, 8, a => ({ kind: "SnapshotTaken", payer: a[0]!, wallet: a[1]!, holding: a[2]!, feeVault: a[5]! })],
+  },
+  [DEPLOYMENT.pocketProgram]: {
+    fill_begin: silent,
+    // Proof 256, registry and census roots 64, domain hash 32, app id 32, mint 32, threshold and min slot 16, claim, kind, key 33, expiry.
+    open_session_v2: [2, 475, (a, body) => ({ kind: "SessionOpened", pocket: a[1]!, appId: Uint8Array.from(body.subarray(352, 384)), sessionExpirySlot: body.readBigUInt64LE(467) })],
+    fill_end: [2, 88, (a, body) => ({ kind: "Filled", pocket: a[1]!, inMint: bs58.encode(body.subarray(8, 40)), inMax: body.readBigUInt64LE(40), outMint: bs58.encode(body.subarray(48, 80)) })],
+    sweep_home: [3, 0, a => ({ kind: "SweptHome", pocket: a[1]!, home: a[2]! })],
+    propose_change: pocketFact("ChangeProposed"), execute_change: pocketFact("ChangeExecuted"),
+    cancel_change: pocketFact("ChangeCanceled"), revoke_session: pocketFact("SessionRevoked"),
+  },
+};
+const facts = Object.entries(FACTS).flatMap(([program, table]) => Object.entries(table).map(([name, entry]) => ({ program, disc: Buffer.from(disc(name)), entry })));
+
+/** Null for an instruction that logs no event. Throws for one this version does not know. */
+export function instructionFacts(instruction: GhostLinkInstruction): InstructionFacts | null {
+  const data = Buffer.from(instruction.data), known = facts.find(f => f.program === instruction.program && f.disc.equals(data.subarray(0, 8)));
+  if (!known) throw new Error("transaction calls an unknown GhostLink instruction");
+  const [accounts, bytes, read] = known.entry;
+  if (instruction.accounts.length < accounts || data.length - 8 < bytes) throw new Error("GhostLink instruction is shorter than its layout");
+  return read(instruction.accounts, data.subarray(8));
+}
+
+/**
+ * Operator-supplied logs for transactions a provider cannot return whole:
+ * a JSON object of signature -> every log line. An empty list means the
+ * operator checked the transaction and it holds nothing to record.
+ */
+export function parseLogOverrides(text: string): Map<string, GhostLinkEvent[]> {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { throw new Error("log overrides must be a JSON object"); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("log overrides must be a JSON object");
+  return new Map(Object.entries(value).map(([signature, logs]) => {
+    let bytes = 0; try { bytes = bs58.decode(signature).length; } catch { /* Refused below. */ }
+    if (bytes !== 64) throw new Error("log overrides must be keyed by transaction signature");
+    const { frames, complete } = readFrames(logs);
+    if (!complete || (Array.isArray(logs) && logs.length && !frames.length)) throw new Error("log overrides must hold a transaction's complete log");
+    return [signature, frames.flatMap(frame => frame.events)];
+  }));
 }
