@@ -1,5 +1,5 @@
 import { sha256 } from "@noble/hashes/sha256";
-import { PublicKey, type AccountInfo } from "@solana/web3.js";
+import { PublicKey, type AccountInfo, type Connection } from "@solana/web3.js";
 import type { Policy } from "@ghostlink/common";
 import { BorshWriter } from "./borsh.js";
 import { CENSUS, POCKET, REGISTRY, writePolicy } from "./instructions.js";
@@ -107,6 +107,14 @@ export function isPocketAccount(info: AccountInfo<Uint8Array> | null, appId: Uin
     appId.length === 32 && POCKET_DISC.every((b, i) => info.data[i] === b) &&
     appId.every((b, i) => info.data[8 + i] === b),
   );
+}
+
+/** When a pocket's pending change can run; undefined once nothing is pending. For services that missed the event. */
+export async function pendingChangeSlot(chain: Pick<Connection, "getAccountInfoAndContext">, pocket: string,
+  commitment: "confirmed" | "finalized", minimumSlot: number): Promise<bigint | undefined> {
+  const { context, value } = await chain.getAccountInfoAndContext(new PublicKey(pocket), { commitment, minContextSlot: minimumSlot });
+  if (!Number.isSafeInteger(context.slot) || context.slot < minimumSlot) throw new Error("stale pocket context");
+  try { return value ? readPocketAccount(value).pending?.executableAfterSlot : undefined; } catch { return undefined; }
 }
 
 /** Decode the Borsh fields, whose offsets depend on policy and pending vectors. */

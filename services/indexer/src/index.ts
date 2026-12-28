@@ -1,14 +1,22 @@
 /** Hosted indexer: finalized ordered history, scoped durable state, bounded work and drain. */
 import "./preflight.js"; // First: reports a bad GHOSTLINK_DEPLOYMENT before service-kit loads it.
-import { CENSUS, DEPLOYMENT, POCKET, REGISTRY } from "@ghostlink/service-kit";
+import { readFileSync } from "node:fs";
+import { CENSUS, DEPLOYMENT, POCKET, REGISTRY, parseLogOverrides, type GhostLinkEvent } from "@ghostlink/service-kit";
 import {
   StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, portVariable,
   probeRpc, readStorageKey, requireGenesis, requirePin, requireVariable,
 } from "@ghostlink/service-kit/startup";
 import { buildServer } from "./server.js";
 import { IndexerStore } from "./store.js";
-import { Poller } from "./poller.js";
+import { Poller, reportPollFailure } from "./poller.js";
 import { IndexerDatabase } from "./database.js";
+
+function readLogOverrides(path: string | undefined): Map<string, GhostLinkEvent[]> {
+  if (!path) return new Map();
+  let text: string;
+  try { text = readFileSync(path, "utf8"); } catch { throw new StartupError(`INDEXER_LOG_OVERRIDES_PATH: cannot read ${path}`); }
+  try { return parseLogOverrides(text); } catch (error) { throw new StartupError(`INDEXER_LOG_OVERRIDES_PATH: ${(error as Error).message}`); }
+}
 
 async function main() {
   const env = process.env;
@@ -31,12 +39,12 @@ async function main() {
         () => IndexerDatabase.openExisting(path, key, JSON.stringify({ genesisHash, programs: [REGISTRY, CENSUS, POCKET].map(p => p.toBase58()), commitment: "finalized" }), stateId));
     } finally { key.fill(0); }
     const store = new IndexerStore(undefined, snapshot => database!.save(snapshot));
-    const poller = new Poller(rpc.connection, store, undefined, undefined, "finalized", { database, reconcileRoots: true,
+    const poller = new Poller(rpc.connection, store, undefined, undefined, "finalized", { database, reconcileRoots: true, logOverrides: readLogOverrides(env.INDEXER_LOG_OVERRIDES_PATH),
       maximumPages: Number(env.INDEXER_PAGES_PER_TICK ?? 4),
       maximumTransactions: Number(env.INDEXER_TRANSACTIONS_PER_TICK ?? 32),
       maximumTickMs: Number(env.INDEXER_TICK_BUDGET_MS ?? 10_000),
       paceMs: Number(env.INDEXER_PACE_MS ?? 120) });
-    const poll = () => { void poller.tick().catch(() => console.error("indexer poll failed; retaining durable progress")); };
+    const poll = () => { void poller.tick().catch(reportPollFailure); };
     const server = buildServer(store, { poller: poller.status, database, webhookSecret: env.WEBHOOK_SECRET, onIngestionHint: poll });
     await listen(server, port, "PORT");
     const timer = poller.start(interval), lease = setInterval(() => {

@@ -1,9 +1,10 @@
 /** Bounded durable pagination followed by chronological transaction application. */
 import { randomBytes } from "node:crypto";
 import type { Connection, PublicKey } from "@solana/web3.js";
-import { CENSUS, POCKET, REGISTRY, decodeLogs, decodeEventData } from "@ghostlink/service-kit";
+import { CENSUS, POCKET, REGISTRY, UnreadableTransactionError, type GhostLinkEvent } from "@ghostlink/service-kit";
 import { IndexerDatabase } from "./database.js";
-import type { IndexerStore } from "./store.js";
+import { TreeMismatchError, type IndexedEvent, type IndexerStore } from "./store.js";
+import { indexTransaction, type IndexedTransaction } from "./rebuild.js";
 import { captureTreeAnchor, rootsUsable, storeHeads } from "./reconciliation.js";
 
 export interface PollerStatus {
@@ -12,7 +13,10 @@ export interface PollerStatus {
   rootReconciliationRequired: boolean; rootsUsable: boolean; rootsCheckedAt: string | null;
   appliedTotal: number; inFlight: boolean; catchingUp: boolean; pendingTransactions: number; appliedThroughSlot: number;
 }
-export interface PollerOptions { database?: IndexerDatabase; maximumPages?: number; maximumTransactions?: number; maximumTickMs?: number; paceMs?: number; reconcileRoots?: boolean }
+export interface PollerOptions { database?: IndexerDatabase; maximumPages?: number; maximumTransactions?: number; maximumTickMs?: number; paceMs?: number; reconcileRoots?: boolean;
+  /** Operator-supplied events for transactions no provider returns whole (`parseLogOverrides`). */
+  logOverrides?: ReadonlyMap<string, GhostLinkEvent[]>;
+}
 export class Poller {
   private head = -1;
   private confirmedRootSlot = 0;
@@ -21,6 +25,9 @@ export class Poller {
     catchingUp: true, pendingTransactions: 0, appliedThroughSlot: 0 };
   readonly database: IndexerDatabase;
   private draining = false;
+  /** Transactions rebuilt from a cut log, or supplied by the operator, since the trees last matched the chain. */
+  private rebuilt: string[] = [];
+  private readonly logOverrides: ReadonlyMap<string, GhostLinkEvent[]>;
   private readonly maximumPages: number;
   private readonly maximumTransactions: number;
   private readonly maximumTickMs: number;
@@ -29,6 +36,7 @@ export class Poller {
     private readonly programs: PublicKey[] = [REGISTRY, CENSUS, POCKET], private readonly pageSize = 1000,
     private readonly commitment: "confirmed" | "finalized" = "confirmed", options: PollerOptions = {}) {
     this.maximumPages = options.maximumPages ?? 4; this.maximumTransactions = options.maximumTransactions ?? 32;
+    this.logOverrides = options.logOverrides ?? new Map();
     this.status.rootReconciliationRequired = options.reconcileRoots === true;
     if (options.reconcileRoots && (commitment !== "finalized" || programs.length !== 3 ||
       ![REGISTRY, CENSUS, POCKET].every((p, i) => p.equals(programs[i]!)))) throw new Error("tree reconciliation requires the complete finalized protocol scan");
@@ -77,21 +85,12 @@ export class Poller {
         const group = this.database.oldest(); if (!group.length) break;
         for (const info of group) {
           if (processed >= this.maximumTransactions || !available()) break;
-          let events: ReturnType<typeof decodeLogs> = [];
+          let events: IndexedEvent[] = [];
           if (!info.failed) {
             await this.pace(); if (!available()) break;
-            const tx = await this.connection.getTransaction(info.signature, { maxSupportedTransactionVersion: 0, commitment: this.commitment });
-            if (!tx?.meta) throw new Error("transaction metadata unavailable");
-            if (tx.slot !== info.slot || tx.transaction.signatures[0] !== info.signature) throw new Error("transaction identity or slot mismatch");
-            if (tx.meta.err === undefined) throw new Error("transaction execution status unavailable");
-            if (tx.meta.err !== null) throw new Error("transaction execution status contradicts the signature page");
-            if (tx.meta.err === null) {
-              if (!Array.isArray(tx.meta.logMessages) || tx.meta.logMessages.some(line => typeof line !== "string" || /log truncated/i.test(line))) throw new Error("transaction logs unavailable or truncated");
-              if (tx.meta.logMessages.length > 2048 || tx.meta.logMessages.reduce((n, line) => n + Buffer.byteLength(line), 0) > 64 * 1024) throw new Error("transaction logs exceed the ingestion work envelope");
-              completeLogs(tx.meta.logMessages);
-              events = decodeLogs(tx.meta.logMessages);
-              if (events.length > 256) throw new Error("transaction events exceed the ingestion work envelope");
-            }
+            const read = await this.read(info); events = read.events;
+            if (read.rebuilt && this.rebuilt.length < 20) this.rebuilt.push(info.signature);
+            if (events.length > 256) throw new UnreadableTransactionError(info.signature, "it has more events than the ingestion work envelope");
           }
           // Checkpoint and dequeue are one FULL SQLite transaction; a crash cannot leave one ahead of the other.
           applied += this.store.checkpointTransaction(info.signature, events, info.programs, snapshot => this.database.complete(info.signature, snapshot));
@@ -103,6 +102,7 @@ export class Poller {
       this.status.pendingTransactions = this.database.pending(); this.status.catchingUp = !complete;
       this.status.appliedThroughSlot = this.database.through();
       if (complete) {
+        if (this.status.rootReconciliationRequired) this.rebuilt = []; // The finalized tree accounts confirmed them.
         this.store.advance(this.status.appliedThroughSlot);
         if (this.status.rootReconciliationRequired && available()) {
           const evidence = await rootsUsable(this.connection, anchor!, this.confirmedRootSlot,
@@ -114,31 +114,28 @@ export class Poller {
       }
       this.status.lastError = null;
       return applied;
-    } catch (error) { this.status.lastError = "ingestion failed; preserving the durable checkpoint"; this.status.catchingUp = true; throw error; }
+    } catch (cause) {
+      const error = cause instanceof TreeMismatchError && this.rebuilt.length ?
+        new TreeMismatchError(`${cause.message}; check the transactions rebuilt from a cut log or supplied by the operator: ${this.rebuilt.join(", ")}`) : cause;
+      this.status.lastError = isDiagnosis(error) ? error.message : "ingestion failed; preserving the durable checkpoint"; this.status.catchingUp = true; throw error;
+    }
     finally { this.status.appliedTotal += applied; this.status.inFlight = false; }
+  }
+  private async read(listed: { signature: string; slot: number }): Promise<IndexedTransaction> {
+    const supplied = this.logOverrides.get(listed.signature);
+    if (!supplied) return indexTransaction(this.connection, listed, this.commitment);
+    console.warn(`indexer used the operator-supplied log for transaction ${listed.signature}`);
+    return { events: supplied, rebuilt: true };
   }
   private async pace(): Promise<void> { if (this.paceMs) await new Promise(resolve => setTimeout(resolve, this.paceMs)); }
   start(intervalMs = 15_000): NodeJS.Timeout {
     if (!Number.isSafeInteger(intervalMs) || intervalMs < 50 || intervalMs > 30_000) throw new Error("invalid polling interval");
-    return setInterval(() => { void this.tick().catch(() => console.error("indexer poll failed; retaining durable progress")); }, intervalMs);
+    return setInterval(() => { void this.tick().catch(reportPollFailure); }, intervalMs);
   }
 }
 
-/** Truncated/inconsistent invocation framing must never be treated as an empty successful event list. */
-function completeLogs(logs: string[]): void {
-  const stack: string[] = [];
-  for (const line of logs) {
-    const invoke = /^Program ([1-9A-HJ-NP-Za-km-z]+) invoke \[(\d+)\]$/.exec(line);
-    if (invoke) {
-      if (Number(invoke[2]) !== stack.length + 1) throw new Error("transaction logs have inconsistent invocation depth");
-      stack.push(invoke[1]!); continue;
-    }
-    if (stack.length === 1 && [REGISTRY, CENSUS, POCKET].some(program => program.toBase58() === stack[0]) && line.startsWith("Program data: ")) {
-      const encoded = line.slice("Program data: ".length), payload = Buffer.from(encoded, "base64");
-      if (payload.toString("base64") !== encoded || !decodeEventData(payload)) throw new Error("transaction logs contain an unknown or malformed protocol event");
-    }
-    const end = /^Program ([1-9A-HJ-NP-Za-km-z]+) (?:success|failed:.*)$/.exec(line);
-    if (end) { if (stack.pop() !== end[1]) throw new Error("transaction logs have inconsistent invocation boundaries"); }
-  }
-  if (stack.length) throw new Error("transaction logs end before invocation completion");
+/** Errors this service wrote itself: a fixed reason and public signatures. Provider errors can carry credentials. */
+const isDiagnosis = (error: unknown): error is Error => error instanceof UnreadableTransactionError || error instanceof TreeMismatchError;
+export function reportPollFailure(error: unknown): void {
+  console.error(isDiagnosis(error) ? `indexer stopped: ${error.message}; see "Unreadable transactions" in docs/INDEXER-OPERATIONS.md` : "indexer poll failed; retaining durable progress");
 }

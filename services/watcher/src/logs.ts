@@ -1,7 +1,7 @@
 /** What a confirmed transaction did to pockets, whether or not its log is complete. */
-import { PublicKey, type Connection } from "@solana/web3.js";
+import type { Connection } from "@solana/web3.js";
 import {
-  DEPLOYMENT, UnreadableTransactionError, instructionFacts, isUnsupportedVersion, readListedTransaction, readPocketAccount,
+  DEPLOYMENT, UnreadableTransactionError, instructionFacts, isUnsupportedVersion, pendingChangeSlot, readListedTransaction,
   type GhostLinkEvent, type InstructionFacts,
 } from "@ghostlink/service-kit";
 
@@ -19,15 +19,8 @@ export async function observeTransaction(chain: Connection, listed: { signature:
     if (events) { out.push(...events); continue; }
     let facts: InstructionFacts | null;
     try { facts = instructionFacts(instruction); } catch (error) { throw new UnreadableTransactionError(signature, (error as Error).message); }
-    if (facts?.kind === "ChangeProposed") out.push({ ...facts, executableAfterSlot: await proposedSlot(chain, facts.pocket, slot) });
+    if (facts?.kind === "ChangeProposed") out.push({ ...facts, executableAfterSlot: await pendingChangeSlot(chain, facts.pocket, "confirmed", slot) });
     else if (facts) out.push(facts);
   }
   return out;
-}
-
-/** When the pocket's pending change can run; undefined once nothing is pending any more. */
-async function proposedSlot(chain: Connection, pocket: string, slot: number): Promise<bigint | undefined> {
-  const { context, value } = await chain.getAccountInfoAndContext(new PublicKey(pocket), { commitment: "confirmed", minContextSlot: slot });
-  if (!Number.isSafeInteger(context.slot) || context.slot < slot) throw new Error("stale pocket context");
-  try { return value ? readPocketAccount(value).pending?.executableAfterSlot : undefined; } catch { return undefined; }
 }

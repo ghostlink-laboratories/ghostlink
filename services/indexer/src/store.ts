@@ -27,7 +27,23 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { FieldElement, IncrementalTree, ROOT_BUCKET_SLOTS, ROOT_HISTORY_SIZE, bytes32ToField, rootBucket } from "@ghostlink/common";
-import type { GhostLinkEvent } from "@ghostlink/service-kit";
+import type { GhostLinkEvent, InstructionFacts, RegisteredEvent, SnapshotTakenEvent } from "@ghostlink/service-kit";
+
+/**
+ * What a transaction with a cut log did, read back from its instructions and accounts (rebuild.ts).
+ * The missing root, and a snapshot's index, are settled by the leaves that follow and by the
+ * finalized tree account, which every completed scan must match.
+ */
+export type RebuiltEvent =
+  | Omit<RegisteredEvent, "root"> & { root?: undefined }
+  | Omit<SnapshotTakenEvent, "root" | "leafIndex"> & { root?: undefined; leafIndex?: undefined }
+  | Exclude<InstructionFacts, { kind: "Registered" | "SnapshotTaken" }> & { executableAfterSlot?: bigint };
+export type IndexedEvent = GhostLinkEvent | RebuiltEvent;
+
+/** The indexed trees and the chain disagree: an event is missing or wrong. The message holds no provider text. */
+export class TreeMismatchError extends Error {
+  constructor(message: string) { super(message); this.name = "TreeMismatchError"; }
+}
 
 export interface CensusEntry {
   leafIndex: number;
@@ -97,6 +113,9 @@ export interface Snapshot {
   processedTransactions?: string[];
 }
 
+/** Marks an activity entry whose missing values were in the part of the log the runtime cut. */
+const LOG_CUT = { logTruncated: "true" };
+
 export class IndexerStore {
   registry = new IncrementalTree();
   census = new IncrementalTree();
@@ -165,7 +184,7 @@ export class IndexerStore {
   }
 
   /** One transaction's events and cursor updates commit together; failure restores the last complete state. */
-  checkpointTransaction(signature: string, events: GhostLinkEvent[], programs: string[], commit: (snapshot: Snapshot) => void): number {
+  checkpointTransaction(signature: string, events: IndexedEvent[], programs: string[], commit: (snapshot: Snapshot) => void): number {
     const before = JSON.stringify(this.snapshot());
     try {
       const applied = this.applyTransaction(signature, events);
@@ -177,7 +196,7 @@ export class IndexerStore {
   }
 
   /** Deduplicate whole transactions across polling, webhook retries and restarts. */
-  applyTransaction(signature: string, events: GhostLinkEvent[]): number {
+  applyTransaction(signature: string, events: IndexedEvent[]): number {
     if (this.processedTransactions.has(signature)) return 0;
     let applied = 0;
     for (const event of events) if (this.apply(event)) applied += 1;
@@ -189,7 +208,7 @@ export class IndexerStore {
   }
 
   /** Applies one event. Returns false when it was a harmless redelivery. */
-  apply(event: GhostLinkEvent): boolean {
+  apply(event: IndexedEvent): boolean {
     switch (event.kind) {
       case "Registered": {
         const { index, duplicate } = this.appendChecked("registry", event.leaf, Number(event.leafIndex), event.root, event.slot);
@@ -203,7 +222,7 @@ export class IndexerStore {
         break;
       }
       case "SnapshotTaken": {
-        const { index, duplicate } = this.appendChecked("census", event.leaf, Number(event.leafIndex), event.root, event.slot);
+        const { index, duplicate } = this.appendChecked("census", event.leaf, event.leafIndex === undefined ? this.census.nextIndex : Number(event.leafIndex), event.root, event.slot);
         if (duplicate) return false;
         this.pendingCensus.push({
           leafIndex: index,
@@ -228,7 +247,7 @@ export class IndexerStore {
           pendingChangeAfterSlot: existing?.pendingChangeAfterSlot,
         });
         this.note(event.pocket, "SessionOpened", {
-          created: String(event.created),
+          ...("created" in event ? { created: String(event.created) } : LOG_CUT),
           expirySlot: event.sessionExpirySlot.toString(),
         });
         break;
@@ -238,10 +257,12 @@ export class IndexerStore {
           inMint: event.inMint,
           inMax: event.inMax.toString(),
           outMint: event.outMint,
-          outReceived: event.outReceived.toString(),
-          usdE6: event.inValueUsdE6.toString(),
-          mode: event.mode.toString(),
-          releasedCostUsdE6: event.releasedCostUsdE6.toString(),
+          ...("mode" in event ? {
+            outReceived: event.outReceived.toString(),
+            usdE6: event.inValueUsdE6.toString(),
+            mode: event.mode.toString(),
+            releasedCostUsdE6: event.releasedCostUsdE6.toString(),
+          } : LOG_CUT),
         });
         break;
       }
@@ -259,8 +280,8 @@ export class IndexerStore {
       }
       case "ChangeProposed": {
         const p = this.pockets.get(event.pocket);
-        if (p) p.pendingChangeAfterSlot = event.executableAfterSlot.toString();
-        this.note(event.pocket, "ChangeProposed", {
+        if (p) p.pendingChangeAfterSlot = event.executableAfterSlot?.toString();
+        this.note(event.pocket, "ChangeProposed", event.executableAfterSlot === undefined ? LOG_CUT : {
           executableAfterSlot: event.executableAfterSlot.toString(),
         });
         break;
@@ -385,7 +406,7 @@ export class IndexerStore {
     const slots = kind === "registry" ? this.registrySlots : this.censusSlots;
     slotValue(slot);
     if (slots.length && slot < slots[slots.length - 1]!) {
-      throw new Error(`${kind} leaf slot regressed — refusing to diverge from the chain`);
+      throw new TreeMismatchError(`${kind} leaf slot regressed — refusing to diverge from the chain`);
     }
   }
 
@@ -425,7 +446,7 @@ export class IndexerStore {
   }
 
   /**
-   * Checks index and root against the event BEFORE touching the tree.
+   * Checks index and, when the event carries it, root BEFORE touching the tree.
    * Redelivery of an identical leaf is reported as a duplicate; a
    * different leaf at an existing index, a gap, or a root that does not
    * chain is refused with the tree unchanged.
@@ -434,24 +455,23 @@ export class IndexerStore {
     kind: TreeKind,
     leafBytes: Uint8Array,
     eventIndex: number,
-    rootBytes: Uint8Array,
+    rootBytes: Uint8Array | undefined,
     eventSlot: bigint,
   ): { index: number; duplicate: boolean } {
     const tree = kind === "registry" ? this.registry : this.census;
     const leaf = bytes32ToField(leafBytes);
-    const root = bytes32ToField(rootBytes);
     const next = tree.nextIndex;
     if (eventIndex < next) {
       if (tree.leafAt(eventIndex) === leaf) return { index: eventIndex, duplicate: true };
-      throw new Error(
+      throw new TreeMismatchError(
         `${kind} leaf ${eventIndex} is already present with different contents — refusing to diverge from the chain`,
       );
     }
     if (eventIndex > next) {
-      throw new Error(`${kind} leaf gap: event says ${eventIndex}, tree is at ${next} — an earlier event is missing`);
+      throw new TreeMismatchError(`${kind} leaf gap: event says ${eventIndex}, tree is at ${next} — an earlier event is missing`);
     }
-    if (tree.rootAfterAppend(leaf) !== root) {
-      throw new Error(`${kind} root mismatch: the event's root does not chain from this tree — refused`);
+    if (rootBytes && tree.rootAfterAppend(leaf) !== bytes32ToField(rootBytes)) {
+      throw new TreeMismatchError(`${kind} root mismatch: the event's root does not chain from this tree — refused`);
     }
     if (eventSlot > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`${kind} leaf slot out of range`);
     const slot = Number(eventSlot);

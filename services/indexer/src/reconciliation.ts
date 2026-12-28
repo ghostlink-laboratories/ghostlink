@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { PublicKey, type AccountInfo, type Connection } from "@solana/web3.js";
 import { bytes32ToField, FIELD_PRIME, ROOT_HISTORY_SIZE, TREE_DEPTH, rootBucket } from "@ghostlink/common";
 import { CENSUS, REGISTRY } from "@ghostlink/service-kit";
-import type { IndexerStore } from "./store.js";
+import { TreeMismatchError, type IndexerStore } from "./store.js";
 
 export interface TreeHead { nextIndex: number; root: string }
 export interface TreeHeads { registry: TreeHead; census: TreeHead }
@@ -64,7 +64,7 @@ export function storeHeads(store: IndexerStore): TreeHeads {
 export function assertTreeMatch(anchor: TreeAnchor, heads: TreeHeads): void {
   assertAnchor(anchor);
   if (kinds.some(kind => anchor[kind].nextIndex !== heads[kind].nextIndex || anchor[kind].root !== heads[kind].root)) {
-    throw new Error("indexed trees do not match finalized scan anchor; history reconciliation required");
+    throw new TreeMismatchError("indexed trees do not match finalized scan anchor; history reconciliation required");
   }
 }
 /**

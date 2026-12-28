@@ -13,6 +13,7 @@ import { IndexerDatabase } from "../src/database.js";
 import { IndexerStore } from "../src/store.js";
 import { Poller } from "../src/poller.js";
 import { buildServer } from "../src/server.js";
+import { finalized } from "./transaction-fixture.js";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const f of cleanup.reverse()) f(); cleanup.length = 0; });
@@ -22,7 +23,7 @@ function world() {
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let now = Date.now(); const scope = "synthetic finalized indexer";
   const open = () => { const db = new IndexerDatabase(path, key, scope, () => now); cleanup.push(() => db.close()); return db; };
-  const getTransaction = vi.fn(async (signature: string) => ({ slot: 1, transaction: { signatures: [signature] }, meta: { err: null, logMessages: [] } }));
+  const getTransaction = vi.fn(async (signature: string) => finalized(signature));
   return { dir, path, key, scope, open, advance: () => { now += 120_000; }, getTransaction };
 }
 const config = (database: IndexerDatabase) => ({ database, maximumPages: 1, maximumTransactions: 1, paceMs: 0 });
@@ -73,7 +74,7 @@ describe("durable bounded indexer backfill", () => {
     const history = Array.from({ length: 76 }, (_, n) => info(`A${75-n}`, 75-n));
     const chain = { getSlot: vi.fn(async () => 60),
       getSignaturesForAddress: vi.fn(async (_program, options) => { const from = options.before ? history.findIndex(i => i.signature === options.before) + 1 : 0; return history.slice(from, from + options.limit); }),
-      getTransaction: vi.fn(async (signature: string) => ({ slot: Number(signature.slice(1)), transaction: { signatures: [signature] }, meta: { err: null, logMessages: [] } })) };
+      getTransaction: vi.fn(async (signature: string) => finalized(signature, Number(signature.slice(1)))) };
     const build = () => new Poller(chain as unknown as Connection, store, [REGISTRY], 5, "finalized", { database: db, maximumPages: 2, maximumTransactions: 3, paceMs: 0 });
     let poller = build(); await poller.tick(); expect(chain.getTransaction).not.toHaveBeenCalled();
     db.close(); db = w.open(); store = new IndexerStore(); poller = build();

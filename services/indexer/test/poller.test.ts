@@ -1,17 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
 import { Connection } from "@solana/web3.js";
-import { CENSUS, REGISTRY, eventDisc, frameAsProgramLogs } from "@ghostlink/service-kit";
+import { Keypair } from "@solana/web3.js";
+import { CENSUS, REGISTRY, eventDisc, frameAsProgramLogs, registerIx } from "@ghostlink/service-kit";
 import { Poller } from "../src/poller.js";
 import { IndexerStore } from "../src/store.js";
+import { finalized, payer } from "./transaction-fixture.js";
 
 const info = (signature: string) => ({ signature, slot: 1, err: null, memo: null, blockTime: 0 });
 
+const register = registerIx(payer, Keypair.generate().publicKey, new Uint8Array(32));
+
 describe("poller transaction ordering and confirmation", () => {
-  it.each([null, [`Program ${REGISTRY.toBase58()} invoke [1]`], ["Log truncated"], frameAsProgramLogs(REGISTRY.toBase58(), [`Program data: ${Buffer.from(eventDisc("Registered")).toString("base64")}`])])("refuses incomplete transaction logs without advancing the cursor: %j", async logs => {
+  it.each([null, [], [`Program ${REGISTRY.toBase58()} invoke [1]`], frameAsProgramLogs(REGISTRY.toBase58(), [`Program data: ${Buffer.from(eventDisc("Registered")).toString("base64")}`])])("refuses missing or inconsistent logs of a GhostLink transaction without advancing the cursor: %j", async logs => {
     const store = new IndexerStore();
     const connection = { getSlot: vi.fn(async () => 1), getSignaturesForAddress: vi.fn(async () => [info("A")]),
-      getTransaction: vi.fn(async () => ({ slot: 1, transaction: { signatures: ["A"] }, meta: { err: null, logMessages: logs } })) };
-    await expect(new Poller(connection as unknown as Connection, store, [REGISTRY]).tick()).rejects.toThrow(/logs|truncated/);
+      getTransaction: vi.fn(async () => finalized("A", 1, [register], logs)) };
+    const poller = new Poller(connection as unknown as Connection, store, [REGISTRY]);
+    await expect(poller.tick()).rejects.toThrow(/transaction A cannot be read: transaction logs/); expect(poller.status.lastError).toContain("transaction A");
     expect(store.cursors.size).toBe(0);
   });
   it("rejects a repeated full page before an unbounded provider scan", async () => {
@@ -31,7 +36,7 @@ describe("poller transaction ordering and confirmation", () => {
     const store = new IndexerStore();
     const connection = { getSlot: vi.fn(async () => 1),
       getSignaturesForAddress: vi.fn(async (program) => program.equals(REGISTRY) ? [info("B"), info("A")] : [info("C"), info("B")]),
-      getTransaction: vi.fn(async (signature) => { fetched.push(signature); return { slot: 1, transaction: { signatures: [signature] }, meta: { err: null, logMessages: [] } }; }),
+      getTransaction: vi.fn(async (signature) => { fetched.push(signature); return finalized(signature); }),
     };
     await new Poller(connection as unknown as Connection, store, [REGISTRY, CENSUS]).tick();
     expect(fetched).toEqual(["A", "B", "C"]);
