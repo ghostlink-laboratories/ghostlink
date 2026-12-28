@@ -3,8 +3,9 @@
  * Read on every request, so tests and one build can use different values.
  */
 import { readFileSync } from "node:fs";
-import { SOL_DECIMALS, assertSecureUrl, formatTokenAmount, parseDeployment, type DeploymentManifest } from "@ghostlink/common";
-import { HANDOFF_MIN_CLAIM_AGE_SLOTS, handoffOrigin } from "@ghostlink/sdk";
+import { LOCALNET_DEPLOYMENT, SOL_DECIMALS, assertPolicyCanTrade, assertSecureUrl, formatTokenAmount, parseDeployment, type DeploymentManifest, type Policy,
+  type PolicyDto } from "@ghostlink/common";
+import { HANDOFF_MIN_CLAIM_AGE_SLOTS, handoffOrigin, policyFromDto, policyToDto } from "@ghostlink/sdk";
 
 export interface Gate {
   /** Base58 mint address; So11111111111111111111111111111111111111112 is native SOL. */
@@ -111,3 +112,48 @@ export function buttonConfig(config: SiteConfig) {
   };
 }
 export type ButtonConfig = ReturnType<typeof buttonConfig>;
+
+/** The optional page "Give this site a budget" (/budget). */
+export interface BudgetConfig {
+  /** The relayer that opens the pocket and pays for it. It must list this site as a partner to create new ones. */
+  relayer: string;
+  /** The rules this site proposes. The user can lower the daily limit; a pocket that exists keeps its own rules. */
+  policy: Policy;
+  /** The session length this site asks for, and the longest it accepts. */
+  sessionSlots: bigint;
+  /** Where the session keys are kept, and the 32-byte key they are encrypted with. */
+  keyDir: string;
+  keySecret: Uint8Array;
+}
+
+/** Null, and the page and its routes answer 404, unless BUDGET_POLICY is set. */
+export function budgetConfig(): BudgetConfig | null {
+  const file = jsonFile("BUDGET_POLICY");
+  if (!file) return null;
+  let policy: Policy;
+  try {
+    policy = policyFromDto(file as PolicyDto);
+    assertPolicyCanTrade(policy);
+  } catch (error) {
+    throw new Error(`BUDGET_POLICY is not a policy that can trade: ${(error as Error).message}`);
+  }
+  const secret = env("BUDGET_KEY_SECRET"), keyDir = env("BUDGET_KEY_DIR");
+  // The value is not repeated in the message: it would end up in logs.
+  if (!secret || !/^[0-9a-f]{64}$/i.test(secret)) throw new Error("BUDGET_KEY_SECRET must be 64 hex characters (openssl rand -hex 32)");
+  if (!keyDir) throw new Error("BUDGET_KEY_DIR must name a directory for the encrypted session keys");
+  const sessionSlots = slots("BUDGET_SESSION_SLOTS", "216000");
+  if (sessionSlots > policy.sessionMaxSlots) throw new Error("BUDGET_SESSION_SLOTS is longer than sessionMaxSlots in BUDGET_POLICY");
+  return { relayer: service("GHOSTLINK_RELAYER_URL", "http://127.0.0.1:8788"), policy, sessionSlots, keyDir,
+    keySecret: new Uint8Array(Buffer.from(secret, "hex")) };
+}
+
+/** What the browser needs to ask for the budget: public values only. */
+export function budgetButtonConfig(config: SiteConfig, budget: BudgetConfig) {
+  return {
+    identityOrigin: config.identityOrigin,
+    deployment: config.deployment ?? LOCALNET_DEPLOYMENT,
+    sessionSlots: budget.sessionSlots.toString(),
+    policy: policyToDto(budget.policy),
+  };
+}
+export type BudgetButtonConfig = ReturnType<typeof budgetButtonConfig>;

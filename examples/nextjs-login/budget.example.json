@@ -1,0 +1,24 @@
+{
+  "dailyCapUsdE6": "50000000",
+  "maxSlippageBps": 100,
+  "bigActionThresholdUsdE6": "25000000",
+  "noOracleCapUsdE6": "20000000",
+  "sessionMaxSlots": "216000",
+  "maxPriceAgeSecs": 90,
+  "allowedOutMints": [
+    "So11111111111111111111111111111111111111112",
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+  ],
+  "oracleFeeds": [
+    {
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "feedIdHex": "eaa020c61cc479712813461ce153894a96a6c00b21ed0cfc2798d1f9a9e9c94a",
+      "decimals": 6
+    },
+    {
+      "mint": "So11111111111111111111111111111111111111112",
+      "feedIdHex": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+      "decimals": 9
+    }
+  ]
+}
