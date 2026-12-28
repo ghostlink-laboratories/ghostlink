@@ -39,7 +39,8 @@ export interface HoldsAtLeastClaim extends HoldingsClaim {
   /**
    * How old the census snapshot may be. Turned into the circuit's
    * `min_slot` (= currentSlot - maxAgeSlots) by `buildLoginInput` when
-   * `currentSlot` is given; the pocket additionally caps it at about 1 hour.
+   * `currentSlot` is given. Opening a pocket accepts at most 9,000 slots,
+   * about half an hour.
    */
   maxAgeSlots: bigint;
 }
