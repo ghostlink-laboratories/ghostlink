@@ -34,6 +34,11 @@ export const TOLD_THE_SITE: Record<HandoffFailureCode, string> = {
   request_refused: "that this app does not accept its request",
 };
 
+/** Adds to a list this browser keeps for the home page. A damaged list must not stop a sign-in, or make a finished one look failed. */
+function remember(list: string, entry: string): void {
+  try { rememberDomain(webDomainStore(list), entry); } catch { /* the home page suggests less */ }
+}
+
 export function Handoff() {
   const { config, client, wallet, identity, run } = useIdentity();
   const [phase, setPhase] = useState<Phase>({ kind: "starting" });
@@ -41,6 +46,9 @@ export function Handoff() {
   const [facts, setFacts] = useState<RequestFacts | null>(null);
   const [armed, setArmed] = useState(false);
   const [step, setStep] = useState<string | null>(null);
+  const [proving, setProving] = useState(false);
+  /** Set from the click on Approve until its outcome is on screen: a second click can come before the first one is drawn. */
+  const answering = useRef(false);
   const started = useRef(false);
 
   useEffect(() => {
@@ -67,21 +75,32 @@ export function Handoff() {
   useEffect(() => (phase.kind === "request" && facts ? armWhenSeen({ window, document }, setArmed) : undefined), [phase.kind, facts]);
 
   const approve = async () => {
-    if (!request || !wallet || !identity || !request.open) return;
-    const gl = await run("Starting…", client);
-    if (!gl) return;
-    try {
-      const appId = await approveLogin({
-        client: gl, identity, wallet: wallet.publicKey, request, maxSessionSlots: BigInt(config.maxSessionSlots),
-        onStep: (st) => setStep(st === "witness" ? "Checking your registration…" : st === "proving" ? "Proving on this device…" : "Sending to the site…"),
-      });
-      rememberDomain(webDomainStore("identity-app:visited-origins"), request.origin);
-      setPhase({ kind: "approved", appId });
-    } catch (error) {
-      setPhase({ kind: "failed", ...explainFailure(error) });
-    } finally {
-      setStep(null);
-    }
+    if (!request || !wallet || !identity || !request.open || answering.current) return;
+    answering.current = true;
+    setProving(true);
+    // Inside `run`, so that the wallet's buttons rest too: locking the identity now would spoil the proof.
+    await run("Keep this window open until it is done.", async () => {
+      const gl = await client();
+      try {
+        const appId = await approveLogin({
+          client: gl, identity, wallet: wallet.publicKey, request, maxSessionSlots: BigInt(config.maxSessionSlots),
+          onStep: (st) => setStep(st === "witness" ? "Checking your registration…" : st === "proving" ? "Proving on this device…" : "Sending to the site…"),
+        });
+        setPhase({ kind: "approved", appId });
+        remember("identity-app:visited-origins", request.origin);
+      } catch (error) {
+        setPhase({ kind: "failed", ...explainFailure(error) });
+      }
+    });
+    setStep(null);
+    setProving(false);
+    answering.current = false;
+  };
+
+  const decline = () => {
+    if (!request || answering.current) return;
+    request.refuse();
+    setPhase({ kind: "declined" });
   };
 
   const snapshot = async () => {
@@ -137,7 +156,7 @@ export function Handoff() {
   if (!facts) return <Frame title="Sign-in request"><p>Reading the request…</p></Frame>;
   const claim = request.claim;
   const ready = Boolean(wallet && identity) && config.problems.length === 0;
-  const canApprove = ready && armed && request.open;
+  const canApprove = ready && armed && request.open && !proving;
   const granted = request.sessionSlots < BigInt(config.maxSessionSlots) ? request.sessionSlots : BigInt(config.maxSessionSlots);
   return (
     <Frame title="Sign-in request">
@@ -167,7 +186,7 @@ export function Handoff() {
             onClick={() => { if (canApprove) void approve(); }}>
             Approve and sign in to {site.host}
           </button>
-          <Button secondary onClick={() => { request.refuse(); setPhase({ kind: "declined" }); }}>Decline</Button>
+          <Button secondary off={proving} onClick={decline}>Decline</Button>
         </div>
       )}
       <p role="status" aria-live="polite" style={s.status}>{step ?? (ready && !armed && phase.kind === "request" ? "Approve becomes available in a moment." : "")}</p>

@@ -1,10 +1,19 @@
 /** The screens, driven through their buttons: what each one does, shows, and sends to a site. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HandoffLoginRequest } from "@ghostlink/sdk";
+import type { ApproveParams } from "../lib/approve";
 import { ARM_DELAY_MS } from "../lib/arming";
 import { button, find, mount, render, settle, text } from "./hooks";
 import { config, derive, pageContext, secrets, wallet } from "./context";
 
 vi.mock("react", async (original) => (await import("./hooks")).withHooks(await original()));
+
+/** Stands in for proving where a test needs it to succeed; the real one runs everywhere else. */
+let prove: ((request: HandoffLoginRequest) => Promise<string>) | undefined;
+vi.mock("../lib/approve", async (original) => {
+  const real = await original<typeof import("../lib/approve")>();
+  return { ...real, approveLogin: (params: ApproveParams) => prove ? prove(params.request) : real.approveLogin(params) };
+});
 
 const {
   HANDOFF_FAILURE_TEXT, HANDOFF_PROTOCOL, HANDOFF_VERSION, IndexerRequestError, OwnerActionUnconfirmedError, RelayerOperationExpiredError, RelayerOperationPendingError,
@@ -15,7 +24,7 @@ const { Handoff } = await import("../components/handoff");
 const { Pockets, Registration } = await import("../components/home");
 const { Unlock } = await import("../components/ui");
 
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); prove = undefined; });
 
 const flat = (tree: Parameters<typeof text>[0]) => text(tree).replace(/\s+/g, " ").trim();
 const SITE = "https://app.example.com";
@@ -72,6 +81,54 @@ describe("the sign-in window", () => {
     approve().props.onClick!();
     await settle();
     expect(client.witness).toHaveBeenCalledOnce();
+  });
+
+  it("proves once however often Approve is pressed, and never turns a finished sign-in into an error", async () => {
+    const { show } = await open(new Error("unused"));
+    let finish!: (appId: string) => void;
+    const asked: HandoffLoginRequest[] = [];
+    prove = (request) => {
+      asked.push(request);
+      if (asked.length > 1) return Promise.reject(new Error("this request was already answered"));
+      return new Promise((resolve) => { finish = resolve; });
+    };
+    // Lists this browser kept for the home page, damaged: that is no reason to fail either.
+    vi.stubGlobal("localStorage", { getItem: () => "{}", setItem: () => undefined });
+    const approve = button(show(), "Approve and sign in"), decline = button(show(), "Decline");
+    // The second press comes before the screen has changed, the third and the Decline after.
+    approve.props.onClick!();
+    approve.props.onClick!();
+    decline.props.onClick!();
+    await settle();
+    expect(button(show(), "Approve and sign in").props["aria-disabled"]).toBe(true);
+    button(show(), "Approve and sign in").props.onClick!();
+    const off = find(show(), (p) => p.children === "Decline")!;
+    expect(off.props).toMatchObject({ off: true });
+    off.props.onClick!();
+    await settle();
+    expect(asked).toHaveLength(1);
+    expect(sent.filter(({ message }) => message.type !== "ready")).toEqual([]);
+    finish("ID-HERE");
+    await settle();
+    expect(flat(show())).toContain("You are signed in to app.example.com");
+    expect(flat(show())).toContain("ID-HERE");
+    expect(find(show(), (p) => p.role === "alert")).toBeUndefined();
+    expect(asked).toHaveLength(1);
+  });
+
+  it("can be approved or declined again after an attempt that failed", async () => {
+    const { show, client } = await open(new IndexerRequestError("/registry", 503, ""));
+    button(show(), "Approve and sign in").props.onClick!();
+    await settle();
+    button(show(), "Try again").props.onClick!();
+    show();
+    vi.advanceTimersByTime(ARM_DELAY_MS);
+    button(show(), "Approve and sign in").props.onClick!();
+    await settle();
+    expect(client.witness).toHaveBeenCalledTimes(2);
+    button(show(), "Try again").props.onClick!();
+    button(show(), "Decline").props.onClick!();
+    expect(flat(show())).toContain("was told that you declined");
   });
 
   const failures: [string, unknown, "not_completed" | "unavailable"][] = [
