@@ -65,7 +65,6 @@ import {
   type LeavesResponse,
   type OpenSessionRequest,
   type PathResponse,
-  type PolicyDto,
   type RelayerReceipt,
   type RequestOptions,
   type RootsResponse,
@@ -124,6 +123,7 @@ import { ownerActionRequest, type OwnerActionKind, type OwnerAuthorization, type
 import { OwnerActionUnconfirmedError, SweepIncompleteError, readSweepSource, unsweptSources, type SweepSource } from "./sweep.js";
 import { SUBMIT_TIMEOUT_MS, unboundFetch } from "./transport.js";
 import { handoffOrigin } from "./handoff.js";
+import { policyFromDto, policyToDto } from "./policy.js";
 
 export interface GhostLinkConfig {
   /** Must equal `deployment.cluster` when a deployment is given. */
@@ -1359,46 +1359,7 @@ export class GhostLink {
   }
 }
 
-export function policyToDto(p: Policy): PolicyDto {
-  return {
-    dailyCapUsdE6: p.dailyCapUsdE6.toString(),
-    maxSlippageBps: p.maxSlippageBps,
-    bigActionThresholdUsdE6: p.bigActionThresholdUsdE6.toString(),
-    noOracleCapUsdE6: p.noOracleCapUsdE6.toString(),
-    sessionMaxSlots: p.sessionMaxSlots.toString(),
-    maxPriceAgeSecs: p.maxPriceAgeSecs,
-    allowedOutMints: p.allowedOutMints.map(toBase58),
-    speculative: p.speculative && { dailyBuyCapUsdE6: p.speculative.dailyBuyCapUsdE6.toString(),
-      maxCostExposureUsdE6: p.speculative.maxCostExposureUsdE6.toString(),
-      maxPositions: p.speculative.maxPositions, baseMints: p.speculative.baseMints.map(toBase58) },
-    oracleFeeds: p.oracleFeeds.map((f) => ({
-      mint: toBase58(f.mint),
-      feedIdHex: bytesToHex(f.feedId),
-      decimals: f.decimals,
-    })),
-  };
-}
-
-export function policyFromDto(d: PolicyDto): Policy {
-  const bs58decode = (s: string) => hexToBytes(bytesToHex(base58(s)));
-  return {
-    dailyCapUsdE6: BigInt(d.dailyCapUsdE6),
-    maxSlippageBps: d.maxSlippageBps,
-    bigActionThresholdUsdE6: BigInt(d.bigActionThresholdUsdE6),
-    noOracleCapUsdE6: BigInt(d.noOracleCapUsdE6),
-    sessionMaxSlots: BigInt(d.sessionMaxSlots),
-    maxPriceAgeSecs: d.maxPriceAgeSecs,
-    allowedOutMints: d.allowedOutMints.map(bs58decode),
-    speculative: d.speculative && { dailyBuyCapUsdE6: BigInt(d.speculative.dailyBuyCapUsdE6),
-      maxCostExposureUsdE6: BigInt(d.speculative.maxCostExposureUsdE6),
-      maxPositions: d.speculative.maxPositions, baseMints: d.speculative.baseMints.map(bs58decode) },
-    oracleFeeds: d.oracleFeeds.map((f) => ({
-      mint: bs58decode(f.mint),
-      feedId: hexToBytes(f.feedIdHex),
-      decimals: f.decimals,
-    })),
-  };
-}
+export { policyFromDto, policyToDto };
 
 const fieldBytes = fieldToBytes32;
 

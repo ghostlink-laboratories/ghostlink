@@ -1,9 +1,6 @@
 import { sha256 } from "@noble/hashes/sha256";
-import bs58 from "bs58";
-import {
-  assertPolicyCanTrade, bytesToHex, checkBotDeployment, policyHash, type BotDeployment, type PolicyDto,
-} from "@ghostlink/common";
-import { policyFromDto, policyToDto } from "./ghostlink.js";
+import { bytesToHex, checkBotDeployment, type BotDeployment, type PolicyDto } from "@ghostlink/common";
+import { canonicalConsentPolicy, consentAddress, consentDecimal, consentObject } from "./policy.js";
 
 export interface TrustedApplication {
   id: string;
@@ -27,15 +24,7 @@ export interface ApplicationManifest {
   applications: TrustedApplication[];
 }
 
-/** Internal strict wire validators. Errors deliberately exclude submitted values. */
-export function consentObject(value: unknown, required: string[], optional: string[] = []): Record<string, any> {
-  if (!value || typeof value !== "object" || Array.isArray(value) ||
-    ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new Error("invalid consent object");
-  const v = value as Record<string, unknown>;
-  if (required.some(k => !Object.hasOwn(v, k)) ||
-    Object.keys(v).some(k => !required.includes(k) && !optional.includes(k))) throw new Error("invalid consent fields");
-  return v;
-}
+export { canonicalConsentPolicy, consentAddress, consentDecimal, consentObject };
 
 export function canonicalConsentJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalConsentJson).join(",")}]`;
@@ -48,20 +37,6 @@ export function canonicalConsentJson(value: unknown): string {
 }
 export function consentDigest(value: unknown): string {
   return bytesToHex(sha256(new TextEncoder().encode(canonicalConsentJson(value))));
-}
-export function consentDecimal(value: unknown, max = (1n << 64n) - 1n): string {
-  if (typeof value !== "string" || value.length > 78 || !/^(0|[1-9][0-9]*)$/.test(value) || BigInt(value) > max) {
-    throw new Error("invalid consent integer");
-  }
-  return value;
-}
-export function consentAddress(value: unknown): string {
-  if (typeof value !== "string" || value.length > 44) throw new Error("invalid consent address");
-  try {
-    const bytes = bs58.decode(value);
-    if (bytes.length === 32 && bs58.encode(bytes) === value) return value;
-  } catch { /* Generic error below. */ }
-  throw new Error("invalid consent address");
 }
 export function consentTime(value: unknown): number {
   if (!Number.isSafeInteger(value) || (value as number) < 0) throw new Error("invalid consent time");
@@ -77,35 +52,6 @@ function endpoint(value: unknown, origin: boolean, loopback: boolean): string {
     throw new Error("noncanonical application URL");
   }
   return value;
-}
-
-export function canonicalConsentPolicy(raw: unknown): PolicyDto {
-  const p = consentObject(raw, ["dailyCapUsdE6", "maxSlippageBps", "bigActionThresholdUsdE6", "noOracleCapUsdE6",
-    "sessionMaxSlots", "maxPriceAgeSecs", "allowedOutMints", "oracleFeeds"], ["speculative"]);
-  for (const k of ["dailyCapUsdE6", "bigActionThresholdUsdE6", "noOracleCapUsdE6", "sessionMaxSlots"]) consentDecimal(p[k]);
-  if (BigInt(p.sessionMaxSlots) === 0n || !Number.isInteger(p.maxSlippageBps) || p.maxSlippageBps < 0 || p.maxSlippageBps > 10_000 ||
-    !Number.isInteger(p.maxPriceAgeSecs)) {
-    throw new Error("invalid consent policy limits");
-  }
-  if (!Array.isArray(p.allowedOutMints) || p.allowedOutMints.length > 8 || !Array.isArray(p.oracleFeeds) || p.oracleFeeds.length > 8) {
-    throw new Error("invalid consent policy assets");
-  }
-  p.allowedOutMints.forEach(consentAddress);
-  for (const f of p.oracleFeeds) {
-    consentObject(f, ["mint", "feedIdHex", "decimals"]);
-    consentAddress(f.mint);
-    if (typeof f.feedIdHex !== "string" || !/^[0-9a-f]{64}$/.test(f.feedIdHex)) throw new Error("invalid oracle feed");
-  }
-  if (p.speculative !== undefined) {
-    const s = consentObject(p.speculative, ["dailyBuyCapUsdE6", "maxCostExposureUsdE6", "maxPositions", "baseMints"]);
-    consentDecimal(s.dailyBuyCapUsdE6); consentDecimal(s.maxCostExposureUsdE6);
-    if (!Array.isArray(s.baseMints) || s.baseMints.length > 4) throw new Error("invalid speculative bases");
-    s.baseMints.forEach(consentAddress);
-  }
-  const policy = policyFromDto(p as PolicyDto);
-  policyHash(policy); // The identical policy encoder used by on-chain authorization. It also checks the range of the price age.
-  assertPolicyCanTrade(policy); // An owner should never be asked to approve a pocket nobody can use.
-  return JSON.parse(JSON.stringify(policyToDto(policy))) as PolicyDto;
 }
 
 /**
