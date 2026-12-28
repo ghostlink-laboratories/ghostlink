@@ -493,6 +493,69 @@ fn session_sweeps_skip_a_frozen_account_without_writing_it_off() {
         "only an owner proof writes off a position");
 }
 
+fn lamports(w: &World, address: &Pubkey) -> u64 {
+    w.h.svm.get_account(address).map_or(0, |a| a.lamports)
+}
+
+/// Sweeps `pairs` home with the live session's signature.
+fn session_sweep(w: &mut World, pairs: &[(Pubkey, Pubkey)]) -> Result<(), String> {
+    let digest = sha(&[b"ghostlink:sweep:v1", w.pocket.as_ref(), &owner_action_nonce(w).to_le_bytes()]);
+    let tx = [session_sig(w, &digest), sweep_ix(w, SessionOrOwner::Session { webauthn: None }, pairs)];
+    w.h.send(&tx, &[])
+}
+
+#[test]
+fn a_sweep_leaves_lamports_an_empty_home_could_not_keep() {
+    let mut w = world(false);
+    let (pocket, home) = (w.pocket, w.home);
+    assert!(w.h.svm.get_account(&home).is_none(), "the home address was never funded");
+    let reserve = lamports(&w, &pocket);
+    let smallest = w.h.svm.minimum_balance_for_rent_exemption(0);
+
+    // One lamport short of what an empty account needs: the sweep succeeds
+    // and the lamports wait in the pocket.
+    w.h.svm.airdrop(&pocket, smallest - 1).unwrap();
+    session_sweep(&mut w, &[]).expect("a sweep with a small surplus");
+    assert_eq!((lamports(&w, &pocket), lamports(&w, &home)), (reserve + smallest - 1, 0));
+
+    // A later sweep moves them once they are enough, down to the reserve.
+    w.h.svm.airdrop(&pocket, 1).unwrap();
+    session_sweep(&mut w, &[]).expect("a sweep with enough for an empty home");
+    assert_eq!((lamports(&w, &pocket), lamports(&w, &home)), (reserve, smallest));
+
+    // A home that exists takes any amount.
+    w.h.svm.airdrop(&pocket, 7).unwrap();
+    session_sweep(&mut w, &[]).expect("a sweep into a funded home");
+    assert_eq!((lamports(&w, &pocket), lamports(&w, &home)), (reserve, smallest + 7));
+    session_sweep(&mut w, &[]).expect("an empty sweep");
+    assert_eq!(lamports(&w, &pocket), reserve);
+}
+
+#[test]
+fn a_sweep_skips_an_account_that_another_sweep_already_closed() {
+    let mut w = world(false);
+    let args = intent(&w, 7, w.usdc, 25_000_000, w.sol, 160_000_000);
+    let legs = priced(&w);
+    fill(&mut w, &args, &legs, 160_000_000).expect("priced buy");
+    let (home_usdc, home_sol) = (Pubkey::new_unique(), Pubkey::new_unique());
+    let (usdc, sol, home, pocket_usdc, pocket_sol) = (w.usdc, w.sol, w.home, w.pocket_usdc, w.pocket_sol);
+    w.h.svm.set_account(home_usdc, token_account(&usdc, &home, 0)).unwrap();
+    w.h.svm.set_account(home_sol, token_account(&sol, &home, 0)).unwrap();
+
+    session_sweep(&mut w, &[(pocket_usdc, home_usdc)]).expect("a sweep of one account");
+    assert!(w.h.svm.get_account(&pocket_usdc).is_none(), "swept accounts are closed");
+
+    // The whole batch, prepared before that sweep landed, still goes through.
+    session_sweep(&mut w, &[(pocket_usdc, home_usdc), (pocket_sol, home_sol)]).expect("a batch with a closed account");
+    assert_eq!(w.h.token_balance(&home_usdc), Some(75_000_000));
+    assert_eq!(w.h.token_balance(&home_sol), Some(160_000_000));
+
+    // An account of another kind is still refused, not skipped.
+    let other = w.usdc_price;
+    let err = session_sweep(&mut w, &[(other, home_usdc)]).unwrap_err();
+    assert!(err.contains(BAD_TOKEN_ACCOUNT), "{err}");
+}
+
 // ---- Finding 5: unsynced wrapped SOL ---------------------------------------
 
 /// The rent-exempt reserve SPL records in a native account's is_native field.

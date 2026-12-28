@@ -32,7 +32,7 @@ use solana_sha256_hasher::hashv;
 use anchor_lang::solana_program::sysvar::instructions::{
     load_current_index_checked, load_instruction_at_checked,
 };
-use anchor_lang::Discriminator;
+use anchor_lang::{system_program, Discriminator};
 
 use ghostlink_verifier::encoding::{is_in_field, reduce_to_field, split32, u64_fe, ZERO_FE, ONE_FE};
 use ghostlink_verifier::intent::Intent;
@@ -508,6 +508,9 @@ pub mod ghostlink_pocket {
     /// revoked. Token accounts come as (pocket_ata, home_ata) pairs in
     /// remaining_accounts; surplus lamports on the pocket follow.
     ///
+    /// A source that is already closed is skipped: another sweep emptied it
+    /// first, and that must not make the rest of this one fail.
+    ///
     /// A frozen source is skipped: no transfer or close can succeed, and it
     /// must never make the rest of the recovery fail. With an owner proof
     /// a speculative position held in it is written off (cleared), so it
@@ -541,6 +544,9 @@ pub mod ghostlink_pocket {
         for pair in rest.chunks(2) {
             let src_info = &pair[0];
             let dst_info = &pair[1];
+            if src_info.data_is_empty() && src_info.owner == &system_program::ID {
+                continue;
+            }
             let src = parse_token_account_any_state(src_info)?;
             require!(src.owner == pocket_key, PocketError::BadTokenAccount);
             if src.frozen {
@@ -594,13 +600,17 @@ pub mod ghostlink_pocket {
         }
 
         // Surplus lamports (direct SOL deposits) go home too; the rent
-        // reserve stays so the pocket account survives.
+        // reserve stays so the pocket account survives. The runtime refuses
+        // a transaction that leaves an account below its rent-exempt
+        // minimum, so an amount too small to open an empty home waits in the
+        // pocket for a later sweep instead of failing this one.
+        let rent = Rent::get()?;
         let pocket_info = pocket.to_account_info();
-        let rent_min = Rent::get()?.minimum_balance(pocket_info.data_len());
-        let surplus = pocket_info.lamports().saturating_sub(rent_min);
-        if surplus > 0 {
+        let home = &ctx.accounts.home;
+        let surplus = pocket_info.lamports().saturating_sub(rent.minimum_balance(pocket_info.data_len()));
+        if surplus > 0 && home.lamports().saturating_add(surplus) >= rent.minimum_balance(home.data_len()) {
             pocket_info.sub_lamports(surplus)?;
-            ctx.accounts.home.add_lamports(surplus)?;
+            home.add_lamports(surplus)?;
         }
 
         emit!(SweptHome {
