@@ -160,6 +160,28 @@ describe.skipIf(!built)("verifyLogin", () => {
     expect((await verifyLogin({ ...request, publicSignals: mutated })).ok).toBe(false);
   });
 
+  it("checks a pocket approval as a site's server does: its own key, the home, the rules and the epoch together", async () => {
+    const approval = (name: string) => JSON.parse(readFileSync(join(root, `circuits/keys/${name}.json`), "utf8"));
+    const first = approval("login_renewal_proof"), revoked = approval("login_after_revoke_proof");
+    const check = (f: typeof first, over: { key32?: Uint8Array; home?: Uint8Array; maxSessionSlots?: bigint; epoch?: bigint; dailyCapUsdE6?: bigint } = {}) => {
+      const expiry = BigInt(f.expirySlot), policy = fixturePolicy();
+      return verifyLogin({ ...base(), proof: f.proof, publicSignals: f.publicSignals, deployment: LOCALNET_DEPLOYMENT, expect: {
+        session: { key32: over.key32 ?? (f.sessionPubkey ? hexToBytes(f.sessionPubkey) : sessionKey32), expirySlot: expiry, currentSlot: expiry - 1_000n,
+          maxSessionSlots: over.maxSessionSlots ?? 1_000n },
+        home: over.home ?? hexToBytes(vectors.identity.homeAddress),
+        pocket: { policy: { ...policy, dailyCapUsdE6: over.dailyCapUsdE6 ?? policy.dailyCapUsdE6 }, sessionKind: 0, authorizationEpoch: over.epoch ?? 0n },
+      } });
+    };
+    expect(await check(first)).toEqual({ ok: true, appId: vectors.identity.appId });
+    expect(await check(revoked, { epoch: 1n })).toEqual({ ok: true, appId: vectors.identity.appId });
+    expect(await check(first, { key32: hexToBytes(revoked.sessionPubkey) })).toMatchObject({ code: "wrong_session" });
+    expect(await check(first, { maxSessionSlots: 999n })).toMatchObject({ code: "session_too_long" });
+    expect(await check(first, { home: sessionKey32 })).toMatchObject({ code: "wrong_home" });
+    expect(await check(first, { dailyCapUsdE6: 1n })).toMatchObject({ code: "wrong_authorization" });
+    expect(await check(first, { epoch: 1n })).toMatchObject({ code: "wrong_authorization" });
+    expect(await check(revoked)).toMatchObject({ code: "wrong_authorization" });
+  });
+
   it("accepts the fixture proof for its domain, session and home", async () => {
     const res = await verifyLogin({
       ...base(),

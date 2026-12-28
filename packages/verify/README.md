@@ -59,6 +59,53 @@ Try it with a real proof: [`examples/verify-login`](../../examples/verify-login/
 
 `roots` is your indexer's address (`https://`, or `http://` on this machine; a path and a trailing slash are fine) or your own function returning `{ registry, census }`. With an address, `verifyLogin` gives each answer 10 seconds and asks again after a 429 or 503 for up to 10 seconds, with growing random pauses, because an indexer answers 503 while it checks its history. Then it returns `roots_unavailable`. Change that with `requests: { timeoutMs, retryForMs, retryDelayMs }`; when a person is waiting, a few seconds is enough.
 
+## Verify a pocket approval
+
+A site can ask for a pocket: an account on chain, with spending rules, that the site's server may trade from ([how](../../docs/guides/bot-budget.md)). `verifyLogin` checks that approval too, with three more expectations. `parseHandoffPocket` and `pocketPolicyWithin` come from `@ghostlink/sdk`:
+
+```ts
+import { sessionDeployment, type DeploymentManifest, type Policy } from "@ghostlink/common";
+import { pocketPolicyWithin, type PocketState, type parseHandoffPocket } from "@ghostlink/sdk";
+import { verifyLogin } from "@ghostlink/verify";
+
+/** True when the user with this ID approved this pocket for the key your server made for them. */
+export async function approvedPocket(p: {
+  approval: NonNullable<ReturnType<typeof parseHandoffPocket>>; // what the page posted
+  signedIn: bigint;          // the ID your own session has for this user
+  key32: Uint8Array;         // the public key from YOUR key store, never the posted one
+  state: PocketState | null; // the user's pocket at your site: client.pocketState(...) through your own RPC
+  currentSlot: bigint;       // from your own RPC
+  proposed: Policy;          // the rules your site proposes
+  deployment: DeploymentManifest;
+}): Promise<boolean> {
+  // An existing pocket's home, rules and epoch come from the chain; a new one's must be within your proposal.
+  if (!p.state && !pocketPolicyWithin(p.proposed, p.approval.policy)) return false;
+  const { home, policy } = p.state ?? p.approval;
+  const result = await verifyLogin({
+    proof: p.approval.proof,
+    publicSignals: p.approval.publicSignals,
+    expectedDomain: "https://app.example.com",
+    roots: "https://indexer.example.com",
+    deployment: p.deployment,
+    expect: {
+      session: { key32: p.key32, expirySlot: p.approval.expirySlot, currentSlot: p.currentSlot, maxSessionSlots: 216_000n },
+      home,
+      pocket: { policy, sessionKind: 0, deployment: sessionDeployment(p.deployment), authorizationEpoch: p.state?.authorizationEpoch ?? 0n },
+    },
+  });
+  return result.ok && BigInt(result.appId) === p.signedIn;
+}
+```
+
+What each part is for:
+
+- `expect.session` ties the approval to your key and limits its length. `maxSessionSlots` defaults to 216,000; set it to what you asked for.
+- `expect.home` is checked only when you pass it. Always pass it.
+- `expect.pocket` ties the approval to the exact rules, an Ed25519 key (`sessionKind: 0`), one deployment and one epoch. Without `deployment`, here or in the manifest, the built-in development programs are assumed; without `authorizationEpoch`, zero.
+- `verifyLogin` does not mind a holdings claim you did not ask for. `parseHandoffPocket` refuses an approval that has one.
+
+There is no nonce to check. Only your server can use the approval, because only it holds the key.
+
 ## Refusal codes
 
 A refusal carries a stable `code` beside the human-readable `reason`. Branch on the code; the reason text may be reworded.
