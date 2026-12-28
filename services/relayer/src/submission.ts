@@ -78,7 +78,9 @@ export class RelayerSubmission {
         return this.journal.observe(id, { ...base, state: status.err === null ? status.confirmationStatus as "confirmed" | "finalized" : "failed",
           slot: status.slot, confirmationStatus: status.confirmationStatus as "confirmed" | "finalized" }, slot);
       }
-      const height = context(await this.chain.getBlockHeight({ commitment: "confirmed", minContextSlot: slot }));
+      // Signature statuses answer at the processed head, which the confirmed head trails. Height
+      // is a confirmed read, so its floor is the packet's own confirmed slot, never that one.
+      const height = context(await this.chain.getBlockHeight({ commitment: "confirmed", minContextSlot: record.packet.minContextSlot }));
       const receipt: RelayerReceipt = height > record.packet.lastValidBlockHeight
         ? { ...base, state: "unknown", reason: "blockhash_expired_outcome_unavailable" }
         : { ...base, state: "pending" };
@@ -107,8 +109,9 @@ export class RelayerSubmission {
     const packet = record.packet;
     try {
       // The journal is immutable after preparation: repeated requests cannot select new blockhashes or sweep accounts.
+      // Preflight is a confirmed read too: a processed floor here gets the packet refused instead of broadcast.
       const ack = await this.chain.sendRawTransaction(Buffer.from(packet.rawBase64, "base64"), {
-        maxRetries: 0, skipPreflight: false, preflightCommitment: "confirmed", minContextSlot: this.journal.get(id)!.observedSlot,
+        maxRetries: 0, skipPreflight: false, preflightCommitment: "confirmed", minContextSlot: packet.minContextSlot,
       });
       if (ack !== packet.signature) return { ...receipt, state: "unknown", reason: "rpc_signature_mismatch" };
       const abort = new AbortController(), timeout = setTimeout(() => abort.abort(), 8000);

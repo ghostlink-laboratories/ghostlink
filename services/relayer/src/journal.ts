@@ -12,7 +12,9 @@ export interface RelayerPacket {
 }
 export interface RelayerRecord {
   id: string; digest: string; lease?: { token: string; until: number }; packet?: RelayerPacket;
-  chargedAt?: number; observation: RelayerReceipt; observedSlot: number;
+  chargedAt?: number; observation: RelayerReceipt;
+  /** Newest processed slot at which this signature was looked up. Never a floor for a confirmed or finalized read. */
+  observedSlot: number;
 }
 export interface FundingEvidence { balanceLamports: bigint; slot: number; minimumReserveLamports: bigint }
 const hex32 = (s: string) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
