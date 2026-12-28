@@ -17,12 +17,12 @@ import {
   Policy,
   TREE_DEPTH,
   appId as deriveAppId,
+  assertPolicyCanTrade,
   assertDeploymentGenesis,
   bindingPda,
   bytesToHex,
   censusConfigPda,
   censusLeaf,
-  conservativePolicy,
   domainHash as deriveDomainHash,
   fieldToBytes32,
   hashToField,
@@ -80,6 +80,7 @@ import {
   sweepDigest,
   type FundingOptions,
   type IntentParams,
+  type PocketAddress,
   type PocketHandle,
   type SignedIntent,
 } from "./pocket.js";
@@ -711,6 +712,7 @@ export class GhostLink {
 
   private async prepareAuthorization(params: Omit<SessionAuthorizationParams, "policy"> & { policy?: Policy }): Promise<GhostLinkAuthorization> {
     if (!this.config.prover) throw new Error("no prover configured");
+    if (params.policy !== undefined) assertPolicyCanTrade(params.policy);
     const signer = copySessionPublicKey(params.session);
     const origin = this.origin();
     let { currentSlot, authorizationEpoch } = params;
@@ -757,8 +759,10 @@ export class GhostLink {
 
   // ---- pocket -------------------------------------------------------------
 
-  pocketFor(session: GhostLinkAuthorization, home: Uint8Array, policy?: Policy): PocketHandle {
-    const pocket = derivePocket(session.appId, home, policy ?? conservativePolicy(), this.deployment);
+  /** The pocket this authorization opens or renews. `home` and `policy` must be the ones it was approved for. */
+  pocketFor(session: GhostLinkAuthorization, home: Uint8Array, policy: Policy): PocketHandle {
+    if (!policy) throw new Error("pocketFor needs the policy the owner approved");
+    const pocket = derivePocket(session.appId, home, policy, this.deployment);
     this.checkPocketAuthorization(session, pocket);
     return pocket;
   }
@@ -774,7 +778,7 @@ export class GhostLink {
     }
   }
 
-  funding(pocket: PocketHandle): FundingOptions {
+  funding(pocket: PocketAddress): FundingOptions {
     if (!this.config.actions) throw new Error("no actions endpoint configured");
     return fundingOptions(pocket, this.config.actions, this.deployment);
   }
@@ -905,6 +909,7 @@ export class GhostLink {
         if (!params.change) throw new Error("propose needs a change: { home } or { policy }");
         if (state.pending) throw new Error("a change is already pending; cancel it first");
         change = params.change;
+        if ("policy" in change) assertPolicyCanTrade(change.policy);
         changeBorsh = pocketChangeBorsh(change);
         digest = changeDigest(pocket, changeBorsh, nonce);
         break;

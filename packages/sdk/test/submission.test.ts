@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { bytesToHex, intentHash, toBase58 } from "@ghostlink/common";
 import { ed25519 } from "@noble/curves/ed25519";
 import { GhostLink, derivePocket, signIntent, softwareSession, type IntentSubmission } from "../src/index.js";
+import { fixturePolicy } from "./fixture-policy.js";
 
 describe("intent submission lifecycle", () => {
   it("retains pending/unknown states and retries the exact signed payload without signing again", async () => {
     const session = softwareSession(); const sign = vi.spyOn(session, "sign");
-    const pocket = derivePocket(23n, new Uint8Array(32).fill(1));
+    const pocket = derivePocket(23n, new Uint8Array(32).fill(1), fixturePolicy());
     const params = { nonce: 7n, inMint: new Uint8Array(32).fill(2), inMax: 10n, outMint: new Uint8Array(32).fill(3), outMin: 9n, deadlineSlot: 500n };
     const signature = toBase58(new Uint8Array(64).fill(7));
     let response: IntentSubmission;
@@ -37,7 +38,7 @@ describe("intent submission lifecycle", () => {
   });
 
   it("snapshots mutable intent fields while an asynchronous signer is waiting", async () => {
-    const session = softwareSession(), pocket = derivePocket(23n, new Uint8Array(32).fill(1));
+    const session = softwareSession(), pocket = derivePocket(23n, new Uint8Array(32).fill(1), fixturePolicy());
     const params = { nonce: 7n, inMint: new Uint8Array(32).fill(2), inMax: 10n, outMint: new Uint8Array(32).fill(3), outMin: 9n, deadlineSlot: 500n };
     let release!: () => void;
     const pending = signIntent(pocket, { ...session, async sign(digest) {

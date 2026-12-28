@@ -20,7 +20,6 @@ import {
   intentHash,
   policyHash,
   conservativePolicy,
-  type Policy,
 } from "@ghostlink/common";
 import {
   buildLoginInput,
@@ -201,13 +200,12 @@ describe("intents", () => {
   it("signs the fixture intent hash with the session key", async () => {
     const identity = await fixtureIdentity();
     const session = softwareSession(hexToBytes(vectors.identity.sessionSeed));
-    const feeds: Policy = {
-      ...conservativePolicy(),
+    const feeds = conservativePolicy({
       oracleFeeds: [
         { mint: label("usdc mint"), feedId: label("usdc pyth feed"), decimals: 6 },
         { mint: label("sol mint"), feedId: label("sol pyth feed"), decimals: 9 },
       ],
-    };
+    });
     const { appId: deriveAppId, domainHash } = await import("@ghostlink/common");
     const appId = deriveAppId(identity.sField, domainHash(vectors.identity.origin));
     const pocket = derivePocket(appId, hexToBytes(vectors.identity.homeAddress), feeds);

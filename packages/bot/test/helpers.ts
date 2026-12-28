@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
-import { CENSUS_PROGRAM_ID, POCKET_PROGRAM_ID, REGISTRY_PROGRAM_ID, domainHash, fieldToBytes32, hexToBytes, pocketPda } from "@ghostlink/common";
+import { CENSUS_PROGRAM_ID, POCKET_PROGRAM_ID, REGISTRY_PROGRAM_ID, conservativePolicy, domainHash, fieldToBytes32, hexToBytes, pocketPda } from "@ghostlink/common";
 import { policyFromDto } from "@ghostlink/sdk";
 import { encodePocketAccount } from "@ghostlink/service-kit";
 import type { BotConsent, BotDeployment } from "../src/index.js";
@@ -10,6 +10,9 @@ export const NOW = 1_800_000_000;
 export const USER = { botId: "12345", userId: "42" };
 export const deployment: BotDeployment = { cluster: "localnet", genesisHash: new PublicKey(new Uint8Array(32).fill(9)).toBase58(),
   pocketProgram: POCKET_PROGRAM_ID, registryProgram: REGISTRY_PROGRAM_ID, censusProgram: CENSUS_PROGRAM_ID };
+
+/** A policy that prices the two mints the order tests trade. */
+export const policy = conservativePolicy({ oracleFeeds: [2, 3].map((n) => ({ mint: new Uint8Array(32).fill(n), feedId: new Uint8Array(32).fill(n + 40), decimals: 6 })) });
 
 export function initData(userId = 42, authDate = NOW, extra: Record<string, string> = {}, token = TOKEN) {
   const values = { auth_date: String(authDate), query_id: "test-query", user: JSON.stringify({ id: userId, first_name: "Fixture", is_bot: false }), ...extra };

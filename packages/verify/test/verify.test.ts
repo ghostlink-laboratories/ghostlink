@@ -13,6 +13,11 @@ const vkPath = join(root, "circuits/keys/login_vk.json");
 const proofPath = join(root, "circuits/keys/login_offchain_proof.json");
 const built = existsSync(vkPath) && existsSync(proofPath);
 const vectors = JSON.parse(readFileSync(join(root, "packages/common/fixtures/vectors.json"), "utf8"));
+const fixturePolicy = () => conservativePolicy({ oracleFeeds: vectors.policyWithFeeds.feeds.map(
+  (feed: { mint: string; feedId: string; decimals: number }) => ({
+    mint: hexToBytes(feed.mint), feedId: hexToBytes(feed.feedId), decimals: feed.decimals,
+  }),
+) });
 
 describe.skipIf(!built)("verifyLogin", () => {
   const fx = () => JSON.parse(readFileSync(proofPath, "utf8"));
@@ -39,11 +44,7 @@ describe.skipIf(!built)("verifyLogin", () => {
 
   it("separates website login from exact pocket policy and deployment consent", async () => {
     const f = JSON.parse(readFileSync(join(root, "circuits/keys/login_proof.json"), "utf8"));
-    const policy = { ...conservativePolicy(), oracleFeeds: vectors.policyWithFeeds.feeds.map(
-      (feed: { mint: string; feedId: string; decimals: number }) => ({
-        mint: hexToBytes(feed.mint), feedId: hexToBytes(feed.feedId), decimals: feed.decimals,
-      }),
-    ) };
+    const policy = fixturePolicy();
     const pocket = { policy, sessionKind: 0 };
     const request = { ...base(), proof: f.proof, publicSignals: f.publicSignals };
     expect((await verifyLogin(request)).ok).toBe(false);
@@ -104,7 +105,7 @@ describe.skipIf(!built)("verifyLogin", () => {
       [{ ...base(), expect: { session: { key32: sessionKey32, expirySlot, currentSlot: expirySlot } } }, "session_expired"],
       [{ ...base(), expect: { session: { key32: sessionKey32, expirySlot, currentSlot: 0n, maxSessionSlots: 1n } } }, "session_too_long"],
       [{ ...base(), expect: { home: new Uint8Array(32) } }, "wrong_home"],
-      [{ ...base(), expect: { pocket: { policy: conservativePolicy(), sessionKind: 0 } } }, "wrong_authorization"],
+      [{ ...base(), expect: { pocket: { policy: fixturePolicy(), sessionKind: 1 } } }, "wrong_authorization"],
       [{ ...base(), proof: { pi_a: [] } }, "malformed_proof"],
       [{ ...base(), publicSignals: base().publicSignals.map((v, i) => (i === 3 ? "1" : v)) }, "invalid_proof"],
       [null as never, "malformed_input"],

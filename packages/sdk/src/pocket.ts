@@ -11,8 +11,8 @@ import {
   FieldElement,
   Intent,
   Policy,
+  assertPolicyCanTrade,
   bytesToHex,
-  conservativePolicy,
   fieldToBytes32,
   LOCALNET_DEPLOYMENT,
   intentHash,
@@ -35,14 +35,21 @@ export interface PocketHandle {
 /** The deployment whose pocket program owns the address; the built-in localnet one by default. */
 export type PocketDeployment = Pick<DeploymentManifest, "pocketProgram">;
 
+/** A pocket without its policy: enough to show, fund or recover it, not to sign trades. */
+export type PocketAddress = Omit<PocketHandle, "policy">;
+
+/**
+ * The pocket of `appId`. Pass the policy the owner approved to get a handle
+ * that can sign trades; a policy that could never trade is refused. Leave
+ * it out when only the address is needed: no policy is made up for you.
+ */
+export function derivePocket(appId: FieldElement, home: Uint8Array, policy?: undefined, deployment?: PocketDeployment): PocketAddress;
+export function derivePocket(appId: FieldElement, home: Uint8Array, policy: Policy, deployment?: PocketDeployment): PocketHandle;
 export function derivePocket(appId: FieldElement, home: Uint8Array, policy?: Policy,
-  deployment: PocketDeployment = LOCALNET_DEPLOYMENT): PocketHandle {
-  return {
-    appId,
-    address: pocketPda(appId, pk(deployment.pocketProgram)).address,
-    policy: policy ?? conservativePolicy(),
-    home,
-  };
+  deployment: PocketDeployment = LOCALNET_DEPLOYMENT): PocketAddress | PocketHandle {
+  if (policy) assertPolicyCanTrade(policy);
+  const pocket = { appId, address: pocketPda(appId, pk(deployment.pocketProgram)).address, home };
+  return policy ? { ...pocket, policy } : pocket;
 }
 
 export interface FundingOptions {
@@ -54,7 +61,7 @@ export interface FundingOptions {
   address: string;
 }
 
-export function fundingOptions(pocket: PocketHandle, actionsBase: string,
+export function fundingOptions(pocket: PocketAddress, actionsBase: string,
   deployment: PocketDeployment = LOCALNET_DEPLOYMENT): FundingOptions {
   const address = toBase58(pocketPda(pocket.appId, pk(deployment.pocketProgram)).address);
   if (toBase58(pocket.address) !== address) throw new Error("pocket address does not match app id");

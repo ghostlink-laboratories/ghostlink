@@ -6,9 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PublicKey } from "@solana/web3.js";
-import { conservativePolicy } from "@ghostlink/common";
 import { BotKeyStore, BotOnboarding, type BotConsent } from "../src/index.js";
-import { deployment, initData, NOW, pocketAccount, TOKEN, USER } from "./helpers.js";
+import { deployment, initData, NOW, pocketAccount, policy, TOKEN, USER } from "./helpers.js";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const f of cleanup.reverse()) f(); cleanup.length = 0; });
@@ -24,7 +23,7 @@ async function world() {
   const chain = { getGenesisHash: async () => deployment.genesisHash, getSlot: async () => head,
     getAccountInfoAndContext: vi.fn(async () => ({ context: { slot: context }, value: pocketAccount(override ?? consent, nonceBase, used) })) };
   const options = { botToken: TOKEN, chain, appOrigin: "https://bot.example.com", deployment,
-    policy: conservativePolicy(), nowSeconds: () => NOW };
+    policy, nowSeconds: () => NOW };
   const manager = (store = open()) => new BotOnboarding({ ...options, store });
   const store = open(), m = manager(store);
   const input = { requestKey: requestKey(1), appId: "23", home: new PublicKey(randomBytes(32)).toBase58(), sessionExpirySlot: "10000" };
@@ -104,7 +103,7 @@ describe("durable bot orders", () => {
       const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
         import { readFileSync } from 'node:fs';
         import { PublicKey } from '@solana/web3.js';
-        import { conservativePolicy } from '@ghostlink/common';
+        import { policyFromDto } from '@ghostlink/sdk';
         import { BotKeyStore, BotOnboarding } from ${JSON.stringify(new URL("../dist/index.js", import.meta.url).href)};
         const p = JSON.parse(readFileSync(0, 'utf8'));
         const store = new BotKeyStore(p.path, Buffer.from(p.key, 'hex'));
@@ -113,7 +112,7 @@ describe("durable bot orders", () => {
           getAccountInfoAndContext: async () => ({ context: { slot: 100 }, value: { ...p.account,
             owner: new PublicKey(p.account.owner), data: Buffer.from(p.account.data, 'base64') } }) };
         const manager = new BotOnboarding({ botToken: p.token, store, chain, appOrigin: p.consent.appOrigin,
-          deployment: p.consent.deployment, policy: conservativePolicy(), nowSeconds: () => p.now });
+          deployment: p.consent.deployment, policy: policyFromDto(p.consent.policy), nowSeconds: () => p.now });
         await manager.prepareIntent(p.consent.id, p.user, { requestKey: p.requestKey, params: {
           inMint: new Uint8Array(32).fill(2), inMax: 10n, outMint: new Uint8Array(32).fill(3), outMin: 9n, deadlineSlot: 500n } });
         process.exit(23);

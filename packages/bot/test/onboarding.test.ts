@@ -4,9 +4,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
-import { conservativePolicy, intentHash } from "@ghostlink/common";
+import { intentHash } from "@ghostlink/common";
 import { BotKeyStore, BotOnboarding, createBotAuthorizationServer, type BotConsent } from "../src/index.js";
-import { deployment, initData, NOW, pocketAccount, TOKEN, USER } from "./helpers.js";
+import { deployment, initData, NOW, pocketAccount, policy, TOKEN, USER } from "./helpers.js";
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup.length = 0; });
@@ -34,7 +34,7 @@ function world() {
       return { context: { slot: context }, value: info };
     },
   };
-  const options = { botToken: TOKEN, chain, appOrigin: "https://bot.example.com", deployment, policy: conservativePolicy(), nowSeconds: () => now };
+  const options = { botToken: TOKEN, chain, appOrigin: "https://bot.example.com", deployment, policy, nowSeconds: () => now };
   const manager = (s = store()) => new BotOnboarding({ ...options, store: s });
   const input = { requestKey: "ab".repeat(16), appId: "23", home: new PublicKey(randomBytes(32)).toBase58(), sessionExpirySlot: "1000" };
   const intent = { nonce: 7n, inMint: new Uint8Array(32).fill(2), inMax: 10n, outMint: new Uint8Array(32).fill(3), outMin: 9n, deadlineSlot: 500n };
@@ -253,6 +253,11 @@ describe("bot deployments", () => {
   const DEVNET = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
   const own = { cluster: "devnet" as const, genesisHash: DEVNET, pocketProgram: new PublicKey(new Uint8Array(32).fill(3)).toBase58(),
     registryProgram: new PublicKey(new Uint8Array(32).fill(1)).toBase58(), censusProgram: new PublicKey(new Uint8Array(32).fill(2)).toBase58() };
+
+  it("refuses to offer owners a policy that could never trade", () => {
+    const w = world();
+    expect(() => new BotOnboarding({ ...w.options, store: w.store(), policy: { ...policy, oracleFeeds: [] } })).toThrow(/could never trade/);
+  });
 
   it("refuses public genesis with the built-in programs and malformed identities", () => {
     const w = world(), store = w.store();

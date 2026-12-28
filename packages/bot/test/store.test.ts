@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BotKeyStore } from "../src/store.js";
 import type { BotConsent } from "../src/types.js";
-import { deployment, NOW } from "./helpers.js";
-import { conservativePolicy, toBase58 } from "@ghostlink/common";
+import { deployment, NOW, policy } from "./helpers.js";
+import { toBase58 } from "@ghostlink/common";
 import { policyToDto, softwareSession } from "@ghostlink/sdk";
 
 describe("encrypted consent persistence", () => {
@@ -18,7 +18,7 @@ describe("encrypted consent persistence", () => {
     const key = randomBytes(32), seed = randomBytes(32);
     const consent: BotConsent = { version: 1, id: "ab".repeat(32), botId: "12345", userId: "42",
       appOrigin: "https://bot.example.com", deployment, appId: "23", pocket: toBase58(randomBytes(32)),
-      home: toBase58(randomBytes(32)), policy: policyToDto(conservativePolicy()),
+      home: toBase58(randomBytes(32)), policy: policyToDto(policy),
       sessionKeyHex: Buffer.from(softwareSession(seed).key32).toString("hex"), sessionExpirySlot: "1000", createdAt: NOW, expiresAt: NOW + 300 };
     let store: BotKeyStore | undefined;
     try {

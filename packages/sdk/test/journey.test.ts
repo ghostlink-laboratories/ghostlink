@@ -9,7 +9,7 @@ import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
 import { describe, expect, it, vi } from "vitest";
 import {
-  LOCALNET_DEPLOYMENT, bindingPda, bytesToHex, censusConfigPda, conservativePolicy, fieldToBytes32, hexToBytes, pk,
+  LOCALNET_DEPLOYMENT, bindingPda, bytesToHex, censusConfigPda, fieldToBytes32, hexToBytes, pk,
   pocketAuthorizationContext, proofToBytes, registryLeaf, relayerRequestDigest, sessionDeployment,
   type Policy,
 } from "@ghostlink/common";
@@ -108,7 +108,7 @@ describe("chain reads", () => {
     expect(state).toMatchObject({ ownerActionNonce: 7n, authorizationEpoch: 3n, maxSessionExpirySlot: 4321n, sessionExpirySlot: 5000n,
       home, policy: fixturePolicy(), pending: { change: { home: newHome }, executableAfterSlot: 999n } });
     expect(state.pending!.borsh).toEqual(pocketChangeBorsh({ home: newHome }));
-    const policy = { ...conservativePolicy(), speculative: undefined };
+    const policy = { ...fixturePolicy(), dailyCapUsdE6: 7_000_000n, speculative: undefined };
     const withPolicy = decodePocketAccount(pocketAccount({ pending: { policy: fixturePolicy() }, policy, nonce: 2n }));
     expect(withPolicy.pending!.change).toEqual({ policy: fixturePolicy() });
     expect(withPolicy.ownerActionNonce).toBe(2n);
@@ -363,7 +363,7 @@ describe("owner actions", () => {
     expect((await client.authorizeSession(params)).authorizationEpoch).toBe(2n);
     expect(contexts[0]).toBe(pocketAuthorizationContext(policy, 0, sessionDeployment(LOCALNET_DEPLOYMENT), 2n).toString());
     await expect(client.authorizeSession({ ...params, home: wallet })).rejects.toThrow(/recovery home differs/);
-    await expect(client.authorizeSession({ ...params, policy: conservativePolicy() })).rejects.toThrow(/confirmed policy differs/);
+    await expect(client.authorizeSession({ ...params, policy: { ...fixturePolicy(), dailyCapUsdE6: 7_000_000n } })).rejects.toThrow(/confirmed policy differs/);
     accounts.set(vectors.pdas.pocket.address, pocketOwned(pocketAccount({ policy, maxExpiry: params.expirySlot })));
     await expect(client.authorizeSession(params)).rejects.toThrow(/later than every earlier session/);
     accounts.clear();

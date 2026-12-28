@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { IncrementalTree, commitment, conservativePolicy, homeHash, registryLeaf, secretToField } from "@ghostlink/common";
+import { IncrementalTree, commitment, homeHash, registryLeaf, secretToField } from "@ghostlink/common";
 import { GhostLink, sessionPublicKey, softwareSession, type CircuitInput } from "../src/index.js";
+import { fixturePolicy } from "./fixture-policy.js";
 
 const fixture = JSON.parse(readFileSync(new URL("../../../circuits/keys/login_proof.json", import.meta.url), "utf8"));
 
@@ -31,12 +32,12 @@ describe("login proof privacy", () => {
 
   it("requires an explicit home for a pocket authorization", async () => {
     const { client, params, prover, inputs, wallet } = await setup();
-    await expect(client.prove({ ...params, policy: conservativePolicy() })).rejects.toThrow(/explicit home/);
+    await expect(client.prove({ ...params, policy: fixturePolicy() })).rejects.toThrow(/explicit home/);
     const session = sessionPublicKey(0, softwareSession().key32);
-    await expect(client.authorizeSession({ ...params, session, policy: conservativePolicy() } as never)).rejects.toThrow(/explicit home/);
+    await expect(client.authorizeSession({ ...params, session, policy: fixturePolicy() } as never)).rejects.toThrow(/explicit home/);
     expect(prover.prove).not.toHaveBeenCalled();
     // A pocket's home is published on-chain anyway, so the wallet stays a valid explicit choice there.
-    await client.prove({ ...params, home: wallet, policy: conservativePolicy() });
+    await client.prove({ ...params, home: wallet, policy: fixturePolicy() });
     expect(inputs[0]!.home_hash).toBe(homeHash(wallet).toString());
   });
 });

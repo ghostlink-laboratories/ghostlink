@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { PublicKey, type AccountInfo, type GetAccountInfoConfig, type RpcResponseAndContext } from "@solana/web3.js";
 import {
-  FIELD_PRIME, bytesToHex, checkBotDeployment, domainHash, fieldToBytes32, hexToBytes, pocketPda, policyHash, toBase58,
+  FIELD_PRIME, assertPolicyCanTrade, bytesToHex, checkBotDeployment, domainHash, fieldToBytes32, hexToBytes, pocketPda, policyHash, toBase58,
   type Policy,
 } from "@ghostlink/common";
 import { derivePocket, policyFromDto, policyToDto, signIntent, softwareSession, type IntentParams, type SignedIntent } from "@ghostlink/sdk";
@@ -81,6 +81,7 @@ export class BotOnboarding {
     this.#chain = options.chain;
     this.#origin = exactHttpsOrigin(options.appOrigin);
     writePolicy(new BorshWriter(), options.policy);
+    assertPolicyCanTrade(options.policy);
     if (options.policy.maxSlippageBps > 10_000 || options.policy.sessionMaxSlots === 0n) throw new Error("invalid onboarding policy");
     this.#policy = policyFromDto(policyToDto(options.policy));
     this.#ttl = options.requestTtlSeconds ?? 300;

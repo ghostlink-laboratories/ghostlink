@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha256";
 import bs58 from "bs58";
 import {
-  bytesToHex, checkBotDeployment, policyHash, type BotDeployment, type PolicyDto,
+  assertPolicyCanTrade, bytesToHex, checkBotDeployment, policyHash, type BotDeployment, type PolicyDto,
 } from "@ghostlink/common";
 import { policyFromDto, policyToDto } from "./ghostlink.js";
 
@@ -103,6 +103,7 @@ export function canonicalConsentPolicy(raw: unknown): PolicyDto {
   }
   const policy = policyFromDto(p as PolicyDto);
   policyHash(policy); // The identical policy encoder used by on-chain authorization.
+  assertPolicyCanTrade(policy); // An owner should never be asked to approve a pocket nobody can use.
   return JSON.parse(JSON.stringify(policyToDto(policy))) as PolicyDto;
 }
 

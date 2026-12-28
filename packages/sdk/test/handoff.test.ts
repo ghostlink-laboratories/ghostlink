@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
 import {
-  IncrementalTree, bytesToHex, conservativePolicy, domainHash, hexToBytes, loginChallengeDigest, registryLeaf, toBase58,
+  IncrementalTree, bytesToHex, domainHash, hexToBytes, loginChallengeDigest, registryLeaf, toBase58,
 } from "@ghostlink/common";
 import {
   GhostLink, HANDOFF_PROTOCOL, HandoffError, buildLoginInput, handoffOrigin, listenForHandoffRequest, parseHandoffSignIn,
@@ -18,6 +18,7 @@ import {
   type DerivedIdentity, type HandoffLoginRequest, type HandoffMessageEvent, type HandoffPopup, type LoginWitnessData,
   type Prover, type SessionPublicKey,
 } from "../src/index.js";
+import { fixturePolicy } from "./fixture-policy.js";
 import { verifyLoginChallenge } from "../../verify/src/index.js";
 
 const vectors = JSON.parse(readFileSync(new URL("../../common/fixtures/vectors.json", import.meta.url), "utf8"));
@@ -321,7 +322,7 @@ describe("requestLogin (site)", () => {
       ["another session key", (r) => loginFor(r.origin, sessionPublicKey(0, softwareSession().key32))],
       ["a bound home", (r) => loginFor(r.origin, r.session, 1_000n, wallet)],
       ["a pocket authorization", async (r) => {
-        const { input } = buildLoginInput({ identity, origin: r.origin, session: r.session, expirySlot: 1_000n, home: new Uint8Array(32), witness, policy: conservativePolicy() });
+        const { input } = buildLoginInput({ identity, origin: r.origin, session: r.session, expirySlot: 1_000n, home: new Uint8Array(32), witness, policy: fixturePolicy() });
         return { proof: { snarkjsProof: PROOF, publicSignals: SIGNALS.map((n) => String(input[n])) }, expirySlot: 1_000n };
       }],
       ["a missing claim", (r) => loginFor(r.origin, r.session), { mint, threshold: 1n, maxAgeSlots: 10n }],
