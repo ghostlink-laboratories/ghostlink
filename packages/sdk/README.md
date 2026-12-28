@@ -141,7 +141,7 @@ const client = await GhostLink.init({
   relayer: "http://127.0.0.1:8788",
   solver: "http://127.0.0.1:8789",
   actions: "http://127.0.0.1:8790",
-  // Chain reads (slots, the pocket's owner action nonce and revocation epoch) go through this. See "Reading the chain".
+  // Chain reads (slots, the cluster's clock, the pocket and token accounts) go through this. See "Reading the chain".
   chain: jsonRpcChainReader("http://127.0.0.1:8899"),
   // Proofs are made on this device. The artifacts come from scripts/build-circuits.sh (circuits/build/);
   // pin their SHA-256 so a changed file is refused. The owner circuit is needed for recovery and policy changes.
@@ -308,7 +308,7 @@ For a shared owner application approving several bots, use the [pinned applicati
 Owner actions need only the identity, the registry witness and the owner circuit. They work after a bot's session is lost, revoked or compromised.
 
 ```ts
-import { associatedTokenAddress } from "@ghostlink/sdk";
+import { SweepIncompleteError, associatedTokenAddress } from "@ghostlink/sdk";
 
 const registryOnly = await client.witness({ identity, wallet: walletPublicKey });
 
@@ -318,22 +318,29 @@ await client.submitOwnerAction(await client.proveOwnerAction({ identity, witness
 // Return every balance to the pocket's recovery home. Name each pocket token account to empty;
 // the relayer picks or creates a clean home-owned destination for each.
 const sweep = await client.proveOwnerAction({ identity, witness: registryOnly, action: "sweep" });
-await client.submitOwnerAction(sweep, {
-  tokenPairs: [usdcMint, solMint].map(mint => ({ source: associatedTokenAddress(pocket.address, mint), mint })),
-});
+try {
+  await client.submitOwnerAction(sweep, {
+    tokenPairs: [usdcMint, solMint].map(mint => ({ source: associatedTokenAddress(pocket.address, mint), mint })),
+  });
+} catch (error) {
+  if (!(error instanceof SweepIncompleteError)) throw error;
+  // The sweep is done, except for these accounts. Doing it again changes nothing until the reason is gone.
+  for (const { source, state } of error.notSwept) console.warn(source, state); // "frozen", "other_mint", "closed", ...
+}
 
-// Stage a new home behind the 24-hour timelock; cancel it at any time before it executes.
+// Stage a new home. It waits 24 hours and 216,000 slots, whichever ends later; cancel it at any time before it executes.
 declare const newHome: Uint8Array;
 await client.submitOwnerAction(await client.proveOwnerAction({ identity, witness: registryOnly, action: "propose", change: { home: newHome } }));
 await client.submitOwnerAction(await client.proveOwnerAction({ identity, witness: registryOnly, action: "cancel" }));
 ```
 
-- `proveOwnerAction` derives the pocket from the identity and this client's origin, reads its current `owner_action_nonce` (and, for a sweep, its home; for a cancel, the staged change) through `chain`, proves on this device, and refuses if the nonce moved while proving. The proof binds that nonce, so it authorizes exactly one action; every owner action and executed change consumes it ([ADR 0003](../../docs/adr/0003-session-authorization-v2.md), [ADR 0006](../../docs/adr/0006-pocket-hardening.md)).
-- A sweep returns the complete balance of each named token account and the pocket's surplus SOL, only to the home stored on chain. At most two token accounts per request are tested to fit a transaction. Destination rules and lost-reply handling are in [owner recovery](../../docs/OWNER-RECOVERY.md).
-- With a `chain` reader, `submitOwnerAction` believes the chain, not the relayer: after a revoke it waits until the pocket has no session, after a sweep until the named accounts are empty. If the relayer says "confirmed" and the chain does not show it in time, it throws `OwnerActionUnconfirmedError`: treat the bot as still active and look again.
+- `proveOwnerAction` derives the pocket from the identity and this client's origin, reads what the action depends on through `chain`, proves on this device, and refuses if that changed while proving: the home for a sweep, the revocation epoch for a revoke, the number of changes so far for a proposal, the staged change and its `id` for a cancel. Nothing a session key does can make the proof useless ([what each proof covers](../../docs/OWNER-RECOVERY.md#what-an-owner-proof-covers), [ADR 0009](../../docs/adr/0009-cluster-time-and-owner-actions.md)).
+- An owner proof expires. `validForSecs` sets how long it can be used: 30 minutes by default, from 60 to 3,540 seconds. The time comes from the cluster's clock account (`client.clusterClock()`), never from the device. `validUntil` on the result, and in a relayer request, is that moment in Unix seconds. **A sweep proof can be sent by anyone until it expires**, any number of times; it only ever moves funds to that home.
+- A sweep returns the complete balance of each named token account and the pocket's surplus SOL, only to the home stored on chain. **It skips an account it cannot sweep and moves the rest**: one that is frozen, that was replaced or closed, that holds another mint, or whose address is mistyped. At most two token accounts per request are tested to fit a transaction. Destination rules and lost-reply handling are in [owner recovery](../../docs/OWNER-RECOVERY.md).
+- With a `chain` reader, `submitOwnerAction` believes the chain, not the relayer: after a revoke it waits until the pocket has no session, after a sweep it reads every named account back. It returns only when all of them went home. `SweepIncompleteError` means that the sweep is done except for the accounts in `notSwept`, each with its reason. `OwnerActionUnconfirmedError` means that the relayer says "confirmed" and the chain does not show it in time: treat the bot as still active, or the funds as still there, and look again. A sweep that names token accounts needs a `chain` reader, because without one nobody would notice a skipped account.
 - After a lost reply, call `submitOwnerAction` again with the same authorization: its request ID is the request digest, so it reconciles the same operation. Do not prove again because a response was lost; check the chain first.
-- `RelayerOperationExpiredError` is different: the action never landed, nothing changed, and that request ID is spent. Call `submitOwnerAction` again with the same authorization and a fresh `requestIdHex` (32 random bytes as hex). Prove again only if the pocket changed meanwhile, or if the proof is more than about an hour old and its root is no longer accepted.
-- The reference relayer submits home changes only. Send a policy change, `{ policy }`, with `ownerActionInstructions` in your own transaction (next section). A staged change executes once `pocketState(pocket.address).pending.executableAfterSlot` has passed; anyone may send `executeChangeInstructions(pocket.address, payer)`, and the watcher service does so automatically. A policy change cannot execute while speculative positions are open.
+- `RelayerOperationExpiredError` is different: the action never landed, nothing changed, and that request ID is spent. Call `submitOwnerAction` again with the same authorization and a fresh `requestIdHex` (32 random bytes as hex). Prove again only if the pocket changed meanwhile, or if the proof has expired (`validUntil`).
+- The reference relayer submits home changes only. Send a policy change, `{ policy }`, with `ownerActionInstructions` in your own transaction (next section). A staged change executes once 24 hours have passed on Solana's clock **and** 216,000 slots since the proposal, whichever is later. `pocketState(pocket.address).pending` has both, as `executableAt` (Unix seconds) and `executableFromSlot`; `timelockPassed(pending, await client.clusterClock())` from `@ghostlink/common` checks them. Show users both: the slots take 12 hours at 200 ms each and matter only after an outage or on a slow chain. After that anyone may send `executeChangeInstructions(pocket.address, payer)`, and the watcher service does so automatically. A policy change cannot execute while speculative positions are open.
 
 ## Reading the chain
 
@@ -368,7 +375,7 @@ const web3Reader: ChainReader = {
 };
 ```
 
-Treat the reader as trusted. Owner proofs bind the nonce it reports: a wrong nonce makes the program reject the proof, so a lying RPC can waste an action but cannot redirect one. `client.currentSlot()` never goes backwards on one client, and account reads ask for at least that slot. `client.pocketState(address)` returns the decoded pocket (home, policy, pending change, epoch, nonce) or null before it is opened. Without `chain`, registration, snapshots through the relayer, witnesses and proofs with explicit `currentSlot` and `authorizationEpoch` still work; owner actions and self-submitted snapshots do not.
+Treat the reader as trusted. Owner proofs bind the pocket state and the time it reports: if they are wrong the program rejects the proof, so a lying RPC can waste an action, delay when it can be used, or hide that something was left behind, but it cannot redirect one. `client.currentSlot()` never goes backwards on one client, and account reads ask for at least that slot. `client.pocketState(address)` returns the decoded pocket (home, policy, pending change, session, epoch) or null before it is opened. Without `chain`, registration, snapshots through the relayer, witnesses and proofs with explicit `currentSlot` and `authorizationEpoch` still work; owner actions and self-submitted snapshots do not.
 
 ## Apps that send their own transactions
 
@@ -393,7 +400,7 @@ const proposeTransactionInstructions = toWeb3(client.ownerActionInstructions(tig
 
 - `registerInstructions` returns the Ed25519 signature check and `register`; keep both, in order, in one transaction.
 - `snapshotInstructions` reads the census fee through `chain` unless you pass `maxFeeLamports`. A snapshot transaction may contain only compute-budget and snapshot instructions.
-- `ownerActionInstructions` returns a compute-budget instruction and the action. A sweep needs explicit destinations: initialized home-owned token accounts of the same mint with no delegate or foreign close authority, for example the home's associated token accounts.
+- `ownerActionInstructions` returns a compute-budget instruction and the action. A sweep needs explicit destinations: initialized home-owned token accounts of the same mint with no delegate or foreign close authority, for example the home's associated token accounts. Read `client.sweepSources(pocket.address, tokenPairs)` before you send it, and again at or after the slot it landed in: `unsweptSources(before, after)` lists the accounts that were not swept, with the reason. A skipped account causes no error on chain.
 - These instruction encodings are checked byte for byte against the services' builders, which the program tests and the local journey run on chain.
 
 ## Relayer calls
@@ -427,7 +434,8 @@ try {
 | `IndexerRequestError` | The indexer answered with an error. Carries `path`, `status`, `serverMessage`. A 404 on `witness` means not registered or not snapshotted (yet). 429 and 503 were already retried. | Register or snapshot first, or wait. |
 | `RequestTimeoutError` (from `@ghostlink/common`) | A service gave no answer in time. Carries `timeoutMs`. | Try again later. |
 | `UnknownRootError` | The indexer served a root the program does not have. Carries `tree`. | Try again later; if it stays, do not use that indexer. |
-| `OwnerActionUnconfirmedError` | The relayer reported a revoke or sweep as confirmed and the chain does not show it. Carries `action` and `receipt`. | Read the pocket again before you believe it. |
+| `OwnerActionUnconfirmedError` | The relayer reported a revoke or sweep as confirmed and the chain does not show it. Carries `action`, `receipt` and, after a sweep, `notSwept`. | Read the pocket again before you believe it. |
+| `SweepIncompleteError` | The sweep is done, but not for every account you named. Carries `receipt`, `notSwept` (`source`, `state`, `mint`, `amount`) and `lamportsKept`. States: `frozen`, `other_mint`, `not_pocket_account` (replaced), `closed` (nothing at that address, or mistyped), `empty`. | Show the user what is left and why. The same sweep again changes nothing. |
 | `IntentSubmissionError` | The solver did not accept a signed intent, or did not answer. Carries `intentHashHex`, `status`, `serverMessage`. | Poll `intentStatus(intentHashHex)`; never sign a new nonce because of it. |
 
 Error messages name what failed and the HTTP status, never the request path, which can contain the wallet's address. The path and the server's text are separate fields, for your own logs and screens. Do not pass them on to a site.
@@ -441,6 +449,7 @@ Relayer error codes. Every relayer error response is `{ error, code }`: branch o
 | `not_found` | 404 | No submission with that request ID. |
 | `request_conflict` | 409 | The request ID is already bound to different content. Never reuse an ID for another request. |
 | `duplicate_request` | 409 | Another request to create the same pocket or registration, or for the same kind of owner action on the same pocket, is not settled yet. Continue that one under its own request ID, or retry this one later. |
+| `already_served` | 409 | A sweep with this home and expiry already returned all of these accounts, whichever proof was sent. Check the chain; to sweep again, make a new owner proof. |
 | `body_too_large` | 413 | The request body exceeds the relayer's limit. |
 | `simulation_failed` | 422 | The transaction would fail on chain (a stale proof or nonce, an existing registration). Nothing was reserved. |
 | `rate_limited` | 429 | Too many requests from this address or wallet, or this pocket has used its daily share of owner actions or sweep rent. Retry the same operation later. |
@@ -514,7 +523,7 @@ import { pk } from "@ghostlink/common";
 
 // The Actions POST response's transaction, base64-decoded, and a confirmed blockhash from your own RPC
 // (whose genesis matches your deployment). Check the response's x-blockchain-ids against that genesis, and
-// independently read the confirmed PocketV3 account, mint and associated token accounts first.
+// independently read the confirmed PocketV4 account, mint and associated token accounts first.
 declare const decodedTransactionBytes: Uint8Array;
 declare const latestBlockhash: { blockhash: string; lastValidBlockHeight: number };
 
@@ -540,7 +549,7 @@ Trade submission returns explicit states. Inspect `tx.state`; `pending`, `prepar
 
 - The facade refuses devnet and mainnet without a [deployment manifest](../../docs/DEPLOYMENTS.md) for that cluster, and refuses manifests that reuse the built-in program IDs there: on devnet those are the preserved V1 deployment. A configured `chain` reader is checked against the manifest's genesis before the first read; without one, check it yourself with `assertDeploymentGenesis` from `@ghostlink/common`.
 - Only classic SPL Token swaps are supported. Token-2022 transfers and native SOL swap legs need explicit implementations.
-- Priced trades require pinned fresh feeds. The local PocketV3 candidate supports explicitly approved, bounded unpriced buys and tracked exits to their original base; see [the policy and limitations](../../docs/adr/0004-bounded-speculative-trading.md). This does not certify production sniper-bot compatibility.
+- Priced trades require pinned fresh feeds. The local PocketV4 candidate supports explicitly approved, bounded unpriced buys and tracked exits to their original base; see [the policy and limitations](../../docs/adr/0004-bounded-speculative-trading.md). This does not certify production sniper-bot compatibility.
 - One active session key exists per pocket. A new session replaces the previous one. One bot cannot independently revoke another key in the same pocket because multiple concurrent delegations are not implemented.
 - V2 binds the exact policy, session kind and deployment in the proof. The `open_session_v2` instruction requires new development proofs/keys and a fresh, reviewed deployment. It must not be deployed over V1.
 - Passkey sessions require user interaction. Backend automation uses Ed25519 sessions under the existing limits.

@@ -9,14 +9,14 @@ import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
 import { describe, expect, it, vi } from "vitest";
 import {
-  LOCALNET_DEPLOYMENT, SLOT_MS_ESTIMATE, SYSVAR_CLOCK_ID, bindingPda, bytesToHex, censusConfigPda, censusLeaf, censusTreePda, fieldToBytes32, hexToBytes, pk,
+  LOCALNET_DEPLOYMENT, SLOT_MS_ESTIMATE, SPL_TOKEN_PROGRAM_ID, SYSVAR_CLOCK_ID, bindingPda, bytesToHex, censusConfigPda, censusLeaf, censusTreePda, fieldToBytes32, hexToBytes, pk,
   pocketAuthorizationContext, proofToBytes, registryLeaf, registryTreePda, relayerRequestDigest, sessionDeployment, timelockPassed, toBase58,
-  type Policy,
+  type Policy, type SweepReceiptPair,
 } from "@ghostlink/common";
 import {
-  GhostLink, IndexerRequestError, OwnerActionUnconfirmedError, POCKET_ACCOUNT_SIZE, TREE_ACCOUNT_SIZE, UnknownRootError, WitnessPendingError, associatedTokenAddress, buildLoginInput,
+  GhostLink, IndexerRequestError, OwnerActionUnconfirmedError, POCKET_ACCOUNT_SIZE, SweepIncompleteError, TREE_ACCOUNT_SIZE, UnknownRootError, WitnessPendingError, associatedTokenAddress, buildLoginInput,
   decodePocketAccount, decodeTreeRoots, jsonRpcChainReader, normalizeClaim, ownerActionRequest, pocketChangeBorsh, provenClaim,
-  sessionPublicKey, softwareSession, holdingsClaim, claimMintFields,
+  sessionPublicKey, softwareSession, holdingsClaim, claimMintFields, unsweptSources,
   type ChainAccount, type ChainReader, type DerivedIdentity, type PocketChange, type Prover,
 } from "../src/index.js";
 import { fixturePolicy } from "./fixture-policy.js";
@@ -473,25 +473,131 @@ describe("owner actions", () => {
     await expect(client.submitOwnerAction(revoke, { timeoutMs: 10, pollMs: 1 })).rejects.toBeInstanceOf(OwnerActionUnconfirmedError);
   });
 
-  it("does not take the relayer's word for a sweep", async () => {
-    const { client, accounts } = await ownerClient({}, { fetchFn: relayer() });
+  /** A sweep of the fixture pocket, its token accounts, and a relayer whose transaction does what `land` does. */
+  async function sweepClient(land: (body: Record<string, unknown>) => { slot?: number; tokenPairs?: SweepReceiptPair[] } | void = () => {}) {
+    const fetchFn = relayer((_path, body) => {
+      const { slot = 50, tokenPairs } = land(body) ?? {};
+      return Response.json({ requestIdHex: String(body.requestIdHex), state: "confirmed", signature: "1".repeat(64), slot, confirmationStatus: "confirmed", tokenPairs });
+    });
+    const { client, accounts } = await ownerClient({}, { fetchFn });
     const sweep = await client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "sweep" });
-    const source = new Uint8Array(32).fill(8), rent = 26_789_040n;
-    const tokens = (amount: number) => { const data = new Uint8Array(165); data[64] = amount; accounts.set(bs58.encode(source), { owner: mint, data, lamports: 1n }); };
+    /** `state` is the SPL account state byte: 1 initialized, 2 frozen. */
+    const token = (seed: number, amount: number, state = 1, owner = pocketAddress, held = mint) => {
+      const source = new Uint8Array(32).fill(seed), data = new Uint8Array(165);
+      data.set(held); data.set(owner, 32); data[64] = amount; data[108] = state;
+      accounts.set(bs58.encode(source), { owner: pk(SPL_TOKEN_PROGRAM_ID), data, lamports: 2_039_280n });
+      return { source, mint };
+    };
+    const close = (...pairs: { source: Uint8Array }[]) => pairs.forEach(p => accounts.delete(bs58.encode(p.source)));
     const lamports = (value: bigint) => accounts.set(vectors.pdas.pocket.address, { ...pocketOwned(pocketAccount({})), lamports: value });
-    const submit = () => client.submitOwnerAction(sweep, { timeoutMs: 0, tokenPairs: [{ source, mint }] });
-    lamports(rent); tokens(1);
-    await expect(submit()).rejects.toBeInstanceOf(OwnerActionUnconfirmedError);
-    tokens(0);
-    await expect(submit()).resolves.toMatchObject({ state: "confirmed" });
-    accounts.delete(bs58.encode(source)); // the sweep may close it too
-    await expect(submit()).resolves.toMatchObject({ state: "confirmed" });
+    lamports(POCKET_RENT);
+    const submit = (tokenPairs: { source: Uint8Array; mint?: Uint8Array }[], timeoutMs = 0) =>
+      client.submitOwnerAction(sweep, { timeoutMs, pollMs: 1, tokenPairs });
+    return { client, accounts, fetchFn, sweep, token, close, lamports, submit };
+  }
+  const POCKET_RENT = BigInt((128 + POCKET_ACCOUNT_SIZE) * 6_960), name = (pair: { source: Uint8Array }) => bs58.encode(pair.source);
+  const sent = (pair: { source: Uint8Array }): SweepReceiptPair => ({ source: name(pair), mint: bs58.encode(mint), destination: bs58.encode(home) });
+
+  it("does not take the relayer's word for a sweep", async () => {
+    const t = await sweepClient(), source = t.token(8, 1);
+    const error = await t.submit([source]).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OwnerActionUnconfirmedError);
+    expect(error).toMatchObject({ action: "sweep", notSwept: [{ source: name(source), state: "holds_tokens", amount: 1n }] });
+    expect((error as Error).message).toContain(`Not swept: ${name(source)} (still holds tokens)`);
+    t.token(8, 0);
+    await expect(t.submit([source])).resolves.toMatchObject({ state: "confirmed" });
     // SOL above rent has to leave the pocket.
-    lamports(rent + 5n);
-    await expect(submit()).rejects.toBeInstanceOf(OwnerActionUnconfirmedError);
-    const paying = await GhostLink.init({ ...client.config, fetchFn: relayer((_p, body) => { lamports(rent); return confirmed(String(body.requestIdHex)); }) });
-    await expect(paying.submitOwnerAction(sweep, { timeoutMs: 0 })).resolves.toMatchObject({ state: "confirmed" });
+    t.accounts.set(bs58.encode(home), { owner: new Uint8Array(32), data: new Uint8Array(), lamports: 1_000_000n });
+    t.lamports(POCKET_RENT + 5n);
+    await expect(t.submit([source])).rejects.toBeInstanceOf(OwnerActionUnconfirmedError);
+    const paying = await sweepClient(() => { paying.lamports(POCKET_RENT); });
+    paying.lamports(POCKET_RENT + 5_000_000n);
+    await expect(paying.submit([])).resolves.toMatchObject({ state: "confirmed" });
   });
+
+  it("reports a frozen account by name and counts the sweep of the rest as done", async () => {
+    const t = await sweepClient(() => {
+      t.close(good); t.lamports(POCKET_RENT);
+      return { tokenPairs: [{ source: name(frozen), mint: bs58.encode(mint), skipped: "frozen" }, sent(good)] };
+    });
+    const frozen = t.token(8, 9, 2), good = t.token(9, 7);
+    t.lamports(POCKET_RENT + 5_000_000n);
+    const started = Date.now(), error = await t.submit([frozen, good], 30_000).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SweepIncompleteError);
+    expect(error).not.toBeInstanceOf(OwnerActionUnconfirmedError);
+    expect(error).toMatchObject({ receipt: { state: "confirmed", signature: "1".repeat(64) }, lamportsKept: 0n,
+      notSwept: [{ source: name(frozen), state: "frozen", mint: bs58.encode(mint), amount: 9n }] });
+    expect((error as Error).message).toBe(`the sweep is done, except for: ${name(frozen)} (frozen by the token's issuer)`);
+    expect(Date.now() - started).toBeLessThan(5_000); // Nothing to wait for: a frozen account never empties.
+    // The chain decides, also when the receipt does not mention it: it can be frozen after the relayer looked.
+    const silent = await sweepClient(() => { silent.token(8, 9, 2); return { tokenPairs: [sent({ source: new Uint8Array(32).fill(8) })] }; });
+    await expect(silent.submit([silent.token(8, 9)])).rejects.toMatchObject({ name: "SweepIncompleteError", notSwept: [{ state: "frozen" }] });
+  });
+
+  it("names every other account a sweep skipped, with the reason", async () => {
+    const t = await sweepClient(() => {
+      t.close(good, unlisted);
+      return { tokenPairs: [replaced, otherMint, mistyped, good, empty, drained].map(p => p === good ? sent(p)
+        : { source: name(p), skipped: p === empty ? "empty" as const : p === mistyped ? "closed" as const : "other_mint" as const }) };
+    });
+    const replaced = t.token(1, 3, 1, home), otherMint = { ...t.token(2, 3, 1, pocketAddress, wallet), mint }, mistyped = { source: new Uint8Array(32).fill(3), mint };
+    const good = t.token(4, 5), empty = t.token(5, 0), unlisted = t.token(6, 1), drained = { source: new Uint8Array(32).fill(7) };
+    // SOL sent to a closed account's address leaves an account, but not the pocket's.
+    t.accounts.set(name(drained), { owner: new Uint8Array(32), data: new Uint8Array(), lamports: 900_000n });
+    const error = await t.submit([replaced, otherMint, mistyped, good, empty, unlisted, drained]).catch((e: unknown) => e) as SweepIncompleteError;
+    expect(error).toBeInstanceOf(SweepIncompleteError);
+    expect(error.notSwept.map(s => [s.source, s.state])).toEqual([[name(replaced), "not_pocket_account"], [name(otherMint), "other_mint"],
+      [name(mistyped), "closed"], [name(empty), "empty"], [name(drained), "closed"]]);
+    for (const s of error.notSwept) expect(error.message).toContain(s.source);
+    for (const swept of [good, unlisted]) expect(error.message).not.toContain(name(swept));
+  });
+
+  it("recognizes a finished sweep when the first reply was lost", async () => {
+    const t = await sweepClient(() => ({ tokenPairs: [sent(gone)] })), gone = { source: new Uint8Array(32).fill(8), mint };
+    // The account closed with the first attempt; the relayer's saved receipt says where its tokens went.
+    await expect(t.submit([gone])).resolves.toMatchObject({ state: "confirmed" });
+    const without = await sweepClient();
+    await expect(without.submit([gone])).rejects.toMatchObject({ name: "SweepIncompleteError", notSwept: [{ source: name(gone), state: "closed" }] });
+  });
+
+  it("reads the accounts at or after the slot the sweep landed in, and survives a failing RPC", async () => {
+    const t = await sweepClient(() => { t.close(source); return { slot: 2_000, tokenPairs: [sent(source)] }; }), source = t.token(8, 1);
+    const getAccount = vi.mocked(t.client.config.chain!.getAccount);
+    getAccount.mockClear();
+    await t.submit([source]);
+    expect(getAccount.mock.calls.filter(([a]) => bs58.encode(a) === name(source)).map(([, slot]) => slot)).toEqual([1_000n, 2_000n]);
+    const flaky = await sweepClient(() => { flaky.close(held); reads.mockRejectedValueOnce(new Error("RPC getAccountInfo: HTTP 429")); return { tokenPairs: [sent(held)] }; });
+    const held = flaky.token(8, 1), reads = vi.mocked(flaky.client.config.chain!.getAccount);
+    await expect(flaky.submit([held], 1_000)).resolves.toMatchObject({ state: "confirmed" });
+  });
+
+  it("says when the pocket's SOL is too little to open an empty home", async () => {
+    const t = await sweepClient(), source = t.token(8, 0);
+    t.lamports(POCKET_RENT + 500_000n);
+    await expect(t.submit([source])).rejects.toMatchObject({ name: "SweepIncompleteError", notSwept: [], lamportsKept: 500_000n,
+      message: expect.stringContaining("500000 lamports of SOL (too little to open an empty home)") });
+    // Home can receive it once it holds some SOL, so then it has to arrive.
+    t.accounts.set(bs58.encode(home), { owner: new Uint8Array(32), data: new Uint8Array(), lamports: 890_880n });
+    await expect(t.submit([source])).rejects.toBeInstanceOf(OwnerActionUnconfirmedError);
+  });
+
+  it("refuses a sweep of token accounts whose result it could not read", async () => {
+    const t = await sweepClient(), blind = await GhostLink.init({ ...t.client.config, chain: undefined });
+    await expect(blind.submitOwnerAction(t.sweep, { tokenPairs: [t.token(8, 1)] })).rejects.toThrow(/needs a chain reader/);
+    expect(t.fetchFn).not.toHaveBeenCalled();
+    await expect(blind.submitOwnerAction(t.sweep)).resolves.toMatchObject({ state: "confirmed" });
+  });
+
+  it("lets an app that sends its own sweep see what is left", async () => {
+    const t = await sweepClient(), a = t.token(1, 5), frozen = t.token(2, 5, 2), b = t.token(3, 5), wrong = { source: new Uint8Array(32).fill(4) };
+    const before = await t.client.sweepSources(pocketAddress, [a, frozen, b, wrong]);
+    expect(before.map(s => s.state)).toEqual(["holds_tokens", "frozen", "holds_tokens", "closed"]);
+    t.close(a);
+    const after = await t.client.sweepSources({ address: pocketAddress }, [a, frozen, b, wrong], 3_000n);
+    expect(t.client.config.chain!.getAccount).toHaveBeenLastCalledWith(wrong.source, 3_000n);
+    expect(unsweptSources(before, after).map(s => [s.source, s.state])).toEqual([[name(frozen), "frozen"], [name(b), "holds_tokens"], [name(wrong), "closed"]]);
+  });
+
 
   it("binds the exact change for propose and the chain's pending change for cancel", async () => {
     const newHome = hexToBytes(actions.newHome);

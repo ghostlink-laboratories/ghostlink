@@ -16,5 +16,6 @@ export type { IntentSubmission } from "@ghostlink/common";
 export * from "./relayer.js";
 export * from "./chain.js";
 export * from "./owner.js";
+export { OwnerActionUnconfirmedError, SweepIncompleteError, unsweptSources, type SweepSource } from "./sweep.js";
 export { associatedTokenAddress, pocketChangeBorsh, type GhostLinkInstruction, type InstructionAccount } from "./instructions.js";
 export { holdingsClaim, claimMintFields, holdingsClaimFromFields, type HoldingsClaim, type HoldingsClaimFields } from "@ghostlink/common";

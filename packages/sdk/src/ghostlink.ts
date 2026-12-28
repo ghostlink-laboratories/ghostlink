@@ -121,6 +121,7 @@ import {
   type GhostLinkInstruction,
 } from "./instructions.js";
 import { ownerActionRequest, type OwnerActionKind, type OwnerAuthorization, type SweepTokenPair } from "./owner.js";
+import { OwnerActionUnconfirmedError, SweepIncompleteError, readSweepSource, unsweptSources, type SweepSource } from "./sweep.js";
 import { SUBMIT_TIMEOUT_MS, unboundFetch } from "./transport.js";
 import { handoffOrigin } from "./handoff.js";
 
@@ -335,19 +336,6 @@ export class UnknownRootError extends Error {
 }
 
 /**
- * The relayer reported the revoke or sweep as confirmed, but the chain did
- * not show its effect in time. Treat it as not done: read `pocketState` and,
- * if the session is still open, revoke again through another relayer or your
- * own transaction (`ownerActionInstructions`).
- */
-export class OwnerActionUnconfirmedError extends Error {
-  constructor(readonly action: OwnerActionKind, readonly receipt: RelayerReceipt) {
-    super(`the relayer reported the ${action} as confirmed, but the chain does not show it`);
-    this.name = "OwnerActionUnconfirmedError";
-  }
-}
-
-/**
  * The solver did not accept a signed trade. With a 4xx `status` it refused
  * it. Without a `status` (no answer in time, or a lost connection) or with a
  * 5xx one, it may still have accepted it: ask `intentStatus(intentHashHex)`,
@@ -382,8 +370,9 @@ export function resolveDeployment(cluster: Cluster, deployment?: unknown): Reado
 
 const CENSUS_CONFIG_DISCRIMINATOR = sha256(new TextEncoder().encode("account:Config")).subarray(0, 8);
 
-/** Rent the pocket account keeps (128 bytes of overhead, 6,960 lamports a byte). */
-const POCKET_RENT_LAMPORTS = BigInt((128 + POCKET_ACCOUNT_SIZE) * 6_960);
+/** Lamports an account of this size must hold (128 bytes of overhead, 6,960 lamports a byte). */
+const rentExempt = (size: number) => BigInt((128 + size) * 6_960);
+const POCKET_RENT_LAMPORTS = rentExempt(POCKET_ACCOUNT_SIZE);
 const SYSVAR_PROGRAM_ID = "Sysvar1111111111111111111111111111111111111";
 /** An owner proof's lifetime: the default, and the most, a minute under the program's limit so that a node slightly behind still takes it. */
 const OWNER_PROOF_SECS = 1_800, LONGEST_OWNER_PROOF_SECS = Number(MAX_OWNER_PROOF_SECS) - 60;
@@ -1166,10 +1155,15 @@ export class GhostLink {
    *
    * With a chain reader, a revoke or sweep returns only once the chain shows
    * its effect: the session is closed and the revocation epoch raised, or
-   * the named token accounts are empty and the surplus SOL has left. If that
+   * every named token account is empty and the surplus SOL has left. If that
    * does not happen within `timeoutMs` of the receipt it throws
-   * `OwnerActionUnconfirmedError`. Without one, the receipt is the relayer's
-   * word.
+   * `OwnerActionUnconfirmedError`. A sweep that was carried out but had to
+   * skip an account throws `SweepIncompleteError`, which names each one with
+   * the reason (`notSwept`); everything else it named is at home. So a sweep
+   * that returns emptied every account it named.
+   *
+   * Without a chain reader the receipt is the relayer's word, and a sweep
+   * that names token accounts is refused before anything is sent.
    */
   async submitOwnerAction(authorization: OwnerAuthorization, options: RelayOptions & { tokenPairs?: readonly SweepTokenPair[] } = {}): Promise<RelayerReceipt> {
     if (authorization.action === "propose" && authorization.change && !("home" in authorization.change)) {
@@ -1177,38 +1171,78 @@ export class GhostLink {
     }
     const request = ownerActionRequest(authorization, { tokenPairs: options.tokenPairs });
     const id = relayerRequestDigest("/owner-action", request);
-    if (!this.config.chain || (authorization.action !== "revoke" && authorization.action !== "sweep")) {
-      return this.#relay("/owner-action", request, options, id);
+    const send = () => this.#relay("/owner-action", request, options, id);
+    const pairs = options.tokenPairs ?? [];
+    if (!this.config.chain) {
+      if (pairs.length) throw new Error("a sweep of token accounts needs a chain reader: without one nobody could tell you which accounts it skipped");
+      return send();
     }
-    const before = authorization.action === "sweep" ? await this.#lamports(authorization.pocket) : 0n;
-    const receipt = await this.#relay("/owner-action", request, options, id);
-    const deadline = Date.now() + (options.timeoutMs ?? 60_000);
-    // The action was sent, so an RPC that fails now must not hide that: ask again until the deadline.
-    while (!await this.#ownerActionLanded(authorization, before, options.tokenPairs ?? []).catch(() => false)) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new OwnerActionUnconfirmedError(authorization.action, receipt);
-      await sleep(Math.min(options.pollMs ?? 500, remaining));
-    }
+    // The action was sent, so an RPC that fails after it must not hide that: ask again until the deadline.
+    const confirm = async (receipt: RelayerReceipt, landed: () => Promise<boolean>, notSwept: () => SweepSource[] = () => []) => {
+      const deadline = Date.now() + (options.timeoutMs ?? 60_000);
+      while (!await landed().catch(() => false)) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new OwnerActionUnconfirmedError(authorization.action, receipt, notSwept());
+        await sleep(Math.min(options.pollMs ?? 500, remaining));
+      }
+      return receipt;
+    };
+    if (authorization.action === "revoke") return confirm(await send(), () => this.#revoked(authorization));
+    if (authorization.action !== "sweep") return send();
+    const { pocket } = authorization, before = await this.sweepSources(pocket, pairs), lamportsBefore = await this.#lamports(pocket);
+    const receipt = await send(), slot = BigInt(receipt.slot ?? 0);
+    const after: SweepSource[] = [];
+    let lamportsKept: bigint | undefined;
+    const left = () => unsweptSources(before, after, receipt);
+    await confirm(receipt, async () => {
+      for (let i = 0; i < pairs.length; i++) {
+        // An account that no longer holds tokens is settled; only the others are read again.
+        if (!after[i] || after[i]!.state === "holds_tokens") after[i] = (await this.sweepSources(pocket, [pairs[i]!], slot))[0]!;
+      }
+      lamportsKept ??= await this.#lamportsKept(authorization, lamportsBefore, slot);
+      return lamportsKept !== undefined && after.every((s) => s.state !== "holds_tokens");
+    }, left);
+    if (left().length || lamportsKept) throw new SweepIncompleteError(receipt, left(), lamportsKept);
     return receipt;
   }
 
-  async #lamports(address: Uint8Array): Promise<bigint> {
-    return (await (await this.#chain()).getAccount(address))?.lamports ?? 0n;
+  /**
+   * What the chain shows for each token account of a sweep, in the order
+   * given. Read it before a sweep to see what will be skipped, and again
+   * after one you sent yourself (`ownerActionInstructions`), at or after the
+   * slot it landed in: the transaction succeeds even when it skipped some.
+   * `unsweptSources(before, after)` picks out what was not swept.
+   * `submitOwnerAction` does all of this by itself.
+   */
+  async sweepSources(pocket: Uint8Array | Pick<PocketHandle, "address">, tokenPairs: readonly Pick<SweepTokenPair, "source" | "mint">[],
+    minContextSlot = 0n): Promise<SweepSource[]> {
+    const address = pocket instanceof Uint8Array ? pocket : pocket.address, chain = await this.#chain();
+    const floor = minContextSlot > this.#slot ? minContextSlot : this.#slot;
+    return Promise.all(tokenPairs.map(async (pair) =>
+      readSweepSource(await chain.getAccount(pair.source, floor > 0n ? floor : undefined), address, pair)));
   }
 
-  /** Whether the chain shows what a revoke or sweep does. Judged by effect, never by the relayer's receipt. */
-  async #ownerActionLanded(a: OwnerAuthorization, lamportsBefore: bigint, tokenPairs: readonly SweepTokenPair[]): Promise<boolean> {
-    if (a.action === "revoke") {
-      const state = await this.pocketState(a.pocket);
-      return state !== null && state.sessionExpirySlot === 0n && (a.authorizationEpoch === undefined || state.authorizationEpoch > a.authorizationEpoch);
-    }
-    for (const { source } of tokenPairs) {
-      const account = await (await this.#chain()).getAccount(source);
-      // An SPL token account holds its balance in the 8 bytes after mint and owner.
-      if (account && account.data.subarray(64, 72).some((b) => b !== 0)) return false;
-    }
-    // Only SOL above the account's own rent leaves; a pocket that held none has nothing to show.
-    return lamportsBefore <= POCKET_RENT_LAMPORTS || await this.#lamports(a.pocket) < lamportsBefore;
+  async #lamports(address: Uint8Array, minContextSlot?: bigint): Promise<bigint> {
+    return (await (await this.#chain()).getAccount(address, minContextSlot))?.lamports ?? 0n;
+  }
+
+  /** Whether the chain shows what a revoke does. Judged by effect, never by the relayer's receipt. */
+  async #revoked(a: OwnerAuthorization): Promise<boolean> {
+    const state = await this.pocketState(a.pocket);
+    return state !== null && state.sessionExpirySlot === 0n && (a.authorizationEpoch === undefined || state.authorizationEpoch > a.authorizationEpoch);
+  }
+
+  /**
+   * SOL the sweep had to leave in the pocket, or undefined while the surplus
+   * has not left although it could. Only SOL above the account's own rent
+   * leaves, and only if home then holds enough to exist.
+   */
+  async #lamportsKept(a: OwnerAuthorization, before: bigint, slot: bigint): Promise<bigint | undefined> {
+    if (before <= POCKET_RENT_LAMPORTS) return 0n;
+    const now = await this.#lamports(a.pocket, slot);
+    if (now < before) return 0n;
+    const home = await (await this.#chain()).getAccount(a.home!, slot), surplus = now - POCKET_RENT_LAMPORTS;
+    return (home?.lamports ?? 0n) + surplus < rentExempt(home?.data.length ?? 0) ? surplus : undefined;
   }
 
   /**
@@ -1216,7 +1250,8 @@ export class GhostLink {
    * transaction: a compute-budget instruction (proof verification needs
    * it), then the action. A sweep needs explicit destinations: initialized
    * home-owned token accounts of the same mint with no delegate or foreign
-   * close authority (for example the home's associated token accounts).
+   * close authority (for example the home's associated token accounts). It
+   * succeeds even when it skips a source: check with `sweepSources`.
    */
   ownerActionInstructions(authorization: OwnerAuthorization, params: {
     payer: Uint8Array;
