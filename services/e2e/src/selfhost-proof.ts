@@ -44,7 +44,7 @@ async function main() {
   const connection = new Connection(rpc, "confirmed");
   assertDeploymentGenesis(DEPLOYMENT, await connection.getGenesisHash());
 
-  // The indexer answers 503 for the length of each poll's scan, so allow a few retries.
+  // The indexer answers 503 until its first scan has matched the chain, so allow a few retries.
   for (const [name, url] of Object.entries(urls)) {
     const deadline = Date.now() + 30_000;
     let response = await fetch(`${url}/ready`);
@@ -104,8 +104,6 @@ async function main() {
       if (response.status === 200) return response.json() as Promise<Record<string, unknown>>;
       if (![404, 503].includes(response.status)) throw new Error(`indexer ${path}: HTTP ${response.status}`);
       if (Date.now() > deadline) throw new Error(`the indexer did not serve the ${what} within 5 minutes`);
-      // Every indexer poll briefly refuses reads (503) while it scans; a period unrelated to the
-      // poll interval keeps these retries from landing in that window every time.
       await sleep(700);
     }
   };
