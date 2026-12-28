@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
 import { TIMELOCK_MIN_SLOTS, TIMELOCK_SECS, bytesToHex, policyHash, type Policy } from "@ghostlink/common";
-import { SweepIncompleteError, type GhostLink, type GhostLinkInstruction, type OwnerActionParams, type OwnerAuthorization } from "@ghostlink/sdk";
+import { RelayerRequestError, SweepIncompleteError, type GhostLink, type GhostLinkInstruction, type OwnerActionParams, type OwnerAuthorization } from "@ghostlink/sdk";
 import { TOKEN, ataAddress, createAtaIdempotentIx, initializeMint2Ix, mintToIx } from "@ghostlink/service-kit";
 
 /** programs/pocket/src/state.rs PocketError, as a transaction reports it. */
@@ -81,7 +81,9 @@ export async function exerciseExpiredProof(x: OwnerActionDrill, sweep: OwnerAuth
   }
   assert.equal(await refusal(x, x.web3(x.gl.ownerActionInstructions(sweep, { payer: x.payer.publicKey.toBytes() }))), OWNER_PROOF_EXPIRED);
   const paid = await x.connection.getBalance(x.payer.publicKey, "confirmed");
-  await assert.rejects(() => x.gl.submitOwnerAction(sweep, { timeoutMs: 10_000 }));
+  // The SDK sends it on, so this is the relayer's own answer after it simulated the transaction.
+  await assert.rejects(() => x.gl.submitOwnerAction(sweep, { timeoutMs: 10_000 }),
+    (error: unknown) => error instanceof RelayerRequestError && error.status === 422 && error.code === "simulation_failed");
   assert.equal(await x.connection.getBalance(x.payer.publicKey, "confirmed"), paid, "the relayer paid for a proof the program refuses");
   console.log("✓ an owner proof that was good for one minute was accepted before and refused after it, at no cost to the relayer");
 }
