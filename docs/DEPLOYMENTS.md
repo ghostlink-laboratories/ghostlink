@@ -166,7 +166,7 @@ Transaction fees come on top: the programs are written in pieces of about 1,000 
 
 | What | Who pays | About |
 | --- | --- | --- |
-| Each new pocket | the relayer, or the user without one | 0.027 SOL locked: (128 + 3,693) × 6,960 = 26,594,160 lamports |
+| Each new pocket | the relayer, or the user without one | 0.027 SOL locked: (128 + 3,721) × 6,960 = 26,789,040 lamports |
 | Each registration | the relayer, or the user without one | 0.0013 SOL locked: (128 + 56) × 6,960 = 1,280,640 lamports |
 | Each census snapshot | the relayer, or the user without one | the snapshot fee, 0.0001 SOL at first, into your fee vault |
 | Each transaction | whoever sends it | 5,000 lamports per signature, plus any priority fee |

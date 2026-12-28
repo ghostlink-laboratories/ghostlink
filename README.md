@@ -211,6 +211,7 @@ import { associatedTokenAddress } from "@ghostlink/sdk";
 
 await client.submitOwnerAction(await client.proveOwnerAction({ identity, witness, action: "revoke" }));  // stops the bot
 const sweep = await client.proveOwnerAction({ identity, witness, action: "sweep" });                     // everything goes home
+// Throws SweepIncompleteError, naming the accounts, if one of them could not be swept.
 await client.submitOwnerAction(sweep, { tokenPairs: [{ source: associatedTokenAddress(pocket.address, usdcMint), mint: usdcMint }] });
 ```
 

@@ -27,7 +27,7 @@ The [SDK guide](../packages/sdk/README.md#the-whole-journey) runs this whole seq
 | Login | `client.prove(...)`, then `verifyLogin` and `verifyLoginChallenge` on the backend | Branch on `result.code`. |
 | Bot session | `conservativePolicy({ oracleFeeds, ... })`, `client.authorizeSession(...)`, `client.pocketFor(...)`, `client.openSession(...)` | Reads the revocation epoch from chain; refuses renewals the program would refuse and policies that could never trade. |
 | Trading | `signIntent`, `client.submitSignedIntent`, `client.intentStatus` | Persist before sending; reconcile, never re-sign, after a timeout. |
-| Recovery and changes | `client.proveOwnerAction(...)`, `client.submitOwnerAction(...)` or `client.ownerActionInstructions(...)`, `client.executeChangeInstructions(...)` | One proof per action: it binds the pocket's current owner action nonce. With a `chain` reader, a revoke or sweep counts as done only when the chain shows it. |
+| Recovery and changes | `client.proveOwnerAction(...)`, `client.submitOwnerAction(...)` or `client.ownerActionInstructions(...)`, `client.executeChangeInstructions(...)` | One proof per action; it expires after 30 minutes unless you say otherwise. With a `chain` reader, a revoke or sweep counts as done only when the chain shows it, and `SweepIncompleteError` names every account a sweep left behind. A staged change waits for 24 hours and for 216,000 slots, whichever ends later. |
 
 Relayer refusals are `RelayerRequestError` with a stable `code` (`rate_limited`, `snapshot_cooldown`, `partner_only`, `simulation_failed`, ...); unknown outcomes are `RelayerOperationPendingError`, which keeps the operation to finish with `RelayerClient.settle`. The full list is in the [SDK guide](../packages/sdk/README.md#errors).
 

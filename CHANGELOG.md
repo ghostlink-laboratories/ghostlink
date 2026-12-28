@@ -41,7 +41,7 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - The example self-hosting configuration sets `SOLVER_MAX_SPREAD_BPS=0`: the solver never gives more value than it receives. Existing configurations are not changed; check yours.
 - Packages are published by a separate job that only sees the archives the build job recorded, and only from `main`. npm trusted publishing is supported ([releasing](RELEASING.md)).
 - The dependency audit runs every day and on lockfile changes, apart from the pull request checks.
-- **Sweeps** no longer pay to create a home account for an empty token account: such a source is refused, by name. The most token pairs in one sweep is 15, and a request that does not fit in one transaction is refused with the number that does.
+- **Sweeps** no longer pay to create a home account for an empty token account: the relayer leaves such a source out and says so. The most token pairs in one sweep is 15, and a request that does not fit in one transaction is refused with the number that does.
 - **The solver no longer pays more than the input is worth by default.** The default spread in the taker's favour is now 0, and prices older than 90 seconds are refused.
 - Relayer packets that are proven never to have landed release their charge and reservation. Before, they stayed reserved for good.
 - Only one unresolved request at a time may create a given pocket or registration, so repeats of one request under new IDs reserve money once.
@@ -133,12 +133,23 @@ This changes the programs, the pocket account and the shared encodings together 
 - After a revoke the next session may have any length the policy allows.
 - An executed policy change shortens a live session that is longer than the new limit, and sessions must be authorized again.
 - The policy has a new required field, `maxPriceAgeSecs` (10 to 300 seconds): the oldest price a fill may use. The default policy uses 90. The policy hash changes for every policy.
+- **The SDK, the services' shared code and the relayer read and write `PocketV4`.** Code that uses them needs these edits:
+  - `OwnerActionRequest`, `OwnerAuthorization`, `OwnerProofArgs` and the body of the relayer's `POST /owner-action` have a required `validUntil`: unix seconds on the cluster's clock, after which the proof is worthless. `proveOwnerAction` sets it 30 minutes ahead; `validForSecs` (60 to 3,540) changes that. `ownerActionNonce` is gone.
+  - `sweepDigest`, `revokeDigest`, `changeDigest` and `cancelDigest` in the SDK are replaced by `ownerSweepDigest`, `sessionSweepDigest`, `ownerRevokeDigest`, `sessionRevokeDigest`, `proposeChangeDigest` and `cancelChangeDigest`.
+  - A pocket's `pending` has `id`, `executableAt` (unix seconds), `proposedSlot` and `executableFromSlot`. `executableAfterSlot` is gone: a change waits for a time and for a slot. `timelockPassed` in `@ghostlink/common` checks both.
+  - `submitOwnerAction` throws `SweepIncompleteError` when a sweep is done but had to leave a named account behind (see Fixed), and refuses to sweep token accounts without a `chain` reader.
+  - The relayer's receipt marks a source it left out with `skipped` (`closed`, `not_pocket_account`, `other_mint`, `frozen` or `empty`) and no destination. This replaces `frozen: true`.
 - A census snapshot of native SOL needs a wallet that the system program owns and that holds no data, and a transaction holds at most eight snapshots.
 
 ### Fixed
 
 - One fill can no longer move the nonce window by more than 1,048,576 values. Count nonces up from the pocket's `nonce_base`.
 - A sweep no longer fails because one listed account was closed or replaced before it landed, or because the remaining lamports are too few to open an empty home account. It skips every source that is not a token account of the pocket, a mistyped one included, so check afterwards which accounts were swept.
+- The relayer refused a whole sweep when one of its sources was empty, closed or replaced. It now leaves that source out, never creates or pays for a destination for it, and sweeps the rest.
+- The SDK reported a sweep as not done when one of its accounts was frozen. It now reads every named account back and names the ones that were not swept, with the reason (`SweepIncompleteError.notSwept`). The sweep of the rest counts as done.
+- The relayer paid again for a sweep proof it had already served. It now answers `already_served`.
+- The SDK takes the time from the cluster's clock account (`client.clusterClock()`), never from the device.
+- The identity app names both waits of a pending change, and says what a sweep left behind.
 - The registry and census trees can only be created by a top-level instruction, and the all-zero value is never accepted as a root.
 
 ## 0.1.0 — 2026-11-10
