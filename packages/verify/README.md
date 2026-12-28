@@ -26,7 +26,7 @@ const result = await verifyLogin({
   expect: {
     // optional token gate: at least 100 tokens (6 decimals) of the mint...
     holdsAtLeast: holdingsClaim(gatedMint, 100_000_000n),
-    minSlot: slotsAgo(currentSlot, 10_000n), // ...which needs a freshness bound
+    minSlot: slotsAgo(currentSlot, 433_000n), // ...in a snapshot from about the last day
     session: { key32, expirySlot, currentSlot }, // required: bind the proof to one session key
   },
 });
@@ -92,9 +92,9 @@ A refusal carries a stable `code` beside the human-readable `reason`. Branch on 
 
 `expect.holdsAtLeast` must come with `expect.minSlot`, the oldest census snapshot slot you accept; otherwise `verifyLogin` returns `{ ok: false }` with a reason saying so. The census tree only grows and the prover chooses the proof's `min_slot`, so without a bound a snapshot of a past peak, or of a briefly borrowed balance, would pass forever.
 
-The census refuses a snapshot made through another program or next to any instruction other than compute-budget and snapshot instructions, so a loan taken and repaid in the snapshot's own transaction cannot inflate it. A balance borrowed in an earlier transaction and returned in a later one still records: a snapshot shows what a wallet held at one slot, not what it owns. Keep the window short, set thresholds that make renting the balance for that window unprofitable, and do not gate anything irreversible on a single snapshot.
+The census refuses a snapshot made through another program or next to any instruction other than compute-budget and snapshot instructions, so a loan taken and repaid in the snapshot's own transaction cannot inflate it. A balance borrowed in an earlier transaction and returned in a later one still records: a snapshot shows what a wallet held at one slot, not what it owns. Set thresholds that make renting the balance unprofitable, and do not gate anything irreversible on a single snapshot. A short window limits how long one borrowed balance passes, but then members take a new public snapshot for almost every visit and are easier to recognise. For signing in, about a day is usually the better trade ([why](../../docs/IDENTITY-HANDOFF.md#what-a-balance-check-tells-the-site)).
 
-Use `slotsAgo(currentSlot, window)` from `@ghostlink/common`, with `currentSlot` from your own RPC. (A plain subtraction goes below zero on a new local validator, which `verifyLogin` refuses.) The SDK proves with `min_slot` set to its own current slot minus the claim's `maxAgeSlots`, read before proving, so make your window a little wider than the `maxAgeSlots` your clients use. With `maxAgeSlots: 9_000n` (about half an hour), a window of `10_000n` leaves about three minutes for proving and transport. `minSlot: 0n` accepts snapshots of any age; use it only where that is a deliberate choice.
+Use `slotsAgo(currentSlot, window)` from `@ghostlink/common`, with `currentSlot` from your own RPC. (A plain subtraction goes below zero on a new local validator, which `verifyLogin` refuses.) The SDK proves with `min_slot` set to its own current slot minus the claim's `maxAgeSlots`, read before proving, so make your window a little wider than the `maxAgeSlots` your clients use. With `maxAgeSlots: 432_000n` (a day or a little more), a window of `433_000n` leaves about three minutes for proving and transport. `minSlot: 0n` accepts snapshots of any age; use it only where that is a deliberate choice.
 
 ## Replay protection: `verifyLoginChallenge`
 
