@@ -33,7 +33,7 @@ Before its first send, the solver stores the exact serialized signed transaction
 
 ## Transaction preparation
 
-A priced intent is quoted only from fresh prices. A price published more than 90 seconds ago, or posted more than 900 slots ago, is refused with 503 before a route is planned; retry the identical signed intent once a newer price is posted. The program applies its own age limits when the fill lands. By default the solver delivers no more than the input is worth.
+A priced intent is quoted only from fresh prices. The limit is the stricter of the solver's own, 90 seconds by default, and the `maxPriceAgeSecs` in the pocket's policy. A price published longer ago than that, or posted more than ten slots per second of it ago, is refused with 503 before a route is planned; retry the identical signed intent once a newer price is posted. The program applies its own age limits when the fill lands. By default the solver delivers no more than the input is worth.
 
 The solver composes the reviewed plan with the signature check, `fill_begin` and `fill_end` in one version-0 transaction. Lookup tables supplied by a planner are fetched independently from the trusted RPC at **finalized** commitment. Their owner, active state, extension slot and complete address mapping must match. A missing, warming, deactivated, substituted or unfinalized mapping is refused. The finalized table read can precede the confirmed authority read, but never lowers the pocket's authorization floor. Provision/finalize tables ahead of trading. The supported envelope is one solver signer, at most 64 resolved accounts and a 1,232-byte packet.
 

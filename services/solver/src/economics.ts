@@ -113,9 +113,10 @@ export function checkEconomics(
 }
 
 /**
- * Oldest price the solver quotes against, in seconds. The solver delivers its own inventory at
- * this price, so an old one is a loss. Sponsored feeds refresh about once a minute or on a 0.5%
- * move, so a much smaller limit refuses most quotes. The pocket program applies its own limit.
+ * Oldest price the solver quotes against by default, in seconds. The solver delivers its own
+ * inventory at this price, so an old one is a loss. Sponsored feeds refresh about once a minute or
+ * on a 0.5% move, so a much smaller limit refuses most quotes. A pocket whose policy accepts only
+ * newer prices is quoted by its own limit.
  */
 export const MAX_PRICE_AGE_SECONDS = 90;
 /** Upper bound on Solana's slot rate, for the check on when the update was posted. */
@@ -142,7 +143,13 @@ export class PriceReader {
     this.now = options.now ?? Date.now;
   }
 
-  async priceFor(mint: PublicKey): Promise<PriceInfo | undefined> {
+  /**
+   * `policyMaxAgeSecs` is the pocket policy's `maxPriceAgeSecs`. The program refuses an older price,
+   * so the stricter of that limit and the solver's own applies.
+   */
+  async priceFor(mint: PublicKey, policyMaxAgeSecs: number): Promise<PriceInfo | undefined> {
+    const maxAgeSeconds = Math.min(this.maxAgeSeconds, policyMaxAgeSecs);
+    if (!Number.isSafeInteger(maxAgeSeconds) || maxAgeSeconds < 1) throw new Error("the policy's maximum price age must be a positive number of seconds");
     const account = this.priceAccounts[mint.toBase58()];
     if (!account) return undefined;
     const [{ context, value: priceInfo }, decimals] = await Promise.all([
@@ -159,8 +166,8 @@ export class PriceReader {
     // The program's two freshness checks: the publisher's clock, and the slot the update was posted
     // in as a backstop. Like the program, a time or slot ahead of the clock counts as age zero.
     if (!Number.isSafeInteger(context.slot) || context.slot < 0) throw new Error("invalid price account context");
-    if (publishTime < BigInt(Math.floor(this.now() / 1000) - this.maxAgeSeconds) ||
-      BigInt(context.slot) - postedSlot > BigInt(this.maxAgeSeconds * MAX_SLOTS_PER_SECOND)) throw new StalePriceError(account);
+    if (publishTime < BigInt(Math.floor(this.now() / 1000) - maxAgeSeconds) ||
+      BigInt(context.slot) - postedSlot > BigInt(maxAgeSeconds * MAX_SLOTS_PER_SECOND)) throw new StalePriceError(account);
     return { price, exponent, decimals };
   }
 

@@ -77,7 +77,7 @@ export interface SolverDeps {
   maxQuoteSpreadBps?: number;
   /** How much of the input's value the solver must keep, in bps, when both legs are priced; default 0. */
   minMarginBps?: number;
-  /** Oldest price to quote against, in seconds; default `MAX_PRICE_AGE_SECONDS`. */
+  /** Oldest price to quote against, in seconds; default `MAX_PRICE_AGE_SECONDS`. A pocket policy with a lower limit is quoted by that one. */
   maxPriceAgeSeconds?: number;
   /** Allow unpriced legs with an intent-funded planner; default false. Owner policy still applies. */
   allowUnpriced?: boolean;
@@ -149,9 +149,9 @@ export function buildServer(deps: SolverDeps): Server & { operations: SolverOper
       const admit = () => { if (!pocketLimiter.allow(pocket.toBase58())) throw new HttpError(429, "rate limited for this pocket"); };
 
       try {
-        const result = await submissions.submit(v, async minimumSlot => {
-          const inPrice = await prices.priceFor(inMint);
-          const outPrice = await prices.priceFor(outMint);
+        const result = await submissions.submit(v, async (minimumSlot, policy) => {
+          const inPrice = await prices.priceFor(inMint, policy.maxPriceAgeSecs);
+          const outPrice = await prices.priceFor(outMint, policy.maxPriceAgeSecs);
           if ((!inPrice || !outPrice) && (!deps.allowUnpriced || deps.planner.funding !== "intent-input")) {
             throw new HttpError(400, "unpriced trades require an enabled intent-funded swap planner");
           }

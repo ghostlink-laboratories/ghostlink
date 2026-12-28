@@ -1,6 +1,6 @@
 import { PublicKey, VersionedTransaction, type Connection } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
-import { bytesToHex, policyHash, type IntentSubmission } from "@ghostlink/common";
+import { bytesToHex, policyHash, type IntentSubmission, type Policy } from "@ghostlink/common";
 import { assertDeploymentGenesis } from "@ghostlink/common";
 import { DEPLOYMENT, POCKET, POCKET_ACCOUNT_SIZE, isPocketNonceUsed, pocketPda, readPocketAccount } from "@ghostlink/service-kit";
 import bs58 from "bs58";
@@ -94,8 +94,9 @@ export class SubmissionCoordinator {
    * progress) therefore moves only on evidence attributable to that pocket's session: a retry of an
    * intent this journal already authorized, the signer's own session observed revoked or expired
    * (remembered so a lagging provider cannot reverse it), or a successful authorization.
+   * Returns the slot of that evidence and the pocket's policy, which the intent's hash names.
    */
-  async authorize(v: ValidatedIntent, minimumSlot = 0): Promise<number> {
+  async authorize(v: ValidatedIntent, minimumSlot = 0): Promise<{ slot: number; policy: Policy }> {
     const id = bytesToHex(v.hash), prior = this.#journal.get(id);
     await this.#genesis();
     const head = await this.#rpc(this.#chain.getSlot("confirmed")); this.#context(head, 0);
@@ -132,7 +133,7 @@ export class SubmissionCoordinator {
       remember();
       if (recovery) this.#journal.recoveredAuthority(address, recovery.authority);
     }
-    return authorizationSlot;
+    return { slot: authorizationSlot, policy: a.policy };
   }
 
   #validatePrepared(p: PreparedTransaction, minSlot: number): void {
@@ -152,7 +153,7 @@ export class SubmissionCoordinator {
    * succeeds, so a caller who cannot sign for the pocket's session cannot spend that pocket's
    * admission. It precedes any claim or send.
    */
-  async submit(v: ValidatedIntent, prepare: (minimumSlot: number) => Promise<PreparedTransaction>,
+  async submit(v: ValidatedIntent, prepare: (minimumSlot: number, policy: Policy) => Promise<PreparedTransaction>,
     admit: () => void = () => {}): Promise<IntentSubmission> {
     let admitted = false;
     const admitOnce = () => { if (!admitted) { admitted = true; admit(); } };
@@ -160,13 +161,13 @@ export class SubmissionCoordinator {
     await this.#genesis();
     let record = this.#journal.matching(identity);
     if (!record?.transaction) {
-      const slot = await this.authorize(v);
+      const { slot, policy } = await this.authorize(v);
       admitOnce();
       const claim = this.#journal.claim(identity, v.intent.deadlineSlot); record = claim.record;
       if (claim.token) {
         try {
           this.#journal.authorizedContext(identity.intentHashHex, slot);
-          const prepared = await this.#rpc(prepare(slot));
+          const prepared = await this.#rpc(prepare(slot, policy));
           this.#validatePrepared(prepared, slot);
           record = this.#journal.prepared(identity.intentHashHex, claim.token, prepared);
         } catch (error) { this.#journal.releasePreparation(identity.intentHashHex, claim.token); throw error; }
@@ -177,7 +178,7 @@ export class SubmissionCoordinator {
     // Only a fresh authoritative pending observation permits rebroadcast. No new transaction is constructed.
     if (observation.state !== "pending") return observation;
     try {
-      const authorizationSlot = await this.authorize(v, record.transaction.minContextSlot);
+      const { slot: authorizationSlot } = await this.authorize(v, record.transaction.minContextSlot);
       admitOnce(); // Over quota skips only this rebroadcast; the saved packet is still reconciled below.
       this.#journal.authorizedContext(identity.intentHashHex, authorizationSlot); // Fence a newer concurrent account observation.
       const tx = record.transaction;

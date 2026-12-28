@@ -105,8 +105,8 @@ describe("economics", () => {
       getAccountInfo: async (key: PublicKey) => accounts.get(key.toBase58()) ?? null,
       getAccountInfoAndContext: async (key: PublicKey) => ({ context: { slot: Number(SLOT) }, value: accounts.get(key.toBase58()) ?? null }),
     } as unknown as Connection;
-    const read = async (account = canonical, maxAgeSeconds?: number) =>
-      new PriceReader(connection, { [mint.toBase58()]: account.toBase58() }, { maxAgeSeconds, now: () => Number(NOW) * 1000 + 999 }).priceFor(mint);
+    const read = async (account = canonical, maxAgeSeconds?: number, policyMaxAgeSecs = 300) =>
+      new PriceReader(connection, { [mint.toBase58()]: account.toBase58() }, { maxAgeSeconds, now: () => Number(NOW) * 1000 + 999 }).priceFor(mint, policyMaxAgeSecs);
     return { elsewhere, read };
   }
 
@@ -130,5 +130,16 @@ describe("economics", () => {
     await expect(feed(NOW - 31n).read(undefined, 30)).rejects.toThrow(StalePriceError);
     await expect(feed(NOW, SLOT - 301n).read(undefined, 30)).rejects.toThrow(StalePriceError);
     for (const age of [0, -1, 1.5, NaN]) await expect(feed().read(undefined, age)).rejects.toThrow(/age/);
+  });
+
+  it("follows the pocket policy's price age when that is the stricter limit, and its own otherwise", async () => {
+    // Policy 45 s, solver 90 s: the program would refuse the fill, so the quote is refused first.
+    await expect(feed(NOW - 45n).read(undefined, 90, 45)).resolves.toMatchObject({ decimals: 9 });
+    await expect(feed(NOW - 46n).read(undefined, 90, 45)).rejects.toThrow(StalePriceError);
+    await expect(feed(NOW, SLOT - 451n).read(undefined, 90, 45)).rejects.toThrow(StalePriceError);
+    // Policy 300 s, solver 90 s: the program would accept the price, the solver's inventory does not.
+    await expect(feed(NOW - 90n).read(undefined, 90, 300)).resolves.toMatchObject({ decimals: 9 });
+    await expect(feed(NOW - 91n).read(undefined, 90, 300)).rejects.toThrow(StalePriceError);
+    for (const age of [0, NaN]) await expect(feed().read(undefined, 90, age)).rejects.toThrow(/policy's maximum price age/);
   });
 });
