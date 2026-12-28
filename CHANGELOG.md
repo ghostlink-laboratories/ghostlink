@@ -56,6 +56,52 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 ### Security
 
 - `scripts/selfhost.sh` no longer puts RPC URLs, webhook secrets or other settings on command lines, where other users of the machine could read them. If other people use your server, stop and start the services with this version and replace the RPC key and webhook secrets.
+- **Slots and time.** `durationToSlots`, `slotsToDuration`, `slotsAgo` and `SLOT_MS_ESTIMATE` in `@ghostlink/common`, and `client.slotLengthMs()`, which measures the cluster's current slot length. Slots are now about 216 ms on mainnet and 240 ms on devnet, so texts that said "about an hour" for 9,000 slots now say about half an hour.
+- **Time limits and retries.** Every request the packages make gives up after a while (`RequestTimeoutError`). The SDK and `verifyLogin` repeat reads after a 429 or 503 with growing random pauses inside a deadline. `requests` (`RequestOptions`) changes both, on the client and on `verifyLogin`. A proving-file download that sends nothing for 30 seconds is given up.
+- `verifyLogin` accepts your deployment manifest (`deployment`) and says when the verifying key is not that deployment's. The Next.js starter takes both from `GHOSTLINK_DEPLOYMENT` and `LOGIN_VERIFYING_KEY`.
+- `client.witness` accepts paths from `client.localWitness` (`registry`, `census`), so the indexer need not be asked for a particular wallet.
+- `client.registeredCommitment(wallet)` reads which identity a wallet registered.
+- `policyCanTrade` and `assertPolicyCanTrade`, `formatTokenAmount` and `mintDecimals` in `@ghostlink/common`.
+- **The reference identity app offers a passkey as a second factor** before the wallet registers, with a plain warning about losing it. It cannot be added later.
+- The identity app has tests for its screens, its settings and what it tells a site when a sign-in fails.
+- The package check compiles the examples of every README and guide, React components included.
+
+### Changed
+
+These changes need an edit in code that uses the packages:
+
+- `conservativePolicy({ oracleFeeds, ...overrides })` needs price feeds. The policy it returned before could never trade, because the pocket program refuses a trade it cannot price. The SDK refuses to derive an authorization or a pocket for such a policy.
+- `verifyLogin` requires `expect.session`. Pass `allowUnboundSession: true` only when what you check is not a sign-in.
+- `request.fail(code)` in an identity app takes one of `not_completed`, `unavailable` or `request_refused`, and no message.
+- A holdings claim through the handoff needs a `threshold` of at least 1 and a `maxAgeSlots` of at least 9,000 (`HANDOFF_MIN_CLAIM_AGE_SLOTS`). `requestLogin` and the identity app both refuse less.
+- `client.pocketFor` needs the policy. `derivePocket` without one returns only the address (`PocketAddress`).
+- Service addresses must use `https://`, except on this machine.
+- `createBotAuthorizationServer(manager, ownerOrigin, options?)` takes `trustProxy`, `userRequestsPerMinute` and `failedRequestsPerMinute`.
+- The identity app needs a fixed `IDENTITY_DOMAIN` off a local validator, and refuses to run without it.
+
+Also changed:
+
+- The READMEs and guides lead with signing in through an identity app. Proving with the identity in the page is described only for building an identity app.
+- The documentation and the consent screens say that snapshots and pockets are public, what a balance check can give away in a small group, and that a home address should be fresh.
+
+### Fixed
+
+- A sign-in no longer fails because the indexer was checking its history for a moment.
+- `settle` keeps a sent operation after any later failure, so it can be continued instead of sent again.
+- The freshness bound in the examples no longer goes below zero on a new validator (`slotsAgo`).
+- The identity app keeps "registered", "revoked" and "swept" messages on screen, and shows amounts in whole tokens when it knows the decimals.
+- The React button closes the sign-in window when it leaves the page.
+- An indexer address with a path or a trailing slash works.
+
+### Security
+
+- **What a site learns from a failed sign-in** is one of three fixed codes with a fixed sentence. An error text, which can name the wallet, stays in the identity app. SDK error messages no longer contain request paths; the path is a separate field.
+- With a chain reader, the SDK checks that the tree roots an indexer serves are the program's own, and believes a revoke or sweep only when the chain shows it (`UnknownRootError`, `OwnerActionUnconfirmedError`).
+- `proveLogin` publishes no snapshot root when no balance was asked for, and refuses a prover's answer that differs from what was asked.
+- `verifyLogin` checks everything it can before its first network call.
+- The bot's consent server counts requests per Telegram user after sign-in, so requests that never signed in cannot use up anyone's allowance.
+- The Next.js starter signs its challenges instead of storing them, refuses oversized requests before reading them, and answers "busy" instead of failing when its stores are full.
+- The identity app sends a full Content Security Policy with script nonces and a fixed list of hosts it may connect to.
 
 ## 0.1.0 — 2026-11-10
 
