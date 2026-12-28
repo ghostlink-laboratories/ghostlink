@@ -100,6 +100,11 @@ describe("facts read from an instruction", () => {
     expect(read(revoke(pocket))).toEqual({ kind: "SessionRevoked", pocket: name });
     for (const quiet of [initializeIx("registry", payer), initializeIx("census", payer), setSnapshotFeeIx(payer, 1n), withdrawSnapshotFeesIx(payer, wallet, 1n)]) expect(read(quiet)).toBeNull();
   });
+  it.each([REGISTRY, CENSUS, POCKET])("reads Anchor's own interface instruction to %s as one without an event", program => {
+    const instruction = executeChangeIx(payer, key()), tag = Buffer.from("40f4bc78a7e9690a", "hex"); instruction.programId = program;
+    for (const data of [tag, Buffer.concat([tag, randomBytes(40)])]) { instruction.data = data; expect(read(instruction)).toBeNull(); }
+    for (const data of [tag.subarray(0, 7), Buffer.from(tag).reverse(), Buffer.alloc(0)]) { instruction.data = data; expect(() => read(instruction)).toThrow(/unknown GhostLink instruction/); }
+  });
   it("refuses an instruction it does not know or that is too short", () => {
     const unknown = executeChangeIx(payer, key()); unknown.data = Buffer.from(randomBytes(8));
     expect(() => read(unknown)).toThrow(/unknown GhostLink instruction/);

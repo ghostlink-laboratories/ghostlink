@@ -451,11 +451,17 @@ const FACTS: Record<string, Record<string, [number, number, FactReader]>> = {
     cancel_change: pocketFact("ChangeCanceled"), revoke_session: pocketFact("SessionRevoked"),
   },
 };
+/**
+ * Anchor adds this instruction to every program that is not built with `no-idl`, to publish its interface
+ * description on chain. The program looks for it after its own instructions, and it logs no event.
+ */
+const ANCHOR_IDL = Buffer.from("40f4bc78a7e9690a", "hex");
 const facts = Object.entries(FACTS).flatMap(([program, table]) => Object.entries(table).map(([name, entry]) => ({ program, disc: Buffer.from(disc(name)), entry })));
 
 /** Null for an instruction that logs no event. Throws for one this version does not know. */
 export function instructionFacts(instruction: GhostLinkInstruction): InstructionFacts | null {
   const data = Buffer.from(instruction.data), known = facts.find(f => f.program === instruction.program && f.disc.equals(data.subarray(0, 8)));
+  if (!known && ANCHOR_IDL.equals(data.subarray(0, 8))) return null;
   if (!known) throw new Error("transaction calls an unknown GhostLink instruction");
   const [accounts, bytes, read] = known.entry;
   if (instruction.accounts.length < accounts || data.length - 8 < bytes) throw new Error("GhostLink instruction is shorter than its layout");
