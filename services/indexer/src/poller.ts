@@ -162,20 +162,21 @@ export class Poller {
       if (to === from || to - from < least) return false;
       try {
         // Records and dequeue are one FULL SQLite transaction; a crash cannot leave one ahead of the other.
-        this.store.checkpoint(round.slice(from, to).map((info, i) => ({ signature: info.signature, programs: info.programs, events: events[from + i]! })),
+        this.store.checkpoint(round.slice(from, to).map((info, i) => ({ signature: info.signature, programs: info.programs, events: events[from + i]!, ...(info.late ? { newer: this.database.changesAfter(info) } : {}) })),
           draft => { this.database.commit(draft); done += draft.signatures.length; saved(draft); });
       } catch (error) { fail(done, error); }
       return true;
     };
     if (this.failedReads.suspects(round[0]!.signature)) await this.ask(() => this.failedReads.test([...this.store.cursors.values()].find(signature => !this.logOverrides.has(signature))));
+    const empty = (info: Pending) => info.failed || info.known; // Nothing to read.
     const wanted = () => next < stop && !failure && available();
     await Promise.all(Array.from({ length: Math.min(this.fetchConcurrency, round.length) }, async () => {
       while (wanted()) {
-        if (!round[next]!.failed && !(await this.pace.turn(wanted) && wanted())) return;
+        if (!empty(round[next]!) && !(await this.pace.turn(wanted) && wanted())) return;
         const index = next++, info = round[index]!;
         try {
-          events[index] = info.failed ? [] : await this.read(info);
-          if (!info.failed && !this.logOverrides.has(info.signature)) this.failedReads.loaded(info.signature);
+          events[index] = empty(info) ? [] : await this.read(info);
+          if (!empty(info) && !this.logOverrides.has(info.signature)) this.failedReads.loaded(info.signature);
         } catch (error) { fail(index, error); unread = Math.min(unread, index); return; }
         apply(RUN);
       }

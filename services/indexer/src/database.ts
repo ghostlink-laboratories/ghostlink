@@ -9,8 +9,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { EncryptedSqlite } from "@ghostlink/service-kit/storage";
 import { IncrementalTree } from "@ghostlink/common";
+import { LATE_SLOTS, POCKET } from "@ghostlink/service-kit";
 import type { ConfirmedSignatureInfo } from "@solana/web3.js";
-import { ACTIVITY_KEPT, type ActivityEntry, type Draft, type IndexerStore, type LeafRecord, type PocketEntry, type Snapshot } from "./store.js";
+import { ACTIVITY_KEPT, type ActivityEntry, type Draft, type IndexerStore, type LeafRecord, type PocketChange, type PocketEntry, type Snapshot } from "./store.js";
 import { assertAnchor, assertTreeMatch, storeHeads, type TreeAnchor, type TreeHead, type TreeHeads } from "./reconciliation.js";
 
 export interface Scan { upperSlot: number;
@@ -18,22 +19,37 @@ export interface Scan { upperSlot: number;
   seenAt: number; programs: string[]; nextProgram: number;
   treeAnchor?: TreeAnchor;
   counts: Record<SpoolTable, number>;
-  positions: Record<string, { until?: string; before?: string; previous?: { signature: string; slot: number }; done: boolean }> }
+  positions: Record<string, Position> }
+/**
+ * How far one program's list has been read, newest first. Behind the saved cursor `until` the pocket list is read on
+ * down to the slot `from`. `staged` is the last entry taken from it, `passed` the processed ones met in the slot listed last.
+ */
+interface Position { until?: string; before?: string; previous?: { signature: string; slot: number }; done: boolean;
+  from?: number; reached?: boolean; staged?: { signature: string; slot: number }; passed?: string[] }
 const spoolTables = ["pending", "members", "scanned", "edges"] as const;
 type SpoolTable = typeof spoolTables[number];
 /** What the signature lists said about a transaction is sealed: whether it failed decides if it is read at all. */
 const PENDING_TABLE = `CREATE TABLE pending (signature TEXT PRIMARY KEY, slot INTEGER NOT NULL, data BLOB NOT NULL) STRICT;
           CREATE INDEX pending_slot ON pending(slot);`;
-type Listed = Pick<Pending, "slot" | "failed">;
+type Listed = Omit<Pending, "signature" | "programs">;
+const RECENT_TABLE = "CREATE TABLE recent (signature TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;";
+/** A processed transaction a scan can meet again, with what it changed in pockets. */
+interface Recent { slot: number; changes: PocketChange[]; /** For a late one: those of its slot that come after it, although they were processed before. */ newer?: string[] }
 const emptyCounts = () => ({ pending: 0, members: 0, scanned: 0, edges: 0 });
-export interface Pending { signature: string; slot: number; failed: boolean; programs: string[] }
+export interface Pending { signature: string; slot: number; failed: boolean; programs: string[];
+  /** Listed only after newer ones were processed; `newer` are those of its own slot. */
+  late?: true; newer?: string[];
+  /** Processed before, but this provider lists it after the cursor: only the cursor moves. */
+  known?: true }
 type RecordKind = "registry" | "census" | "pocket" | "activity";
 type Stored<T> = T extends LeafRecord ? Omit<T, "tree" | "index"> : never;
 interface Head extends TreeHeads { cursors: Record<string, string>;
   /** Pocket records are the only ones replaced. `writes` adds up their versions, so an older one put back is noticed. */
   pockets: { size: number; writes: number };
   /** The activity records kept: positions `from` up to but not including `next`. */
-  activity: { from: number; next: number } }
+  activity: { from: number; next: number };
+  /** The table of recently processed transactions: it has all those from the slot `since` on. */
+  recent: { size: number; since: number } }
 const emptyTree = (): TreeHead => { const tree = new IncrementalTree(); return { nextIndex: 0, root: tree.root.toString() }; };
 const slotValue = (n: number) => { if (!Number.isSafeInteger(n) || n < 0) throw new Error("invalid indexer slot"); return n; };
 const signatureValue = (s: string) => { if (typeof s !== "string" || !s.length || s.length > 128) throw new Error("invalid indexer signature"); return s; };
@@ -49,6 +65,7 @@ export class IndexerDatabase {
   #openedInstanceId!: string;
   /** Where each pocket's record is and how often it was written. */
   #pockets = new Map<string, { position: number; version: number }>();
+  #recent = new Map<string, Recent>();
   constructor(path: string, key: Uint8Array, scope: string, private readonly clock = Date.now,
     private readonly maximumPending = MAXIMUM_PENDING, private readonly maximumSlot = MAXIMUM_SLOT, expectedId?: string) {
     if (!scope || !Number.isSafeInteger(maximumPending) || maximumPending < 1 || !Number.isSafeInteger(maximumSlot) || maximumSlot < 1) throw new Error("invalid indexer storage limits");
@@ -61,7 +78,7 @@ export class IndexerDatabase {
         if (fresh) {
           db.exec(`CREATE TABLE state (name TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;
           CREATE TABLE records (kind TEXT NOT NULL, position INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(kind,position)) STRICT, WITHOUT ROWID;
-          ${PENDING_TABLE}
+          ${PENDING_TABLE} ${RECENT_TABLE}
           CREATE TABLE members (program TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(program,signature)) STRICT, WITHOUT ROWID;
           CREATE INDEX members_signature ON members(signature);
           CREATE TABLE scanned (program TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(program,signature)) STRICT, WITHOUT ROWID;
@@ -74,7 +91,7 @@ export class IndexerDatabase {
         if (!id || (expectedId !== undefined && id !== expectedId)) throw new Error("indexer state identity mismatch");
         this.#openedInstanceId = id;
         if (fresh) {
-          this.#put("head", { registry: emptyTree(), census: emptyTree(), pockets: { size: 0, writes: 0 }, activity: { from: 0, next: 0 }, cursors: {} } satisfies Head);
+          this.#put("head", { registry: emptyTree(), census: emptyTree(), pockets: { size: 0, writes: 0 }, activity: { from: 0, next: 0 }, recent: { size: 0, since: 0 }, cursors: {} } satisfies Head);
           this.#put("through", 0); this.#put("scan", null);
         }
         // Earlier versions kept the whole state in one record, without what a leaf record needs.
@@ -84,19 +101,30 @@ export class IndexerDatabase {
         if (db.prepare("SELECT 1 FROM pragma_table_info('pending') WHERE name='failed'").get()) this.#upgrade();
         // Never recreate missing hosted schema.
         for (const columns of ["name,data FROM state", "kind,position,data FROM records", "signature,slot,data FROM pending", "program,signature FROM members",
-          "program,signature FROM scanned", "older,newer FROM edges"]) db.prepare(`SELECT ${columns} LIMIT 0`).all();
-        this.#load(); this.#verifySpool(); // Check identity and continuity before acquiring a lease.
+          "program,signature FROM scanned", "older,newer FROM edges", "signature,data FROM recent"]) db.prepare(`SELECT ${columns} LIMIT 0`).all();
+        this.#load(); this.#loadRecent(); this.#verifySpool(); // Check identity and continuity before acquiring a lease.
         const lease = this.#get<{ token: string; until: number }>("lease");
         if (lease && lease.until > this.clock()) throw new Error("indexer state is already owned by another worker");
         this.#put("lease", { token: this.#token, until: this.clock() + 90_000 });
       });
     } catch (error) { this.#storage.close(); throw error; }
   }
-  /** Earlier versions did not seal what a scan had listed. Such a list is read again from the saved cursors; what was applied from it stays. */
+  /**
+   * Earlier versions did not seal what a scan had listed. Such a list is read again from the saved cursors; what was
+   * applied from it stays. They did not record what they processed either, so the record begins with the next scan.
+   */
   #upgrade(): void {
-    const scan = this.#get<Scan | null>("scan"), { cursors } = this.#head();
-    this.#storage.db.exec(`DROP TABLE pending; DELETE FROM members; DELETE FROM scanned; DELETE FROM edges; ${PENDING_TABLE}`);
-    if (scan) this.#put("scan", { ...scan, nextProgram: 0, counts: emptyCounts(), positions: Object.fromEntries(scan.programs.map(p => [p, { until: cursors[p], done: false }])) } satisfies Scan);
+    const scan = this.#get<Scan | null>("scan"), head = this.#get<Head>("head"), through = this.#get<number>("through"); if (!head?.cursors || through === undefined) throw new Error("indexer checkpoint is missing or incomplete");
+    this.#storage.db.exec(`DROP TABLE pending; DELETE FROM members; DELETE FROM scanned; DELETE FROM edges; ${PENDING_TABLE} ${RECENT_TABLE}`);
+    this.#put("head", { ...head, recent: { size: 0, since: Object.keys(head.cursors).length ? Math.max(through, scan?.upperSlot ?? 0) + 1 : 0 } } satisfies Head);
+    if (scan) this.#put("scan", { ...scan, nextProgram: 0, counts: emptyCounts(), positions: Object.fromEntries(scan.programs.map(p => [p, { until: head.cursors[p], done: false }])) } satisfies Scan);
+  }
+  #loadRecent(): void {
+    const { size, since } = this.#head().recent;
+    for (const { signature, data } of this.#storage.db.prepare("SELECT signature,data FROM recent").iterate()) {
+      const entry = this.#unseal<Recent>(data as Uint8Array, `recent:${signature}`); if (entry.slot >= since) this.#recent.set(String(signature), entry);
+    }
+    if (this.#recent.size !== size) throw new Error("indexer record of recent transactions is missing or changed");
   }
   get instanceId(): string | undefined {
     const row = this.#storage.db.prepare("SELECT value FROM metadata WHERE name='indexer-instance-v1'").get();
@@ -111,7 +139,7 @@ export class IndexerDatabase {
   }
   #head(): Head {
     const head = this.#get<Head>("head");
-    if (!head || !head.registry || !head.census || !head.pockets || !head.activity || !head.cursors) throw new Error("indexer checkpoint is missing or incomplete");
+    if (!head || !head.registry || !head.census || !head.pockets || !head.activity || !head.cursors || !head.recent) throw new Error("indexer checkpoint is missing or incomplete");
     return head;
   }
   /** Every record of a kind, in order. A missing, moved, altered or foreign record is refused. */
@@ -212,7 +240,7 @@ export class IndexerDatabase {
       Object.values(pockets).forEach((entry, i) => this.#record("pocket", i, { version: 1, entry }));
       activity.forEach((entry, i) => this.#record("activity", i, entry));
       const size = Object.keys(pockets).length;
-      this.#put("head", { ...storeHeads(store), pockets: { size, writes: size }, activity: { from: 0, next: activity.length }, cursors } satisfies Head);
+      this.#put("head", { ...storeHeads(store), pockets: { size, writes: size }, activity: { from: 0, next: activity.length }, recent: this.#head().recent, cursors } satisfies Head);
     });
     this.#pockets = new Map(Object.keys(pockets).map((pocket, position) => [pocket, { position, version: 1 }]));
   }
@@ -226,45 +254,57 @@ export class IndexerDatabase {
       if (upperSlot < this.through()) throw new Error("indexer chain head regressed");
       if (treeAnchor) { assertAnchor(treeAnchor); if (treeAnchor.slot !== upperSlot) throw new Error("indexer anchor slot mismatch"); }
       this.#put("scan", { upperSlot, seenAt, programs, treeAnchor, nextProgram: 0, counts: emptyCounts(),
-        positions: Object.fromEntries(programs.map(p => [p, { until: cursors.get(p), done: false }])) } satisfies Scan);
+        positions: Object.fromEntries(programs.map(p => [p, { until: cursors.get(p), done: false, ...(p === POCKET.toBase58() ? { from: this.#head().recent.since } : {}) }])) } satisfies Scan);
     });
   }
+  /**
+   * Stages one page of a program's list. Past the saved cursor of the pocket list it goes on to the slot `from`: whatever
+   * is there and was not processed is late, because a provider listed it only after the cursor had moved on. The other
+   * two lists need no such search: a leaf missing from a tree shows at the end of every scan.
+   */
   page(program: string, before: string | undefined, page: ConfirmedSignatureInfo[], limit: number): void {
     this.#storage.transaction(() => {
       this.assertOwned(); const scan = this.scan();
       if (!scan || scan.programs[scan.nextProgram] !== program) throw new Error("indexer scan changed");
       const position = scan.positions[program]!;
       if (position.before !== before || position.done || !Array.isArray(page) || page.length > limit) throw new Error("invalid indexer page boundary");
-      let previous = position.previous, reached = false;
+      let { previous, staged } = position, ended = false;
       let pendingCount = this.pending(), scannedCount = Number(this.#storage.db.prepare("SELECT COUNT(*) AS n FROM scanned").get()!.n);
       const seen = new Set<string>();
       for (const info of page) {
         signatureValue(info.signature); slotValue(info.slot);
         if (info.err === undefined || seen.has(info.signature) || info.signature === before || (previous && info.slot > previous.slot)) throw new Error("inconsistent or repeated indexer page");
         seen.add(info.signature);
-        if (info.signature === position.until) { reached = true; break; }
+        const cursor = !position.reached && info.signature === position.until; position.reached ||= cursor;
+        if (position.reached && info.slot < (position.from ?? Infinity)) { ended = true; break; }
         if (this.#storage.db.prepare("SELECT 1 FROM scanned WHERE program=? AND signature=?").get(program, info.signature)) throw new Error("repeated indexer history");
-        if (scannedCount++ >= this.maximumPending * 3) throw new Error("indexer scan history capacity exhausted");
+        if (scannedCount++ >= this.maximumPending * 3 + this.#recent.size) throw new Error("indexer scan history capacity exhausted");
         this.#storage.db.prepare("INSERT INTO scanned VALUES (?,?)").run(program, info.signature);
         scan.counts.scanned++;
+        const known = cursor || this.#recent.has(info.signature);
+        if (position.reached) { if (info.slot !== previous?.slot) position.passed = []; if (known) (position.passed ??= []).push(info.signature); }
         // Keep pagination progress even for transactions newer than this cycle's fixed chain head.
-        if (info.slot <= scan.upperSlot) {
+        if (info.slot <= scan.upperSlot && !(known && position.reached)) {
           const row = this.#storage.db.prepare("SELECT signature,slot,data FROM pending WHERE signature=?").get(info.signature), prior = row && this.#listed(row), failed = info.err !== null;
           if (prior && (prior.slot !== info.slot || prior.failed !== failed)) throw new Error("conflicting indexer transaction evidence");
-          if (!prior) {
-            if (pendingCount++ >= this.maximumPending) throw new Error("indexer pending history capacity exhausted");
-            this.#storage.db.prepare("INSERT INTO pending VALUES (?,?,?)").run(info.signature, info.slot, this.#seal({ slot: info.slot, failed } satisfies Listed, `pending:${info.signature}`));
-            scan.counts.pending++;
+          if (!prior || position.reached) {
+            if (!prior && pendingCount++ >= this.maximumPending) throw new Error("indexer pending history capacity exhausted");
+            const listed: Listed = { slot: info.slot, failed, ...(position.reached ? { late: true, newer: position.passed } : known ? { known } : {}) };
+            this.#storage.db.prepare("INSERT INTO pending VALUES (?,?,?) ON CONFLICT(signature) DO UPDATE SET data=excluded.data").run(info.signature, info.slot, this.#seal(listed, `pending:${info.signature}`));
+            if (!prior) scan.counts.pending++;
           }
-          this.#storage.db.prepare("INSERT INTO members VALUES (?,?)").run(program, info.signature);
-          scan.counts.members++;
-          if (previous?.slot === info.slot && previous.slot <= scan.upperSlot) scan.counts.edges += Number(this.#storage.db.prepare("INSERT OR IGNORE INTO edges VALUES (?,?)").run(info.signature, previous.signature).changes);
+          if (!position.reached) { // A late one is older than the cursor, which stays.
+            this.#storage.db.prepare("INSERT INTO members VALUES (?,?)").run(program, info.signature);
+            scan.counts.members++;
+          }
+          if (staged?.slot === info.slot) scan.counts.edges += Number(this.#storage.db.prepare("INSERT OR IGNORE INTO edges VALUES (?,?)").run(info.signature, staged.signature).changes);
+          staged = { signature: info.signature, slot: info.slot };
         }
         previous = { signature: info.signature, slot: info.slot };
       }
-      if (!reached && page.length < limit && position.until) throw new Error("saved indexer cursor missing from provider history");
-      position.previous = previous; position.before = page.at(-1)?.signature ?? before;
-      if (reached || page.length < limit) { position.done = true; scan.nextProgram++; }
+      if (!position.reached && page.length < limit && position.until) throw new Error("saved indexer cursor missing from provider history");
+      position.previous = previous; position.staged = staged; position.before = page.at(-1)?.signature ?? before;
+      if (ended || page.length < limit) { position.done = true; scan.nextProgram++; }
       this.#put("scan", scan);
     });
   }
@@ -301,9 +341,18 @@ export class IndexerDatabase {
     while (ready.length) { const s = ready.pop()!; sorted.push(records.get(s)!); for (const next of edges.get(s)!) { incoming.set(next, incoming.get(next)! - 1); if (!incoming.get(next)) ready.push(next); } }
     if (sorted.length !== records.size) throw new Error("inconsistent indexer transaction order"); return sorted;
   }
+  /** What processed transactions newer than this late one changed in pockets, oldest first. */
+  changesAfter(late: Pending): PocketChange[] {
+    const order: [string, Recent][] = [];
+    for (const [signature, entry] of this.#recent) { // In the order they were processed. One that was late itself goes before those listed after it.
+      const { slot, changes, newer } = entry; if (!changes.length || !(slot > late.slot || late.newer?.includes(signature))) continue;
+      const place = order.findIndex(([other, { slot: at }]) => at > slot || newer?.includes(other)); order.splice(place < 0 ? order.length : place, 0, [signature, entry]);
+    }
+    return order.flatMap(([, { changes }]) => changes);
+  }
   /** Adds what a run of transactions changed and takes them off the spool, all or nothing. */
   commit(draft: Draft): void {
-    const pockets = new Map<string, { position: number; version: number }>();
+    const pockets = new Map<string, { position: number; version: number }>(), recent = new Map<string, Recent>();
     this.#storage.transaction(() => {
       this.#owned(); const scan = this.scan(), head = this.#head(), db = this.#storage.db;
       for (const kind of ["registry", "census"] as const) {
@@ -322,7 +371,13 @@ export class IndexerDatabase {
       if (draft.activity.length) db.prepare("DELETE FROM records WHERE kind='activity' AND position<?").run(head.activity.from);
       for (const [program, signature] of draft.cursors) head.cursors[program] = signature;
       for (const signature of draft.signatures) {
-        if (!scan || Number(db.prepare("DELETE FROM pending WHERE signature=?").run(signature).changes) !== 1) throw new Error("indexer operation no longer pending");
+        const row = db.prepare("DELETE FROM pending WHERE signature=? RETURNING signature,slot,data").get(signature);
+        if (!scan || !row) throw new Error("indexer operation no longer pending");
+        const { slot, late, known, newer } = this.#listed(row);
+        if (!known && (late || slot >= Math.max(head.recent.since, scan.upperSlot - LATE_SLOTS))) {
+          const entry: Recent = { slot, changes: draft.changes.get(signature) ?? [], newer }; recent.set(signature, entry); head.recent.size++;
+          db.prepare("INSERT INTO recent VALUES (?,?)").run(signature, this.#seal(entry, `recent:${signature}`));
+        }
         scan.counts.pending--;
         scan.counts.members -= Number(db.prepare("DELETE FROM members WHERE signature=?").run(signature).changes);
         scan.counts.edges -= Number(db.prepare("DELETE FROM edges WHERE older=? OR newer=?").run(signature, signature).changes);
@@ -330,16 +385,24 @@ export class IndexerDatabase {
       this.#put("head", head); this.#put("scan", scan);
     });
     for (const [pocket, row] of pockets) this.#pockets.set(pocket, row);
+    for (const [signature, entry] of recent) this.#recent.set(signature, entry);
   }
   finish(heads?: TreeHeads): boolean {
-    return this.#storage.transaction(() => {
+    let forgotten: string[] = [];
+    const finished = this.#storage.transaction(() => {
       this.assertOwned(); const scan = this.scan(); if (!scan || scan.nextProgram < scan.programs.length || this.pending()) return false;
       if (scan.treeAnchor) {
         if (!heads) throw new Error("indexer tree reconciliation required");
         assertTreeMatch(scan.treeAnchor, heads);
         assertTreeMatch(scan.treeAnchor, this.#head()); // What is saved must be what was compared.
       }
-      this.#storage.db.prepare("DELETE FROM scanned").run(); this.#put("through", scan.upperSlot); this.#put("scan", null); return true;
+      this.#storage.db.prepare("DELETE FROM scanned").run(); this.#put("through", scan.upperSlot); this.#put("scan", null);
+      const head = this.#head(), since = Math.max(head.recent.since, scan.upperSlot - LATE_SLOTS);
+      forgotten = [...this.#recent].filter(([, { slot }]) => slot < since).map(([signature]) => signature);
+      for (const signature of forgotten) this.#storage.db.prepare("DELETE FROM recent WHERE signature=?").run(signature);
+      this.#put("head", { ...head, recent: { size: head.recent.size - forgotten.length, since } } satisfies Head); return true;
     });
+    for (const signature of forgotten) this.#recent.delete(signature);
+    return finished;
   }
 }

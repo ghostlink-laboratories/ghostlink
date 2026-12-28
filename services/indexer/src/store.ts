@@ -130,7 +130,10 @@ export type LeafRecord =
   | { tree: "registry"; index: number; leaf: string; slot: number; wallet: string; commitmentHex: string }
   | { tree: "census"; index: number; leaf: string; slot: number; wallet: string; mint: string; amount: string };
 
-export interface IngestedTransaction { signature: string; events: IndexedEvent[]; programs: string[] }
+/** The fields of a pocket's entry an event set, as they are saved: null stands for one it cleared. */
+export type PocketChange = [pocket: string, fields: Record<string, unknown>];
+/** `newer`, only for a transaction that was listed late: what newer ones, applied before it, changed in pockets. */
+export interface IngestedTransaction { signature: string; events: IndexedEvent[]; programs: string[]; newer?: PocketChange[] }
 
 /** The left-hand nodes the next append to a tree needs: a run of leaves is checked on these before any is kept. */
 class Frontier {
@@ -168,18 +171,25 @@ export class Draft {
   /** Every transaction of the run, and those of them worth remembering against redelivery. */
   readonly signatures: string[] = [];
   readonly remembered: string[] = [];
+  /** What each transaction changed in pockets. */
+  readonly changes = new Map<string, PocketChange[]>();
   applied = 0;
+  private changed: PocketChange[] = [];
 
   constructor(private readonly store: IndexerStore) {}
 
   /** All of a transaction's events or none of them. */
-  transaction({ signature, events, programs }: IngestedTransaction): void {
+  transaction({ signature, events, programs, newer = [] }: IngestedTransaction): void {
     const before = { leaves: this.leaves.length, activity: this.activity.length, pockets: new Map(this.pockets), frontiers: { ...this.frontiers } };
-    let applied = 0;
+    let applied = 0; this.changed = [];
     try {
       if (events.length && !this.store.applied(signature)) {
         for (const event of events) if (this.apply(event)) applied++;
         this.remembered.push(signature);
+        // What newer transactions left in these pockets stands.
+        const pockets = new Set(this.changed.map(([pocket]) => pocket));
+        for (const [pocket, fields] of newer) if (pockets.has(pocket)) this.set(pocket, Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, value ?? undefined])));
+        if (this.changed.length) this.changes.set(signature, this.changed);
       }
     } catch (error) {
       this.leaves.length = before.leaves; this.activity.length = before.activity; this.pockets = before.pockets; this.frontiers = before.frontiers;
@@ -212,6 +222,7 @@ export class Draft {
       }
       case "SessionOpened": {
         const existing = this.pocket(event.pocket);
+        this.remember(event.pocket, { appIdHex: Buffer.from(event.appId).toString("hex"), sessionExpirySlot: event.sessionExpirySlot.toString(), revoked: false });
         this.pockets.set(event.pocket, {
           pocket: event.pocket,
           appIdHex: Buffer.from(event.appId).toString("hex"),
@@ -280,7 +291,13 @@ export class Draft {
 
   private pocket(pocket: string): PocketEntry | undefined { return this.pockets.get(pocket) ?? this.store.pockets.get(pocket); }
 
-  private update(pocket: string, change: Partial<PocketEntry>): void {
+  private update(pocket: string, change: Partial<PocketEntry>): void { this.remember(pocket, change); this.set(pocket, change); }
+
+  private remember(pocket: string, change: Partial<PocketEntry>): void {
+    this.changed.push([pocket, Object.fromEntries(Object.entries(change).map(([name, value]) => [name, value ?? null]))]);
+  }
+
+  private set(pocket: string, change: Partial<PocketEntry>): void {
     const known = this.pocket(pocket);
     if (known) this.pockets.set(pocket, { ...known, ...change });
   }
