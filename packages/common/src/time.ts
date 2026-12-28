@@ -31,3 +31,13 @@ export function slotsToDuration(slots: bigint, slotMs: number = SLOT_MS_ESTIMATE
   if (typeof slots !== "bigint" || slots < 0n) throw new Error("slots must be a non-negative bigint");
   return Math.floor(Number(slots) * checked(slotMs));
 }
+
+/**
+ * The slot `slots` before `currentSlot`, never below 0: the oldest snapshot
+ * to accept (`minSlot`) for a maximum age. A plain subtraction goes negative
+ * on a young chain such as a fresh local validator.
+ */
+export function slotsAgo(currentSlot: bigint, slots: bigint): bigint {
+  if (typeof currentSlot !== "bigint" || typeof slots !== "bigint" || currentSlot < 0n || slots < 0n) throw new Error("slots must be non-negative bigints");
+  return currentSlot > slots ? currentSlot - slots : 0n;
+}
