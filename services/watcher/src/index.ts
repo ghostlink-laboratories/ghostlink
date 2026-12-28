@@ -38,7 +38,7 @@ import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
-import { DEPLOYMENT, POCKET, UnreadableTransactionError, parseLogOverrides, type GhostLinkEvent } from "@ghostlink/service-kit";
+import { DEFAULT_PACE_MS, DEPLOYMENT, POCKET, RequestPace, UnreadableTransactionError, parseLogOverrides, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
 import {
   StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, portVariable, probeRpc,
   readKeypair, readStorageKey, requireGenesis, requirePin, requireVariable,
@@ -188,6 +188,8 @@ interface WatcherLimits {
   fetchConcurrency?: number;
 }
 export interface WatcherOptions extends WatcherLimits {
+  /** Least time between two reads from the provider (none if left out; the service sets one). */
+  paceMs?: number;
   /** Operator-supplied events for transactions no provider returns whole (`parseLogOverrides`). */
   logOverrides?: ReadonlyMap<string, GhostLinkEvent[]>;
 }
@@ -213,12 +215,14 @@ export class Watcher {
     undeliveredAlerts: 0, oldestUndeliveredAt: null as string | null };
   /** Failed attempts per `eventId`. Kept in memory only, so a restart tries every saved alert at once. */
   private readonly retries = new Map<string, { failures: number; at: number }>();
-  private parallel: number;
+  private readonly pace: RequestPace;
+  private readonly reader: TransactionReader;
   private readonly limits: Required<WatcherLimits>;
   private readonly logOverrides: ReadonlyMap<string, GhostLinkEvent[]>;
   constructor(private readonly connection: Connection, private readonly notifier: Notifier, private readonly largeFillUsdE6: bigint,
-    cranker?: Keypair, state?: WatcherState, private readonly journal?: CrankJournal, { logOverrides, ...options }: WatcherOptions = {}) {
+    cranker?: Keypair, state?: WatcherState, private readonly journal?: CrankJournal, { logOverrides, paceMs, ...options }: WatcherOptions = {}) {
     this.logOverrides = logOverrides ?? new Map();
+    this.pace = new RequestPace(paceMs ?? 0); this.reader = this.pace.reader(connection, () => this.stopping);
     if (largeFillUsdE6 < 0n || largeFillUsdE6 > 0xffffffffffffffffn) throw new Error("invalid watcher alert threshold");
     this.limits = { maximumPages: 4, maximumTransactions: 1000, maximumDeliveries: 256, maximumTickMs: 10_000, pageSize: 1000, fetchConcurrency: 16, ...options };
     for (const [name, maximum] of Object.entries({ maximumPages: 100, maximumTransactions: 10_000, maximumDeliveries: 1000, maximumTickMs: 30_000, pageSize: 1000, fetchConcurrency: 32 })) {
@@ -232,7 +236,6 @@ export class Watcher {
       pocketProgram: POCKET.toBase58(), payer: null, receiver: "fixture", threshold: largeFillUsdE6.toString() });
     if (this.state.scope.pocketProgram !== POCKET.toBase58() || this.state.scope.payer !== (cranker?.publicKey.toBase58() ?? null) ||
       this.state.scope.threshold !== largeFillUsdE6.toString()) throw new Error("watcher state configuration mismatch");
-    this.parallel = this.limits.fetchConcurrency;
     this.pending.restore(this.state.snapshot().pending); this.reportOutbox();
     if (cranker) this.durableCranker = new DurableCranker(connection, cranker, journal!);
   }
@@ -264,20 +267,21 @@ export class Watcher {
     try {
       this.state.renew();
       if (!this.state.scan()) {
-        const head = await this.connection.getSlot("confirmed");
+        const head = await this.ask(() => this.connection.getSlot("confirmed"));
         if (!available()) return false;
         if (head > this.head) { this.head = head; this.status.lastHeadAdvancedAt = new Date().toISOString(); }
         this.state.begin(head);
       }
       for (let n = 0; n < this.limits.maximumPages && available(); n++) {
         const scan = this.state.scan()!; if (scan.done) break;
+        if (!await this.pace.turn(available)) break;
         const page = await this.connection.getSignaturesForAddress(POCKET, { limit: this.limits.pageSize, before: scan.before, minContextSlot: scan.upperSlot }, "confirmed");
-        this.state.page(scan.before, page, this.limits.pageSize);
+        this.state.page(scan.before, page, this.limits.pageSize); this.pace.answered();
       }
       let full = false;
       for (let processed = 0; processed < this.limits.maximumTransactions && available();) {
         if ((full = this.state.undelivered() >= OUTBOX_CAPACITY)) break;
-        const count = await this.process(Math.min(this.parallel, this.limits.maximumTransactions - processed)); if (!count) break;
+        const count = await this.process(Math.min(this.limits.fetchConcurrency, this.limits.maximumTransactions - processed), available); if (!count) break;
         processed += count;
       }
       const complete = this.state.finish();
@@ -287,24 +291,25 @@ export class Watcher {
       return complete;
     } catch (error) {
       this.status.catchingUp = true;
+      if (!(error instanceof UnreadableTransactionError)) this.pace.refused(); // A rate limit looks like any other failure from here.
       this.status.lastError = error instanceof UnreadableTransactionError ? error.message : "watcher progress failed; preserving durable work";
       throw error;
     }
   }
-  /** Reads the next transactions in parallel and saves, in order, those before the first one that failed. */
-  private async process(limit: number): Promise<number> {
+  /** Reads the next transactions in parallel and saves, in order, those before the first one that failed or was not read. */
+  private async process(limit: number, available: () => boolean): Promise<number> {
     const observations = this.state.next(limit); if (!observations.length) return 0;
-    const reads = await Promise.allSettled(observations.map(async observation => observation.failed ? [] : this.read(observation)));
+    const reads = await Promise.allSettled(observations.map(async observation =>
+      observation.failed ? [] : await this.pace.turn(available) ? this.read(observation) : undefined));
     const steps: Step[] = [], candidate = new PendingChanges(); candidate.restore(this.state.snapshot().pending);
     let failure: PromiseRejectedResult | undefined;
     for (const [n, read] of reads.entries()) {
       if (read.status === "rejected") { failure = read; break; }
+      if (!read.value) break; // The tick ended before its turn came.
       candidate.observe(read.value);
       steps.push({ observation: observations[n]!, pending: candidate.snapshot(), alerts: eventsToNotifications(read.value, this.largeFillUsdE6) });
     }
     this.state.renew(); this.state.record(steps); this.pending.restore(this.state.snapshot().pending);
-    // A provider that refuses this much parallel work is asked for less next time.
-    this.parallel = failure ? Math.max(1, this.parallel >> 1) : Math.min(this.limits.fetchConcurrency, this.parallel * 2);
     if (failure) throw failure.reason;
     return steps.length;
   }
@@ -343,13 +348,15 @@ export class Watcher {
   }
   private async read(listed: { signature: string; slot: number }): Promise<PocketObservation[]> {
     const supplied = this.logOverrides.get(listed.signature);
-    if (!supplied) return observeTransaction(this.connection, listed);
+    if (!supplied) { const observed = await observeTransaction(this.reader, listed); this.pace.answered(); return observed; }
     console.warn(`watcher used the operator-supplied log for transaction ${listed.signature}`);
     return supplied;
   }
+  /** A read the tick cannot do without. While draining it does not wait for its turn. */
+  private ask<T>(read: () => Promise<T>): Promise<T> { return this.pace.ask(read, () => this.stopping); }
   private async crank(available: () => boolean): Promise<void> {
     this.state.renew(); this.pending.restore(this.state.snapshot().pending);
-    const slot = BigInt(await this.connection.getSlot("confirmed"));
+    const slot = BigInt(await this.ask(() => this.connection.getSlot("confirmed")));
     const pockets = new Set([...this.journal!.outstanding(), ...this.pending.due(slot)]);
     // Never help execute a change whose alert has not reached the receiver.
     for (const alert of this.state.outbox()) pockets.delete(String(alert.body.pocket));
@@ -437,7 +444,7 @@ async function main() {
     const watcher = new Watcher(rpc.connection, notifier, threshold, cranker, state, journal, {
       logOverrides: readLogOverrides(env.WATCHER_LOG_OVERRIDES_PATH),
       maximumPages: Number(env.WATCHER_PAGES_PER_TICK ?? 4), maximumTransactions: Number(env.WATCHER_TRANSACTIONS_PER_TICK ?? 1000),
-      fetchConcurrency: Number(env.WATCHER_FETCH_CONCURRENCY ?? 16),
+      fetchConcurrency: Number(env.WATCHER_FETCH_CONCURRENCY ?? 16), paceMs: integerVariable(env, "WATCHER_PACE_MS", DEFAULT_PACE_MS, 0, 1000),
       maximumDeliveries: Number(env.WATCHER_DELIVERIES_PER_TICK ?? 256), maximumTickMs: Number(env.WATCHER_TICK_BUDGET_MS ?? 10_000),
     });
     server.requestTimeout = 5000; server.headersTimeout = 5000; server.keepAliveTimeout = 1000; server.maxConnections = 64;

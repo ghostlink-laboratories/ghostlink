@@ -61,6 +61,7 @@ it("names a missing, malformed or contradictory variable and an unusable manifes
     [{ WATCHER_STATE_ID: undefined }, /watcher startup failed: WATCHER_STATE_ID is required: .*stateId/],
     [{ WATCHER_STATE_KEY_PATH: undefined }, /WATCHER_STATE_KEY_PATH is required: the state-key/],
     [{ WATCHER_POLL_MS: "5" }, /WATCHER_POLL_MS must be an integer from 100 to 30000/],
+    [{ WATCHER_PACE_MS: "1001" }, /WATCHER_PACE_MS must be an integer from 0 to 1000/],
     [{ WATCHER_PORT: "port" }, /WATCHER_PORT must be an integer from 1 to 65535/],
     [{ LARGE_FILL_USD_E6: "-1" }, /LARGE_FILL_USD_E6 must be a whole number of micro-dollars/],
     [{ GHOSTLINK_DEPLOYMENT: join(w.dir, "absent.json") }, /watcher startup failed: GHOSTLINK_DEPLOYMENT: cannot read/],

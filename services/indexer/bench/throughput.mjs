@@ -84,7 +84,7 @@ async function measure() {
   const rpc = new Worker(new URL(import.meta.url), { workerData: { genesis, head, accounts, latency, registry: REGISTRY.toBase58(), newest: [...history].reverse(), transactions } });
   const { port } = (await once(rpc, "message"))[0];
   const pool = createRpcPool({ genesisHash: genesis, endpoints: [{ url: `http://127.0.0.1:${port}` }] });
-  const store = new IndexerStore(), poller = new Poller(pool.connection, store, [REGISTRY, CENSUS, POCKET], 1000, "finalized", { reconcileRoots: true, fetchConcurrency });
+  const store = new IndexerStore(), poller = new Poller(pool.connection, store, [REGISTRY, CENSUS, POCKET], 1000, "finalized", { reconcileRoots: true, fetchConcurrency, paceMs: 0 });
   const total = history.length, started = performance.now(); let relevantAt, ticks = 0, longest = 0;
   const watch = setInterval(() => { if (!relevantAt && store.registry.nextIndex === registrations) relevantAt = performance.now(); }, 5);
   do {

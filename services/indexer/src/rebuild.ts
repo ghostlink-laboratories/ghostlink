@@ -4,11 +4,11 @@
  * registry's binding accounts. A value that cannot be established is refused, never guessed: the
  * scan then stops at that transaction and names it.
  */
-import { PublicKey, type Connection, type VersionedTransactionResponse } from "@solana/web3.js";
+import { PublicKey, type VersionedTransactionResponse } from "@solana/web3.js";
 import { bytes32ToField, censusLeaf, fieldToBytes32, registryLeaf } from "@ghostlink/common";
 import {
   UnreadableTransactionError, bindingPda, instructionFacts, isUnsupportedVersion, pendingChangeSlot, readBindingAccount, readListedTransaction,
-  type InstructionFacts,
+  type InstructionFacts, type TransactionReader,
 } from "@ghostlink/service-kit";
 import type { IndexedEvent } from "./store.js";
 
@@ -17,7 +17,7 @@ const NATIVE_MINT = "So11111111111111111111111111111111111111112";
 type SnapshotFacts = Extract<InstructionFacts, { kind: "SnapshotTaken" }>;
 export interface IndexedTransaction { events: IndexedEvent[]; rebuilt: boolean }
 
-export async function indexTransaction(chain: Connection, listed: { signature: string; slot: number }, commitment: "confirmed" | "finalized"): Promise<IndexedTransaction> {
+export async function indexTransaction(chain: TransactionReader, listed: { signature: string; slot: number }, commitment: "confirmed" | "finalized"): Promise<IndexedTransaction> {
   const { signature, slot } = listed, refuse = (reason: string) => new UnreadableTransactionError(signature, reason);
   let tx: VersionedTransactionResponse | null;
   try { tx = await chain.getTransaction(signature, { maxSupportedTransactionVersion: 0, commitment }); }
@@ -50,7 +50,7 @@ export async function indexTransaction(chain: Connection, listed: { signature: s
 }
 
 /** The binding account keeps the leaf index and slot the event would have carried; the program never changes or closes it. */
-async function registration(chain: Connection, fact: Extract<InstructionFacts, { kind: "Registered" }>, slot: number, commitment: "confirmed" | "finalized", refuse: (reason: string) => Error): Promise<IndexedEvent> {
+async function registration(chain: TransactionReader, fact: Extract<InstructionFacts, { kind: "Registered" }>, slot: number, commitment: "confirmed" | "finalized", refuse: (reason: string) => Error): Promise<IndexedEvent> {
   const wallet = new PublicKey(fact.wallet), address = bindingPda(wallet);
   const { context, value } = await chain.getAccountInfoAndContext(address, { commitment, minContextSlot: slot });
   if (!Number.isSafeInteger(context.slot) || context.slot < slot) throw new Error("stale binding context");

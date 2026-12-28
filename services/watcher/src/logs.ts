@@ -1,16 +1,15 @@
 /** What a confirmed transaction did to pockets, whether or not its log is complete. */
-import type { Connection } from "@solana/web3.js";
 import {
   DEPLOYMENT, UnreadableTransactionError, instructionFacts, isUnsupportedVersion, pendingChangeSlot, readListedTransaction,
-  type GhostLinkEvent, type InstructionFacts,
+  type GhostLinkEvent, type InstructionFacts, type TransactionReader,
 } from "@ghostlink/service-kit";
 
 /** Facts stand in for an event whose log line is missing; `executableAfterSlot` then comes from the pocket account. */
 export type PocketObservation = GhostLinkEvent | InstructionFacts & { executableAfterSlot?: bigint };
 
-export async function observeTransaction(chain: Connection, listed: { signature: string; slot: number }): Promise<PocketObservation[]> {
+export async function observeTransaction(chain: TransactionReader, listed: { signature: string; slot: number }): Promise<PocketObservation[]> {
   const { signature, slot } = listed;
-  let tx: Awaited<ReturnType<Connection["getTransaction"]>>;
+  let tx: Awaited<ReturnType<TransactionReader["getTransaction"]>>;
   try { tx = await chain.getTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" }); }
   catch (error) { throw isUnsupportedVersion(error) ? new UnreadableTransactionError(signature, "its version is newer than this service can read") : error; }
   const out: PocketObservation[] = [];

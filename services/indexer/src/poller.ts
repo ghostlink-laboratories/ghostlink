@@ -1,7 +1,7 @@
 /** Bounded durable pagination, then transactions read in parallel and applied in chronological order. */
 import { randomBytes } from "node:crypto";
 import type { Connection, PublicKey } from "@solana/web3.js";
-import { CENSUS, POCKET, REGISTRY, UnreadableTransactionError, type GhostLinkEvent } from "@ghostlink/service-kit";
+import { CENSUS, POCKET, REGISTRY, RequestPace, UnreadableTransactionError, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
 import { IndexerDatabase, type Pending, type Scan } from "./database.js";
 import { TreeMismatchError, type Draft, type IndexedEvent, type IndexerStore } from "./store.js";
 import { indexTransaction } from "./rebuild.js";
@@ -16,7 +16,7 @@ export interface PollerStatus {
   appliedTotal: number; inFlight: boolean; catchingUp: boolean; pendingTransactions: number; appliedThroughSlot: number;
 }
 export interface PollerOptions { database?: IndexerDatabase; maximumPages?: number; maximumTransactions?: number; maximumTickMs?: number; reconcileRoots?: boolean;
-  /** Transactions read from the provider at once, and the least time between two requests for a provider with a rate limit. */
+  /** Transactions read from the provider at once, and the least time between two reads (none if left out; the service sets one). */
   fetchConcurrency?: number; paceMs?: number;
   /** Operator-supplied events for transactions no provider returns whole (`parseLogOverrides`). */
   logOverrides?: ReadonlyMap<string, GhostLinkEvent[]>;
@@ -39,25 +39,24 @@ export class Poller {
   private readonly maximumPages: number;
   private readonly maximumTransactions: number;
   private readonly maximumTickMs: number;
-  private readonly paceMs: number;
+  private readonly pace: RequestPace;
+  private readonly reader: TransactionReader;
   private readonly fetchConcurrency: number;
-  /** Halved when a read fails and doubled when a round succeeds, up to `fetchConcurrency`. */
-  private concurrency: number;
-  private nextRequestAt = 0;
   /** The last tick moved a scan forward without finishing it. */
   private backlog = false;
   constructor(private readonly connection: Connection, private readonly store: IndexerStore,
     private readonly programs: PublicKey[] = [REGISTRY, CENSUS, POCKET], private readonly pageSize = 1000,
     private readonly commitment: "confirmed" | "finalized" = "confirmed", options: PollerOptions = {}) {
     this.maximumPages = options.maximumPages ?? 20; this.maximumTransactions = options.maximumTransactions ?? 1000;
-    this.fetchConcurrency = this.concurrency = options.fetchConcurrency ?? 24;
+    this.fetchConcurrency = options.fetchConcurrency ?? 24;
     this.logOverrides = options.logOverrides ?? new Map();
     this.status.rootReconciliationRequired = options.reconcileRoots === true;
     if (options.reconcileRoots && (commitment !== "finalized" || programs.length !== 3 ||
       ![REGISTRY, CENSUS, POCKET].every((p, i) => p.equals(programs[i]!)))) throw new Error("tree reconciliation requires the complete finalized protocol scan");
-    this.maximumTickMs = options.maximumTickMs ?? 10_000; this.paceMs = options.paceMs ?? 0;
+    this.maximumTickMs = options.maximumTickMs ?? 10_000;
+    this.pace = new RequestPace(options.paceMs ?? 0); this.reader = this.pace.reader(connection, () => this.draining);
     for (const n of [pageSize, this.maximumPages, this.maximumTransactions, this.maximumTickMs, this.fetchConcurrency]) if (!Number.isSafeInteger(n) || n < 1) throw new Error("invalid indexer work limits");
-    if (this.maximumPages > 100 || this.maximumTransactions > 10_000 || this.fetchConcurrency > 48 || this.maximumTickMs > 30_000 || this.paceMs > 1000 || pageSize > 1000 || !programs.length || new Set(programs.map(p => p.toBase58())).size !== programs.length || !Number.isSafeInteger(this.paceMs) || this.paceMs < 0) throw new Error("invalid indexer scan configuration");
+    if (this.maximumPages > 100 || this.maximumTransactions > 10_000 || this.fetchConcurrency > 48 || this.maximumTickMs > 30_000 || pageSize > 1000 || !programs.length || new Set(programs.map(p => p.toBase58())).size !== programs.length) throw new Error("invalid indexer scan configuration");
     // In-process fixtures remain ephemeral; the hosted entry always supplies scoped persistent storage.
     this.database = options.database ?? new IndexerDatabase(":memory:", randomBytes(32), JSON.stringify(["ephemeral", programs.map(p => p.toBase58()), commitment]));
     if (options.reconcileRoots) store.withhold();
@@ -77,8 +76,8 @@ export class Poller {
     try {
       this.database.renew();
       if (!this.database.scan()) {
-        const anchor = this.status.rootReconciliationRequired ? await captureTreeAnchor(this.connection, this.database.through()) : undefined;
-        const head = anchor?.slot ?? await this.connection.getSlot(this.commitment);
+        const anchor = this.status.rootReconciliationRequired ? await this.ask(() => captureTreeAnchor(this.connection, this.database.through())) : undefined;
+        const head = anchor?.slot ?? await this.ask(() => this.connection.getSlot(this.commitment));
         if (!available()) return 0;
         // A provider stuck at one slot must not make its view of the chain look recent.
         if (head > this.head) { this.head = head; this.headSeenAt = Date.now(); this.status.lastHeadAdvancedAt = new Date(this.headSeenAt).toISOString(); }
@@ -91,11 +90,11 @@ export class Poller {
         if (scan.nextProgram === scan.programs.length) break;
         const program = this.programs[scan.nextProgram]!;
         const position = scan.positions[program.toBase58()]!;
-        await this.pace(); if (!available()) break;
+        if (!await this.pace.turn(available)) break;
         // Deliberately include the saved cursor in the result so continuity can be checked.
         const page = await this.connection.getSignaturesForAddress(program,
           { limit: this.pageSize, before: position.before, minContextSlot: scan.upperSlot }, this.commitment);
-        this.database.page(program.toBase58(), position.before, page, this.pageSize); pages++; moved++;
+        this.database.page(program.toBase58(), position.before, page, this.pageSize); pages++; moved++; this.pace.answered();
       }
       while (moved - pages < this.maximumTransactions && available()) {
         const round = this.database.next(Math.min(ROUND, this.maximumTransactions - (moved - pages))); if (!round.length) break;
@@ -117,6 +116,7 @@ export class Poller {
       this.status.lastError = null; this.backlog = !complete && moved > 0;
       return applied;
     } catch (cause) {
+      if (!isDiagnosis(cause)) this.pace.refused(); // A rate limit looks like any other failure from here.
       const error = cause instanceof TreeMismatchError && this.rebuilt.size ?
         new TreeMismatchError(`${cause.message}; check the transactions rebuilt from a cut log or supplied by the operator: ${[...this.rebuilt].slice(0, 20).join(", ")}`) : cause;
       this.status.lastError = isDiagnosis(error) ? error.message : "ingestion failed; preserving the durable checkpoint"; this.status.catchingUp = true; throw error;
@@ -127,8 +127,8 @@ export class Poller {
   private async checkRoots(scan: Scan): Promise<boolean> {
     const withdraw = () => { this.status.rootsUsable = false; this.status.snapshotSlot = this.status.snapshotAt = null; };
     try {
-      const evidence = await rootsUsable(this.connection, scan.treeAnchor!, this.confirmedRootSlot,
-        { registry: this.store.rootThrough("registry", scan.upperSlot), census: this.store.rootThrough("census", scan.upperSlot) });
+      const evidence = await this.ask(() => rootsUsable(this.connection, scan.treeAnchor!, this.confirmedRootSlot,
+        { registry: this.store.rootThrough("registry", scan.upperSlot), census: this.store.rootThrough("census", scan.upperSlot) }));
       this.confirmedRootSlot = evidence.slot; this.status.rootsUsable = evidence.usable; this.status.rootsCheckedAt = new Date().toISOString();
       if (!evidence.usable) withdraw();
       return evidence.usable;
@@ -153,33 +153,31 @@ export class Poller {
       } catch (error) { fail(done, error); }
       return true;
     };
-    await Promise.all(Array.from({ length: Math.min(this.concurrency, round.length) }, async () => {
-      while (next < stop && !failure && available()) {
+    const wanted = () => next < stop && !failure && available();
+    await Promise.all(Array.from({ length: Math.min(this.fetchConcurrency, round.length) }, async () => {
+      while (wanted()) {
+        if (!round[next]!.failed && !(await this.pace.turn(wanted) && wanted())) return;
         const index = next++, info = round[index]!;
         try {
-          if (!info.failed) await this.pace();
           events[index] = info.failed ? [] : await this.read(info);
         } catch (error) { fail(index, error); return; }
         apply(RUN);
       }
     }));
     while (apply(1)) await new Promise(resolve => setImmediate(resolve)); // Let requests in between runs.
-    this.concurrency = failure ? Math.max(1, Math.floor(this.concurrency / 2)) : Math.min(this.fetchConcurrency, this.concurrency * 2);
     if (failure) throw failure.error;
   }
   private async read(info: Pending): Promise<IndexedEvent[]> {
     const supplied = this.logOverrides.get(info.signature);
     if (supplied) console.warn(`indexer used the operator-supplied log for transaction ${info.signature}`);
-    const { events, rebuilt } = supplied ? { events: supplied, rebuilt: true } : await indexTransaction(this.connection, info, this.commitment);
+    const { events, rebuilt } = supplied ? { events: supplied, rebuilt: true } : await indexTransaction(this.reader, info, this.commitment);
+    if (!supplied) this.pace.answered();
     if (events.length > 256) throw new UnreadableTransactionError(info.signature, "it has more events than the ingestion work envelope");
     if (rebuilt) this.rebuilt.add(info.signature);
     return events;
   }
-  private async pace(): Promise<void> {
-    if (!this.paceMs) return;
-    const now = Date.now(), at = Math.max(now, this.nextRequestAt); this.nextRequestAt = at + this.paceMs;
-    if (at > now) await new Promise(resolve => setTimeout(resolve, at - now));
-  }
+  /** A read the tick cannot do without. While draining it does not wait for its turn. */
+  private ask<T>(read: () => Promise<T>): Promise<T> { return this.pace.ask(read, () => this.draining); }
   /** Ticks every `intervalMs`, and again at once while a scan has work left. `wake` ticks now unless one is running. */
   start(intervalMs = 15_000): { stop(): void; wake(): void } {
     if (!Number.isSafeInteger(intervalMs) || intervalMs < 50 || intervalMs > 30_000) throw new Error("invalid polling interval");
