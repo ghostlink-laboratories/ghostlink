@@ -10,6 +10,7 @@
  */
 import { sha256 } from "@noble/hashes/sha256";
 import { u64le } from "./intent.js";
+import type { ClusterClock } from "./time.js";
 
 /**
  * The pocket accepts an owner proof from `validUntil - MAX_OWNER_PROOF_SECS`
@@ -27,6 +28,16 @@ export const MAX_OWNER_PROOF_SECS = 3_600n;
  */
 export const TIMELOCK_SECS = 86_400n;
 export const TIMELOCK_MIN_SLOTS = 216_000n;
+
+/**
+ * Whether a staged change can be executed at `clock`: both waits are over.
+ * `executableAt` (unix seconds) and `proposedSlot` are the pending change's
+ * own fields. Showing only one of the two misleads the owner: after an
+ * outage the time has passed and the slots have not.
+ */
+export function timelockPassed(pending: { executableAt: bigint; proposedSlot: bigint }, clock: ClusterClock): boolean {
+  return clock.unixTimestamp >= pending.executableAt && clock.slot >= pending.proposedSlot + TIMELOCK_MIN_SLOTS;
+}
 
 const I64_MAX = (1n << 63n) - 1n;
 

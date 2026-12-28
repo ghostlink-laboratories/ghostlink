@@ -4,7 +4,8 @@
  * 240 ms, while a local test validator can still take about 400 ms. Never
  * turn a duration into slots with a constant of your own: measure the
  * cluster (`GhostLink.slotLengthMs` in @ghostlink/sdk) and pass the result
- * here.
+ * here. For anything the pocket program measures in seconds (daily caps, the
+ * timelock, the expiry of an owner proof), read the cluster's own clock.
  */
 
 /**
@@ -40,4 +41,26 @@ export function slotsToDuration(slots: bigint, slotMs: number = SLOT_MS_ESTIMATE
 export function slotsAgo(currentSlot: bigint, slots: bigint): bigint {
   if (typeof currentSlot !== "bigint" || typeof slots !== "bigint" || currentSlot < 0n || slots < 0n) throw new Error("slots must be non-negative bigints");
   return currentSlot > slots ? currentSlot - slots : 0n;
+}
+
+/** The cluster's slot and time, as programs see them. */
+export interface ClusterClock {
+  slot: bigint;
+  /** Unix seconds. */
+  unixTimestamp: bigint;
+}
+
+/** Slot, epoch start, epoch, leader schedule epoch and unix time, 8 bytes each. */
+const CLOCK_ACCOUNT_SIZE = 40;
+
+/**
+ * Reads the data of the clock account (`SYSVAR_CLOCK_ID`). This is the time
+ * the programs use; a phone's or server's own clock can be wrong by minutes.
+ */
+export function decodeClockAccount(data: Uint8Array): ClusterClock {
+  if (!(data instanceof Uint8Array) || data.length !== CLOCK_ACCOUNT_SIZE) throw new Error(`not a clock account of ${CLOCK_ACCOUNT_SIZE} bytes`);
+  const view = new DataView(data.buffer, data.byteOffset, data.length);
+  const unixTimestamp = view.getBigInt64(32, true);
+  if (unixTimestamp < 0n) throw new Error("the clock account holds a negative time");
+  return { slot: view.getBigUint64(0, true), unixTimestamp };
 }

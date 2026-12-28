@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SLOT_MS_ESTIMATE, durationToSlots, slotsAgo, slotsToDuration } from "../src/index.js";
+import { SLOT_MS_ESTIMATE, decodeClockAccount, durationToSlots, slotsAgo, slotsToDuration } from "../src/index.js";
 
 describe("slots and time", () => {
   it("rounds so that a session is never shorter, and a cookie never longer, than its slots", () => {
@@ -17,6 +17,15 @@ describe("slots and time", () => {
     expect(slotsAgo(10_000n, 10_000n)).toBe(0n);
     expect(slotsAgo(300n, 10_000n)).toBe(0n);
     expect(() => slotsAgo(-1n, 1n)).toThrow(/slots/);
+  });
+  it("reads the cluster's slot and time from the clock account, and nothing else", () => {
+    const account = new Uint8Array(48), view = new DataView(account.buffer);
+    const data = account.subarray(8); // A view into a larger buffer, as some RPC clients return.
+    [424_242n, 1n, 2n, 3n, 1_800_000_000n].forEach((n, i) => view.setBigUint64(8 + 8 * i, n, true));
+    expect(decodeClockAccount(data)).toEqual({ slot: 424_242n, unixTimestamp: 1_800_000_000n });
+    for (const other of [data.subarray(1), account, new Uint8Array(0)]) expect(() => decodeClockAccount(other)).toThrow(/not a clock account/);
+    view.setBigInt64(40, -1n, true);
+    expect(() => decodeClockAccount(data)).toThrow(/negative time/);
   });
   it("refuses values that are not a duration or a slot length", () => {
     for (const bad of [0, -1, NaN, Infinity, "200" as never]) {

@@ -6,13 +6,28 @@ export type RelayerRoute = "/register" | "/snapshot" | "/open-session" | "/owner
 export interface RelayerRequests {
   "/register": RegisterRequest; "/snapshot": SnapshotRequest; "/open-session": OpenSessionRequest; "/owner-action": OwnerActionRequest;
 }
+/**
+ * Why the relayer left a token account out of a sweep. Nothing was sent home
+ * from it, and no destination was created or paid for.
+ *
+ * - `closed`: there is no account at that address. An earlier sweep closed it, or the address is wrong.
+ * - `not_pocket_account`: something is there, but not a classic SPL token account of this pocket.
+ * - `other_mint`: the account holds another mint than the request named.
+ * - `frozen`: the mint's issuer froze it. The sweep only writes off a position held there.
+ * - `empty`: it holds no tokens, and home has no account for the mint. Its rent stays where it is.
+ */
+export type SkippedSource = "closed" | "not_pocket_account" | "other_mint" | "frozen" | "empty";
+/** What the relayer did with one token account of a sweep: where it was sent, or why it was not. */
+export type SweepReceiptPair =
+  | { source: string; destination: string; mint: string; skipped?: undefined }
+  | { source: string; skipped: SkippedSource; mint?: string; destination?: undefined };
 export interface RelayerReceipt {
   requestIdHex: string;
   state: "preparing" | "pending" | "confirmed" | "finalized" | "failed" | "unknown";
   signature?: string; slot?: number; confirmationStatus?: "confirmed" | "finalized";
   reason?: string;
-  /** `frozen`: the source is frozen; the sweep skips it and only writes off a position held there. */
-  tokenPairs?: { source: string; destination: string; mint: string; frozen?: true }[];
+  /** Sweeps only: every requested token account, in the order of the request. */
+  tokenPairs?: SweepReceiptPair[];
 }
 /** Exact JSON identity, including proof bytes. Re-proving or editing a body is a different operation. */
 export function relayerRequestDigest(route: RelayerRoute, request: object): string {

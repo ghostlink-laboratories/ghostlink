@@ -69,6 +69,8 @@ export const SECP256R1_PROGRAM_ID = "Secp256r1SigVerify1111111111111111111111111
 export const SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 export const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 export const SYSVAR_INSTRUCTIONS_ID = "Sysvar1nstructions1111111111111111111111111";
+/** The account the runtime keeps the cluster's slot and time in (`decodeClockAccount`). */
+export const SYSVAR_CLOCK_ID = "SysvarC1ock11111111111111111111111111111111";
 
 /** Pyth receiver: owns every PriceUpdateV2 account the pocket accepts. */
 export const PYTH_RECEIVER_PROGRAM_ID = "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ";

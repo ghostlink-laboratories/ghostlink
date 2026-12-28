@@ -22,7 +22,8 @@ describe("conservativePolicy", () => {
   it("keeps the low defaults and applies only the limits you name", () => {
     const policy = conservativePolicy({ oracleFeeds: [feed(1), feed(2)], dailyCapUsdE6: 50_000_000n, maxSlippageBps: undefined });
     expect(policy).toMatchObject({ dailyCapUsdE6: 50_000_000n, maxSlippageBps: 100, bigActionThresholdUsdE6: 50_000_000n,
-      noOracleCapUsdE6: 20_000_000n, sessionMaxSlots: 216_000n, allowedOutMints: [] });
+      noOracleCapUsdE6: 20_000_000n, sessionMaxSlots: 216_000n, maxPriceAgeSecs: 90, allowedOutMints: [] });
+    expect(conservativePolicy({ oracleFeeds: [feed(1), feed(2)], maxPriceAgeSecs: 30 }).maxPriceAgeSecs).toBe(30);
     expect(policy.oracleFeeds).toHaveLength(2);
     expect(policyHash(policy)).toHaveLength(32);
   });
