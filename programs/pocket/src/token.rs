@@ -1,7 +1,7 @@
 //! Raw SPL token account and mint parsing, and the only two CPIs this
 //! program ever makes: Transfer and CloseAccount on the pocket's own token
 //! accounts, both signed with the pocket PDA. There is no other
-//! `invoke_signed` anywhere in this program (audited invariant).
+//! `invoke_signed` anywhere in this program; keep it that way.
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::instruction::{AccountMeta, Instruction};

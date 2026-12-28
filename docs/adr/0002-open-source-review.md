@@ -1,6 +1,6 @@
 # 0002 — Public development release boundaries
 
-Date: 2026-10-16. Status: accepted for the development source release.
+Date: 2026-10-16. Status: accepted for the development source release. [ADR 0009](0009-cluster-time-and-owner-actions.md) replaces the section on administrative authorization freshness: `owner_action_nonce` is gone, each owner action has its own expiring authorization, and a session can no longer race one.
 
 ## Administrative authorization freshness
 

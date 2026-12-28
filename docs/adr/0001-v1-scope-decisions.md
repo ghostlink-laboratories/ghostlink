@@ -6,7 +6,7 @@ Status: accepted (v1 build). Each entry names the decision, why, and what
 would revisit it. Anything here that tightens later is a normal change;
 anything that loosens needs a design review.
 
-Historical record through 2026-10-15. [ADR 0002](0002-open-source-review.md) supersedes the wallet facade, watcher recovery, funding-validation claims and account layout. References to audits here mean internal engineering review, not an independent security audit.
+Historical record through 2026-10-15. [ADR 0002](0002-open-source-review.md) supersedes the wallet facade, watcher recovery, funding-validation claims and account layout. [ADR 0009](0009-cluster-time-and-owner-actions.md) measures the timelock in seconds, lets a revoke clear the session expiry rule and limits how far a nonce may move the window. References to audits here mean internal engineering review, not an independent security audit.
 
 ## Protocol
 

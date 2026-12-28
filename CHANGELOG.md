@@ -123,6 +123,23 @@ Also changed:
 - The bot's consent server counts requests per Telegram user after sign-in, so requests that never signed in cannot use up anyone's allowance.
 - The Next.js starter signs its challenges instead of storing them, refuses oversized requests before reading them, and answers "busy" instead of failing when its stores are full.
 - The identity app sends a full Content Security Policy with script nonces and a fixed list of hosts it may connect to.
+This changes the programs, the pocket account and the shared encodings together ([ADR 0009](docs/adr/0009-cluster-time-and-owner-actions.md)). Deploy it under new program IDs: an upgrade in place would lock existing pockets. It is not independently audited.
+
+### Changed
+
+- The pocket account is `PocketV4` with 3,713 bytes. The program does not read older pocket accounts.
+- The 24-hour timelock and the daily caps are measured in seconds on Solana's clock. They used to count slots, which have become shorter.
+- Each owner action has its own authorization, and owner proofs expire within an hour. Nothing done with a session key can make an owner's sweep, proposal or cancel fail. `OwnerProofArgs` gains `valid_until`, `ChangeProposed` carries the change's id and the time it becomes executable, and `@ghostlink/common` exports one digest function per action.
+- After a revoke the next session may have any length the policy allows.
+- An executed policy change shortens a live session that is longer than the new limit, and sessions must be authorized again.
+- The policy has a new required field, `maxPriceAgeSecs` (10 to 300 seconds): the oldest price a fill may use. The default policy uses 90. The policy hash changes for every policy.
+- A census snapshot of native SOL needs a wallet that the system program owns, and a transaction holds at most eight snapshots.
+
+### Fixed
+
+- One fill can no longer move the nonce window by more than 1,048,576 values. Count nonces up from the pocket's `nonce_base`.
+- A sweep no longer fails because one listed account is already closed, or because the remaining lamports are too few to open an empty home account.
+- The registry and census trees can only be created by a top-level instruction, and the all-zero value is never accepted as a root.
 
 ## 0.1.0 — 2026-11-10
 

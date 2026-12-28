@@ -1,6 +1,6 @@
 # ADR 0005: census and registry spam resistance
 
-Status: implemented development candidate, 2026-11-07. Localnet only, no independent security review or public deployment. Changes the registry and census account layouts, the census instructions and the registry event; existing deployments are unchanged.
+Status: implemented development candidate, 2026-11-07. Localnet only, no independent security review or public deployment. Changes the registry and census account layouts, the census instructions and the registry event; existing deployments are unchanged. Amended by [ADR 0009](0009-cluster-time-and-owner-actions.md): native snapshots need a wallet the system program owns, a transaction holds at most eight snapshots, and both `initialize` instructions refuse CPI. The slot counts below are unchanged, but the durations assume 400 ms a slot; at Solana's current 200 ms target they are half as long.
 
 ## Context
 

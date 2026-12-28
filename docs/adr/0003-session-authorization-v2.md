@@ -1,6 +1,6 @@
 # ADR 0003: Bind pocket session consent to policy and deployment
 
-Status: locally verified candidate, pending independent review. Not deployed. Amended by [ADR 0006](0006-pocket-hardening.md): the context below is now `ghostlink:open-session:v3` and also binds the pocket's revocation epoch.
+Status: locally verified candidate, pending independent review. Not deployed. Amended by [ADR 0006](0006-pocket-hardening.md): the context below is now `ghostlink:open-session:v3` and also binds the pocket's revocation epoch. Amended by [ADR 0009](0009-cluster-time-and-owner-actions.md): an executed policy change shortens the live session to the new limit and raises that epoch, and a revoke clears the rule that each session must expire later than the last.
 
 ## Problem
 
