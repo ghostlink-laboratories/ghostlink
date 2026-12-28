@@ -232,9 +232,11 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
     try { return { json: await submissions.status(id) }; }
     finally { release(); }
   }));
+  // A journal retired after a failed rollback cannot come back in this process; a restart reopens it.
   router.get("/health", async () => ({
+    status: deps.journal.open ? 200 : 503,
     json: {
-      ok: true,
+      ok: deps.journal.open,
       payer: payer.publicKey.toBase58(),
       spentLamports24h: operations.snapshot().spentLamports24h,
       dailyBudgetLamports: deps.journal.dailyBudget.toString(),

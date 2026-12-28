@@ -148,6 +148,8 @@ export class EncryptedSqlite {
       }
     }
   }
+  /** True after `close()`, and after a failed rollback retired this connection. Reopen the database to continue. */
+  get closed(): boolean { return this.#closed; }
   close(): void { try { if (!this.#closed) this.#db?.close(); } finally { this.#closed = true; this.#key.fill(0); } }
 
   /** A new epoch on EVERY restore, even when restoring a backup of an earlier restore. */

@@ -1,5 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { createHash, createPrivateKey, randomBytes, sign } from "node:crypto";
 import { request, type ClientRequest } from "node:http";
@@ -43,7 +44,7 @@ function rpc(balance = 1_000_000_000, initialSnapshotFee = 0n) {
     confirmTransaction: vi.fn(async () => ({ value: { err: null } })),
   };
 }
-async function withServer(deps: Partial<RelayerDeps> & { dailyBudgetLamports?: bigint; limits?: RelayerLimits }, run: (base: string, server: ReturnType<typeof buildServer>) => Promise<void>) {
+async function withServer(deps: Partial<RelayerDeps> & { dailyBudgetLamports?: bigint; limits?: RelayerLimits }, run: (base: string, server: ReturnType<typeof buildServer>, journalPath: string) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "relayer-http-"));
   const journal = new RelayerJournal(join(dir, "journal.db"), randomBytes(32), { genesisHash, payer: payer.publicKey.toBase58(), pocket: POCKET.toBase58(), registry: REGISTRY.toBase58(), census: CENSUS.toBase58() }, deps.dailyBudgetLamports,
     undefined, undefined, undefined, undefined, deps.limits);
@@ -52,7 +53,7 @@ async function withServer(deps: Partial<RelayerDeps> & { dailyBudgetLamports?: b
   await once(server, "listening");
   await server.operations.refresh(); await server.operations.refresh();
   const address = server.address() as { port: number };
-  try { await run(`http://127.0.0.1:${address.port}`, server); }
+  try { await run(`http://127.0.0.1:${address.port}`, server, join(dir, "journal.db")); }
   finally { server.drain(); await server.operations.refresh(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); journal.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 async function spent(base: string, server: ReturnType<typeof buildServer>) {
@@ -99,6 +100,16 @@ function sweepable(connection: ReturnType<typeof rpc>) {
 }
 
 describe("relayer fee and creation boundary", () => {
+  it("reports unhealthy once its journal cannot be used", async () => {
+    await withServer({}, async (base, server, path) => {
+      const health = async () => { const r = await fetch(`${base}/health`); return [r.status, (await r.json()).ok]; };
+      expect(await health()).toEqual([200, true]);
+      const other = new DatabaseSync(path); // SQLite abandons the transaction by itself, as it does on a full or failing disk.
+      try { other.exec("CREATE TRIGGER fault BEFORE UPDATE ON metadata BEGIN SELECT RAISE(ROLLBACK, 'disk'); END"); await server.operations.refresh(); }
+      finally { other.close(); }
+      expect((await fetch(`${base}/ready`)).status).toBe(503); expect(await health()).toEqual([503, false]);
+    });
+  });
   it("stays reachable while one client holds unfinished requests open", async () => {
     await withServer({ trustProxy: true }, async (base, server) => {
       const open: ClientRequest[] = [];

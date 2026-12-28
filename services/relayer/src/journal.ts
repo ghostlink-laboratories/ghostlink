@@ -115,6 +115,8 @@ export class RelayerJournal {
     } catch (e) { this.#storage.close(); throw e; }
   }
   close(): void { this.#storage.close(); }
+  /** False once the database connection is closed or was retired after a failed rollback. */
+  get open(): boolean { return !this.#storage.closed; }
   checkWritable(): void { this.#storage.checkWritable(); }
   get recoveryId(): string | undefined { return this.#storage.recoveryId; }
   #instanceAad(): string { return journalNamespace(this.scope) + ":instance:v1"; }

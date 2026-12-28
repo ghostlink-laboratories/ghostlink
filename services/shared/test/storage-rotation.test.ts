@@ -80,7 +80,7 @@ describe("atomic storage key rotation", () => {
       w.live.db.exec("DELETE FROM records WHERE id='one'");
       w.live.db.prepare("INSERT INTO records VALUES (?,?)").run("three", w.live.seal(Buffer.from("secret"), "record:three"));
     })).toThrow(/fixture storage refusal/);
-    expect(() => w.live.db).toThrow(/closed/);
+    expect(() => w.live.db).toThrow(/closed/); expect(w.live.closed).toBe(true);
     expect(w.read(w.open(), "one")).toBe("secret one");
   });
 
