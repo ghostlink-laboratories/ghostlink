@@ -105,9 +105,14 @@ it("reserves part of the budget for owner actions by default and refuses limits 
   const start = (extra: Record<string, string>) => w.start({ RELAYER_JOURNAL_ID: journalId, ...extra });
   const running = await start({ RELAYER_DAILY_BUDGET_LAMPORTS: "1000000000" }); expect(running.started, running.output).toBe(true);
   expect(await (await fetch(`http://127.0.0.1:${w.env.PORT}/health`)).json()).toMatchObject({
-    dailyBudgetLamports: "1000000000", ownerReserveLamports: "100000000", sweepRentBudgetLamports: "50000000" });
+    dailyBudgetLamports: "1000000000", ownerReserveLamports: "100000000", sweepRentBudgetLamports: "50000000",
+    pocketSweepRentLamports: "10000000", pocketActionsPerDay: 20, snapshotsPerDay: 2000 });
   await running.stop();
-  for (const extra of [{ RELAYER_OWNER_RESERVE_LAMPORTS: "2000000001" }, { RELAYER_OWNER_RESERVE_LAMPORTS: "10", RELAYER_SWEEP_RENT_BUDGET_LAMPORTS: "10" }]) {
+  const set = await start({ RELAYER_POCKET_SWEEP_RENT_LAMPORTS: "3000000", RELAYER_POCKET_ACTIONS_PER_DAY: "7", RELAYER_SNAPSHOTS_PER_DAY: "0" }); expect(set.started, set.output).toBe(true);
+  expect(await (await fetch(`http://127.0.0.1:${w.env.PORT}/health`)).json()).toMatchObject({ pocketSweepRentLamports: "3000000", pocketActionsPerDay: 7, snapshotsPerDay: 0 });
+  await set.stop();
+  for (const extra of [{ RELAYER_OWNER_RESERVE_LAMPORTS: "2000000001" }, { RELAYER_OWNER_RESERVE_LAMPORTS: "10", RELAYER_SWEEP_RENT_BUDGET_LAMPORTS: "10" },
+    { RELAYER_POCKET_SWEEP_RENT_LAMPORTS: "100000001" }, { RELAYER_POCKET_ACTIONS_PER_DAY: "0" }, { RELAYER_SNAPSHOTS_PER_DAY: "9001" }]) {
     const refused = await start(extra);
     expect(refused.code).toBe(1); expect(refused.output).toContain(Object.keys(extra).at(-1)!);
   }

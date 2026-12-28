@@ -10,7 +10,7 @@ import { Connection, Keypair, SystemProgram, Transaction } from "@solana/web3.js
 import bs58 from "bs58";
 import { POCKET, REGISTRY, CENSUS } from "@ghostlink/service-kit";
 import { EncryptedSqlite } from "@ghostlink/service-kit/storage";
-import { RelayerJournal } from "../src/journal.js";
+import { RelayerJournal, type RelayerLimits, type RelayerPacket, type RelayerWork } from "../src/journal.js";
 import { RelayerSubmission, requestIdentity } from "../src/submission.js";
 import { reconcileRetainedRelayerOperations } from "../src/reconciliation.js";
 import { buildServer } from "../src/server.js";
@@ -407,10 +407,103 @@ describe("durable relayer submissions", () => {
     funded(50_110_099); await w.submit(j).submit(id, digest, w.make, "owner");
     expect(j.inspect(50)).toMatchObject({ records: 1, spent: 10_100n });
   });
+  /** Reserves money for one packet, as a submission does once it has simulated cleanly. */
+  function reserve(j: RelayerJournal, n: number, work: RelayerWork, packet: Partial<RelayerPacket> = {}) {
+    const requestId = n.toString(16).padStart(64, "0"), { token } = j.claim(requestId, requestId, work);
+    try {
+      j.prepare(requestId, token!, { rawBase64: "AA==", signature: requestId, blockhash: "unused", lastValidBlockHeight: 100, minContextSlot: 50, feeLamports: "10", rentLamports: "0", ...packet },
+        { balanceLamports: 1_000_000_000n, slot: packet.minContextSlot ?? 50, minimumReserveLamports: 0n });
+    } catch (error) { j.release(requestId, token!); throw error; }
+    return (state: "confirmed" | "finalized" | "failed", confirmationStatus: "confirmed" | "finalized", slot: number) =>
+      j.observe(requestId, { requestIdHex: requestId, signature: requestId, state, confirmationStatus, slot }, slot);
+  }
+  function limited(limits: RelayerLimits, records = 100, budget = 1_000_000n) {
+    const w = world(), clock = { now: 1_800_000_000_000 };
+    const open = () => { const j = new RelayerJournal(w.path, w.key, w.scope, budget, () => clock.now, records, "active", false, limits); cleanup.push(() => j.close()); return j; };
+    return { open, clock };
+  }
+  it("charges only the network fee of a transaction that failed for good, across restarts", () => {
+    const w = limited({ sweepRentBudget: 1000n, pocketSweepRent: 1000n }), j = w.open();
+    const sweep = { exclusive: "sweep:a", rentLamports: "900" };
+    const seen = reserve(j, 1, "sweep", sweep);
+    expect(() => reserve(j, 2, "sweep", { ...sweep, exclusive: "sweep:b" })).toThrow("relayer daily sweep rent budget exhausted");
+    seen("failed", "confirmed", 60); // This block can still be replaced by one in which it succeeds.
+    expect(j.inspect(60)).toMatchObject({ spent: 910n, unsettled: 910n, sweepRent: 900n });
+    seen("failed", "finalized", 60);
+    expect(j.inspect(59)).toMatchObject({ spent: 10n, unsettled: 10n, sweepRent: 0n });
+    j.close(); const reopened = w.open();
+    expect(reopened.inspect(60)).toMatchObject({ spent: 10n, unsettled: 0n, sweepRent: 0n });
+    reserve(reopened, 3, "sweep", { ...sweep, minContextSlot: 60 }); // The pocket's own rent is free again as well.
+    reserve(reopened, 4, "general", { rentLamports: "500" })("finalized", "finalized", 60);
+    expect(reopened.spent()).toBe(10n + 910n + 510n); // Success keeps its rent charged.
+  });
+  it("pays for one owner action per pocket and kind at a time, and never leaves one blocked for good", () => {
+    const j = limited({}).open(), sweep = { exclusive: "sweep:a" };
+    const seen = reserve(j, 1, "sweep", sweep);
+    expect(() => reserve(j, 2, "sweep", sweep)).toThrow("still in progress");
+    for (const [i, exclusive] of ["revoke:a", "cancel:a", "sweep:b"].entries()) reserve(j, 3 + i, i < 2 ? "owner" : "sweep", { exclusive });
+    seen("confirmed", "confirmed", 70); expect(j.landedSlot("sweep:a")).toBe(70); expect(j.landedSlot("sweep:c")).toBe(0);
+    expect(() => reserve(j, 2, "sweep", { ...sweep, minContextSlot: 69 })).toThrow("still in progress"); // Simulated without its result.
+    reserve(j, 2, "sweep", { ...sweep, minContextSlot: 70 });
+    // Nobody can prove what became of the revoke. It cannot land after block 100, so a packet built on that block or a later one has seen the outcome.
+    expect(() => reserve(j, 6, "owner", { exclusive: "revoke:a", lastValidBlockHeight: 249 })).toThrow("still in progress");
+    reserve(j, 6, "owner", { exclusive: "revoke:a", lastValidBlockHeight: 250 });
+    expect(j.inspect(70).unsettled).toBe(60n); // The first one stays charged and reserved until that is proven.
+  });
+  it("limits how often a pocket's action is paid for in a day, per action", () => {
+    const w = limited({ dailyRepeats: 3 }), j = w.open();
+    const land = (n: number, work: RelayerWork, exclusive: string) => reserve(j, n, work, { exclusive, minContextSlot: 50 + n })("finalized", "finalized", 50 + n);
+    for (const n of [1, 2]) land(n, "sweep", "sweep:a");
+    reserve(j, 3, "sweep", { exclusive: "sweep:a", minContextSlot: 53 }); j.expire("3".padStart(64, "0"), 53); // It never landed, so it does not count.
+    land(4, "sweep", "sweep:a");
+    expect(() => land(5, "sweep", "sweep:a")).toThrow("daily limit for this action on this pocket reached");
+    land(5, "owner", "revoke:a"); land(6, "owner", "cancel:a"); land(7, "sweep", "sweep:b");
+    w.clock.now += 86_400_000; land(8, "sweep", "sweep:a");
+  });
+  it("limits the rent one pocket's sweeps may use in a day", () => {
+    const j = limited({ sweepRentBudget: 1000n, pocketSweepRent: 300n }).open();
+    const sweep = (n: number, pocket: string, rentLamports: string) => reserve(j, n, "sweep", { exclusive: `sweep:${pocket}`, rentLamports, minContextSlot: 50 + n })("finalized", "finalized", 50 + n);
+    sweep(1, "a", "200");
+    expect(() => sweep(2, "a", "101")).toThrow("daily rent for new home token accounts of this pocket used up");
+    sweep(2, "a", "100"); sweep(3, "a", "0"); // Existing home accounts need no rent.
+    for (const [i, pocket] of ["b", "c"].entries()) sweep(4 + i, pocket, "300");
+    expect(() => sweep(6, "d", "101")).toThrow("relayer daily sweep rent budget exhausted"); // The shared limit still binds everyone.
+  });
+  it("gives one pocket a fifth of the sweep rent, but room for one full sweep when the budget has it", () => {
+    for (const [sweepRentBudget, share] of [[100_000_000n, 20_000_000n], [10_000_000n, 8_200_000n], [5_000_000n, 5_000_000n], [0n, 0n]] as const) {
+      expect(limited({ sweepRentBudget }, 100, 200_000_000n).open().limits.pocketSweepRent).toBe(share);
+    }
+  });
+  it("gives snapshots a daily total, and keeps records for revoke and cancel that neither snapshots nor sweeps can use", () => {
+    const w = limited({ ownerRecords: 4, dailySnapshots: 3 }, 10), j = w.open();
+    for (const n of [1, 2, 3]) reserve(j, n, "snapshot");
+    expect(() => reserve(j, 4, "snapshot")).toThrow("relayer daily snapshot limit reached");
+    for (const n of [4, 5]) reserve(j, n, "general"); // Other general work goes on.
+    for (const n of [6, 7, 8]) reserve(j, n, "sweep"); // Two of the four owner records, and one that general work had left.
+    expect(j.inspect(50)).toMatchObject({ records: 8, revokeRecordsHeld: 2, ownerRecordsHeld: 2, snapshots: 3 });
+    for (const work of ["sweep", "general"] as const) expect(() => reserve(j, 9, work), work).toThrow("relayer journal capacity exhausted");
+    j.close(); const reopened = w.open(); // The shares are part of the records.
+    expect(reopened.inspect(50)).toMatchObject({ revokeRecordsHeld: 2, snapshots: 3 });
+    for (const n of [9, 10]) reserve(reopened, n, "owner");
+    expect(() => reserve(reopened, 11, "owner")).toThrow("relayer journal capacity exhausted");
+  });
+  it("opens a journal from before these limits and counts its records in the totals", () => {
+    // Such records hold a revoke, cancel or sweep as `work: "owner"` with the request's digest as its key, and no part.
+    const w = limited({ ownerReserve: 5000n, sweepRentBudget: 1000n, pocketSweepRent: 900n, ownerRecords: 4, dailySnapshots: 1 }), old = w.open();
+    reserve(old, 1, "owner", { exclusive: "aa".repeat(32), rentLamports: "600" });
+    reserve(old, 2, "owner", { exclusive: "bb".repeat(32), rentLamports: "300" })("failed", "finalized", 50);
+    reserve(old, 3, "general"); old.close();
+    expect(Object.keys(w.open().get("1".padStart(64, "0"))!).sort()).toEqual(["chargedAt", "digest", "id", "observation", "observedSlot", "packet", "work"]);
+    const j = w.open();
+    expect(j.inspect(50)).toMatchObject({ records: 3, spent: 630n, sweepRent: 600n, snapshots: 0, revokeRecordsHeld: 0, ownerRecordsHeld: 2 });
+    expect(() => reserve(j, 4, "sweep", { exclusive: "sweep:a", rentLamports: "401" })).toThrow("relayer daily sweep rent budget exhausted");
+    reserve(j, 4, "sweep", { exclusive: "sweep:a", rentLamports: "400" });
+  });
   it("refuses limits that would leave no room for owner actions", () => {
     const w = world(), open = (limits: object) => () => new RelayerJournal(w.path, w.key, w.scope, 100n, Date.now, 10, "active", false, limits).close();
     for (const limits of [{ ownerReserve: 101n }, { ownerReserve: -1n }, { ownerRecords: 11 }, { ownerRecords: 0.5 }, { sweepRentBudget: -1n },
-      { ownerReserve: 10n, sweepRentBudget: 10n }]) expect(open(limits), JSON.stringify(limits, (_, v) => typeof v === "bigint" ? v.toString() : v)).toThrow(/limits/);
+      { ownerReserve: 10n, sweepRentBudget: 10n }, { sweepRentBudget: 10n, pocketSweepRent: 11n }, { pocketSweepRent: -1n }, { dailyRepeats: 0 },
+      { dailySnapshots: -1 }]) expect(open(limits), JSON.stringify(limits, (_, v) => typeof v === "bigint" ? v.toString() : v)).toThrow(/limits/);
     expect(open({ ownerReserve: 100n, ownerRecords: 10, sweepRentBudget: 99n })).not.toThrow();
   });
   it("checks every retained record when it opens and refuses a damaged one", async () => {

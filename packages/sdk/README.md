@@ -440,15 +440,15 @@ Relayer error codes. Every relayer error response is `{ error, code }`: branch o
 | `partner_only` | 403 | This relayer creates pockets only for its partner apps' domains. |
 | `not_found` | 404 | No submission with that request ID. |
 | `request_conflict` | 409 | The request ID is already bound to different content. Never reuse an ID for another request. |
-| `duplicate_request` | 409 | Another request for the same pocket, registration or owner action is not settled yet. Continue that one under its own request ID, or retry this one later. |
+| `duplicate_request` | 409 | Another request to create the same pocket or registration, or for the same kind of owner action on the same pocket, is not settled yet. Continue that one under its own request ID, or retry this one later. |
 | `body_too_large` | 413 | The request body exceeds the relayer's limit. |
 | `simulation_failed` | 422 | The transaction would fail on chain (a stale proof or nonce, an existing registration). Nothing was reserved. |
-| `rate_limited` | 429 | Too many requests from this address or wallet. Retry the same operation later. |
+| `rate_limited` | 429 | Too many requests from this address or wallet, or this pocket has used its daily share of owner actions or sweep rent. Retry the same operation later. |
 | `snapshot_cooldown` | 429 | This holding was snapshotted less than a minute ago. |
 | `internal` | 500 | Unexpected relayer error; outcome unknown. |
 | `draining` | 503 | The relayer is shutting down. |
 | `not_ready` | 503 | Not ready or busy (chain evidence stale, in-flight limit). Retry the same operation. |
-| `budget_exhausted` | 503 | The relayer's rolling daily spend budget is used up. |
+| `budget_exhausted` | 503 | The relayer's rolling daily spend budget is used up, or its share for sweep rent or snapshots. |
 | `reserve_unavailable` | 503 | The payer cannot cover this cost and its operating reserve. |
 | `journal_full` | 503 | The relayer's operation journal is at capacity. |
 | `simulation_unavailable` | 503 | Simulation evidence was unavailable; nothing was reserved. |

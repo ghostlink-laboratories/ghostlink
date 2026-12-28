@@ -12,6 +12,8 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - What a deployment costs in SOL, and what running one costs, in the [deployment guide](docs/DEPLOYMENTS.md#what-it-costs).
 - **The relayer keeps part of its budget for emergencies.** By default one tenth of the daily budget and 1,000 journal records can only be used by revoke, cancel and sweep, so new pockets can no longer use up what an owner needs. Set it with `RELAYER_OWNER_RESERVE_LAMPORTS`. `/ready` reports `ownerActionsOnly` when only those still fit. With the defaults, creating pockets now needs a payer balance of 0.25 SOL plus the cost, up from 0.05 SOL.
 - Rent for home token accounts that sweeps create has its own daily limit, `RELAYER_SWEEP_RENT_BUDGET_LAMPORTS` (default 0.1 SOL).
+- **One pocket can no longer use up what the relayer keeps for all owners.** Each pocket gets a fifth of the sweep rent per day (`RELAYER_POCKET_SWEEP_RENT_LAMPORTS`) and 20 paid owner actions of each kind (`RELAYER_POCKET_ACTIONS_PER_DAY`), so repeated sweeps never use up revoke or cancel. Half of the records kept for owner actions are for revoke and cancel alone. The relayer answers 429 with the code `rate_limited` above these limits. Existing journals open unchanged.
+- Census snapshots have their own daily total on the relayer, `RELAYER_SNAPSHOTS_PER_DAY` (default 2,000).
 - The solver settles and removes finished journal records after 24 hours, once they can no longer lead to a trade.
 - The receipt reason `expired_without_landing`, the error code `duplicate_request` and the reconcile outcome `verified-expired` on the relayer.
 - **The watcher warns when a session is opened** on a pocket, so that an owner sees one they did not open.
@@ -42,6 +44,7 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - **The solver no longer pays more than the input is worth by default.** The default spread in the taker's favour is now 0, and prices older than 90 seconds are refused.
 - Relayer packets that are proven never to have landed release their charge and reservation. Before, they stayed reserved for good.
 - Only one unresolved request at a time may create a given pocket or registration, so repeats of one request under new IDs reserve money once.
+- The relayer pays for one unresolved owner action per pocket and kind at a time, however the request is written or proved. Another one gets 409 `duplicate_request` until the first has landed or can no longer land.
 - `/health` on the relayer and solver returns 503 when their journal was closed after a failed rollback.
 - Rate limits count an IPv6 `/64` as one client.
 - **Indexer state of an earlier version is not read any more.** Create a new state directory with `initialize.js`; the indexer rebuilds it from chain history ([state](docs/INDEXER-OPERATIONS.md#configuration-and-migration)). Leaves, pockets and activity are now separate encrypted records, so saving a transaction no longer rewrites everything, and the 64 MiB limit is gone.
@@ -75,6 +78,7 @@ Also changed:
 ### Fixed
 
 - The relayer could save and charge a transaction without sending it when the confirmed chain lagged behind the processed one, which is normal on a public cluster.
+- A relayed transaction that was finalized as failed stayed charged for rent it never paid. Only its network fee stays charged now.
 - Very long base58 input could block a service for seconds.
 - Clients that never finish a request body could make a service answer 503 to everyone.
 - One very large account, or one false slot number from a provider, could make every RPC provider look faulty.

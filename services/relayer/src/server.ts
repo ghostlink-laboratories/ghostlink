@@ -91,8 +91,12 @@ export interface RelayerDeps {
   probe?: Pick<OperationsOptions, "probeIntervalMs" | "probeTimeoutMs" | "freshnessMs" | "progressTimeoutMs" | "clock">;
 }
 
-/** Owner actions that end or leave a pocket. Proposing a new home is ordinary work. */
-const RESERVED_ACTIONS: readonly unknown[] = ["revoke", "cancel", "sweep"];
+/** Owner actions that end or leave a pocket are owner work. Proposing a new home is ordinary work. */
+function workOf(path: string, action: unknown): RelayerWork {
+  if (path === "/snapshot") return "snapshot";
+  if (path !== "/owner-action") return "general";
+  return action === "sweep" ? "sweep" : action === "revoke" || action === "cancel" ? "owner" : "general";
+}
 
 /**
  * Stable codes for the fixed messages this relayer answers with, including
@@ -104,7 +108,7 @@ const ERROR_CODES: Readonly<Record<string, string>> = {
   "that holding was snapshotted less than a minute ago": "snapshot_cooldown",
   "this relayer only creates pockets for its partner apps": "partner_only",
   "request ID is bound to different content": "request_conflict",
-  "an equivalent request is still in progress; retry it under its original request ID": "duplicate_request",
+  "an equivalent request is still in progress; retry it under its original request ID, or this one later": "duplicate_request",
   "submission not found": "not_found",
   "transaction failed simulation; nothing was reserved or broadcast": "simulation_failed",
   "relayer is draining": "draining",
@@ -113,6 +117,9 @@ const ERROR_CODES: Readonly<Record<string, string>> = {
   "relayer busy; retain the original request": "not_ready",
   "relayer daily budget exhausted": "budget_exhausted",
   "relayer daily sweep rent budget exhausted": "budget_exhausted",
+  "relayer daily snapshot limit reached": "budget_exhausted",
+  "daily limit for this action on this pocket reached; try again later": "rate_limited",
+  "daily rent for new home token accounts of this pocket used up; sweep into existing ones or try again later": "rate_limited",
   "relayer funding reserve unavailable": "reserve_unavailable",
   "relayer journal capacity exhausted": "journal_full",
   "transaction simulation unavailable; nothing was reserved; retry the same request": "simulation_unavailable",
@@ -178,6 +185,8 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
     tokenPairs?: RelayerReceipt["tokenPairs"];
     /** The account this creates, when only one request at a time may be paid to create it. */
     creates?: PublicKey;
+    /** The pocket and action, of which only one request at a time may be paid for, however it is written or proved. */
+    exclusive?: string;
     /**
      * Charges the wallet's or holding's own quota. It runs only once the transaction has simulated
      * cleanly, so nobody can use up another person's quota with requests that would never land.
@@ -194,7 +203,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
         try { identity = requestIdentity(path, body); } catch { throw badRequest("valid requestIdHex required; snapshot retries must reuse their original ID"); }
         const prior = deps.journal.get(identity.id);
         if (prior && prior.digest !== identity.digest) throw new HttpError(409, "request ID is bound to different content");
-        const work: RelayerWork = path === "/owner-action" && RESERVED_ACTIONS.includes(body.action) ? "owner" : "general";
+        const work = workOf(path, body.action);
         release = operations.acquire(prior?.packet ? "reconcile" : "new", work);
         if (!release) {
           const { ownerActionsOnly } = operations.snapshot();
@@ -204,8 +213,14 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
         const receipt = await submissions.submit(identity.id, identity.digest, async () => {
             const plan = await prepare(request);
             admit = plan.admit;
-            const latest = await connection.getLatestBlockhashAndContext({ commitment: "confirmed", minContextSlot: operations.minimumSlot });
-            if (!Number.isSafeInteger(latest.context.slot) || latest.context.slot < operations.minimumSlot) throw new HttpError(503, "transaction context unavailable");
+            // One request at a time is paid for per pocket and owner action, or per account created,
+            // or else per exact content. A snapshot is a new observation under each ID, bounded by
+            // its own quota and daily total.
+            const exclusive = path === "/snapshot" ? undefined : plan.exclusive ?? plan.creates?.toBase58() ?? identity.digest;
+            // Build on a context that includes the last one that landed, or this one would be refused as a duplicate of it.
+            const minContextSlot = Math.max(operations.minimumSlot, exclusive === undefined ? 0 : deps.journal.landedSlot(exclusive));
+            const latest = await connection.getLatestBlockhashAndContext({ commitment: "confirmed", minContextSlot });
+            if (!Number.isSafeInteger(latest.context.slot) || latest.context.slot < minContextSlot) throw new HttpError(503, "transaction context unavailable");
             const tx = new Transaction({ feePayer: payer.publicKey, ...latest.value }).add(...plan.instructions);
             tx.sign(payer, ...(plan.signers ?? []));
             const bytes = tx.serialize(), fee = await connection.getFeeForMessage(tx.compileMessage(), "confirmed");
@@ -214,9 +229,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
             return { rawBase64: bytes.toString("base64"), signature: bs58.encode(tx.signature!), blockhash: latest.value.blockhash,
               lastValidBlockHeight: latest.value.lastValidBlockHeight, minContextSlot: latest.context.slot,
               feeLamports: fee.value.toString(), rentLamports: plan.rent.toString(), tokenPairs: plan.tokenPairs,
-              // One proof lands once, and one account is created once: reserve money for one attempt at a time.
-              // A snapshot is a new observation under each ID, bounded by its own quota.
-              ...(path === "/snapshot" ? {} : { exclusive: plan.creates?.toBase58() ?? identity.digest }) };
+              ...(exclusive === undefined ? {} : { exclusive }) };
         }, work, () => admit?.());
         return { status: receipt.state === "failed" ? 502 : ["confirmed", "finalized"].includes(receipt.state) ? 200 : 202, json: receipt };
       } finally { release?.(); }
@@ -242,6 +255,9 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
       dailyBudgetLamports: deps.journal.dailyBudget.toString(),
       ownerReserveLamports: deps.journal.limits.ownerReserve.toString(),
       sweepRentBudgetLamports: deps.journal.limits.sweepRentBudget.toString(),
+      pocketSweepRentLamports: deps.journal.limits.pocketSweepRent.toString(),
+      pocketActionsPerDay: deps.journal.limits.dailyRepeats,
+      snapshotsPerDay: deps.journal.limits.dailySnapshots,
       restrictedToPartners: Boolean(deps.allowedDomainHashes),
     },
   }));
@@ -388,7 +404,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
       default:
         throw badRequest("unknown action");
     }
-    return { instructions, rent: cost, signers: extraSigners, tokenPairs };
+    return { instructions, rent: cost, signers: extraSigners, tokenPairs, exclusive: `${req.action}:${pocket.toBase58()}` };
   });
 
   // Convenience: derive a pocket address for an app id (read-only).

@@ -48,6 +48,8 @@ The program independently enforces destination ownership/mint, no delegate and n
 
 Use batches of up to two source accounts: two fresh destinations plus the proof and signatures have been tested within Solana's packet limit. The endpoint accepts at most 15 pairs and refuses a request that does not fit in one transaction, naming the number that does: about eight with separate home accounts that exist, about four when each must be created. A source with nothing in it is refused, so that nobody pays rent to sweep zero. No lookup table is required for the tested two-account batch.
 
+The reference relayer pays for at most 20 sweeps and about nine new home token accounts per pocket in 24 hours, and answers 429 with the code `rate_limited` after that. Its operator can change both limits. Sweeps into home accounts that already exist need no rent. To go on without waiting, create the missing home accounts yourself, or send the sweep from any wallet that has some SOL with `ownerActionInstructions`. Revoke and cancel have their own counts and still work.
+
 ## Confirmation and retries
 
 A successful response includes `signature` and resolved `tokenPairs: [{source,destination,mint}]`. These are public addresses, not authorization. Verify the consumed owner action nonce, unchanged home, complete source withdrawal and destination ownership/balances on the confirmed chain. Native SOL above Pocket rent is returned as part of the same sweep.

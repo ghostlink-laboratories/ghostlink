@@ -176,6 +176,71 @@ describe("relayer fee and creation boundary", () => {
       expect(await spent(base, server)).toBe("60030000");
     });
   });
+  it("pays for one owner action per pocket and kind at a time, however the request is written or proved", async () => {
+    const connection = rpc(), w = sweepable(connection);
+    connection.sendRawTransaction.mockRejectedValue(new Error("reply lost"));
+    await withServer({ connection: connection as unknown as Connection }, async (base, server) => {
+      const attempt = async (body: object) => { const r = await post(base, "owner-action", body); return [r.status, (await r.json()).code]; };
+      const source = w.source(), first = w.sweep([source]), { pocket } = first;
+      expect(await attempt(first)).toEqual([202, undefined]);
+      const charged = await spent(base, server);
+      // Another ID, proof, set of accounts or unused field is still a sweep of the same pocket.
+      for (const extra of [{}, { proofAHex: "05".repeat(64) }, { tokenPairs: [w.source()] }, { tokenPairs: [] }, { note: "again" }]) {
+        expect(await attempt({ ...w.sweep([source]), ...extra }), JSON.stringify(extra)).toEqual([409, "duplicate_request"]);
+      }
+      expect(await spent(base, server)).toBe(charged);
+      for (const action of ["revoke", "cancel"]) { // An open sweep, whoever sent it, never holds these up.
+        expect(await attempt(ownerAction(action, { pocket })), action).toEqual([202, undefined]);
+        expect(await attempt(ownerAction(action, { pocket, proofCHex: "05".repeat(64) })), action).toEqual([409, "duplicate_request"]);
+      }
+      expect(await attempt(ownerAction("revoke"))).toEqual([202, undefined]); // Another pocket is other work.
+    });
+  });
+  it("counts nothing against a pocket for requests whose proof the program refuses", async () => {
+    const connection = rpc(), w = sweepable(connection);
+    await withServer({ connection: connection as unknown as Connection, limits: { dailyRepeats: 1 } }, async (base, server) => {
+      const { pocket } = w.sweep([]), attempt = async (body: object) => { const r = await post(base, "owner-action", body); return [r.status, (await r.json()).code]; };
+      connection.failSimulation({ InstructionError: [1, "Custom"] });
+      for (let i = 0; i < 4; i++) {
+        for (const body of [ownerAction("revoke", { pocket }), ownerAction("cancel", { pocket }), w.sweep([w.source()])]) expect(await attempt(body)).toEqual([422, "simulation_failed"]);
+      }
+      expect(await spent(base, server)).toBe("0"); connection.failSimulation(null);
+      for (const body of [ownerAction("revoke", { pocket }), ownerAction("cancel", { pocket }), w.sweep([w.source()])]) expect(await attempt(body)).toEqual([200, undefined]);
+    });
+  });
+  it("keeps revoke and cancel available to a pocket whose sweeps have used up their day", async () => {
+    const connection = rpc(), w = sweepable(connection);
+    await withServer({ connection: connection as unknown as Connection, limits: { dailyRepeats: 3, pocketSweepRent: 2_100_000n } }, async base => {
+      const { pocket } = w.sweep([]), attempt = async (body: object) => { const r = await post(base, "owner-action", body); return [r.status, (await r.json()).code]; };
+      expect(await attempt(w.sweep([w.source()]))).toEqual([200, undefined]);
+      expect(await attempt(w.sweep([w.source()]))).toEqual([429, "rate_limited"]); // No rent left for a second new home account.
+      const repeated = w.sweep([w.source(1n, undefined, true)]);
+      for (const id of [1, 2]) expect(await attempt({ ...repeated, requestIdHex: String(id).repeat(64) })).toEqual([200, undefined]);
+      expect(await attempt({ ...repeated, requestIdHex: "3".repeat(64) })).toEqual([429, "rate_limited"]);
+      for (const action of ["revoke", "cancel"]) expect(await attempt(ownerAction(action, { pocket })), action).toEqual([200, undefined]);
+      expect(await (await fetch(`${base}/health`)).json()).toMatchObject({ pocketSweepRentLamports: "2100000", pocketActionsPerDay: 3, snapshotsPerDay: 2000 });
+    });
+  });
+  it("builds a repeated action on a context that includes the last one that landed", async () => {
+    const connection = rpc(), w = sweepable(connection);
+    await withServer({ connection: connection as unknown as Connection }, async (base, server) => {
+      expect((await post(base, "owner-action", w.sweep([w.source()]))).status).toBe(200);
+      const { slot } = await (await post(base, "owner-action", ownerAction("revoke"))).json();
+      expect(slot).toBeGreaterThan(server.operations.minimumSlot);
+      connection.getLatestBlockhashAndContext.mockClear();
+      expect((await post(base, "owner-action", w.sweep([w.source()]))).status).toBe(200);
+      const floors = (connection.getLatestBlockhashAndContext.mock.calls as unknown as [{ minContextSlot?: number }?][]).map(([config]) => config?.minContextSlot ?? 0);
+      expect(Math.max(...floors)).toBeGreaterThan(server.operations.minimumSlot);
+    });
+  });
+  it("gives snapshots their own daily total", async () => {
+    await withServer({ limits: { dailySnapshots: 2 } }, async base => {
+      for (let i = 0; i < 2; i++) expect((await post(base, "snapshot", snapshot())).status).toBe(200);
+      const refused = await post(base, "snapshot", snapshot());
+      expect([refused.status, (await refused.json()).code]).toEqual([503, "budget_exhausted"]);
+      expect((await post(base, "open-session", opening())).status).toBe(200);
+    });
+  });
   it("refuses more sweep pairs than one transaction holds and names the real maximum", async () => {
     const connection = rpc(), w = sweepable(connection);
     await withServer({ connection: connection as unknown as Connection }, async (base, server) => {

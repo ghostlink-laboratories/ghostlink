@@ -9,27 +9,48 @@ export interface RelayerScope { genesisHash: string; payer: string; pocket: stri
 export interface RelayerPacket {
   rawBase64: string; signature: string; blockhash: string; lastValidBlockHeight: number; minContextSlot: number;
   feeLamports: string; rentLamports: string; tokenPairs?: RelayerReceipt["tokenPairs"];
-  /** What only one packet at a time may be paid to do, such as creating one pocket. */
+  /**
+   * What only one packet at a time may be paid to do, such as creating one pocket or revoking on
+   * one pocket. The daily limits on repeats and on sweep rent count by it too.
+   */
   exclusive?: string;
 }
-/** Owner work is revoking, cancelling or sweeping a pocket that already exists; everything else is general. */
-export type RelayerWork = "general" | "owner";
+/**
+ * Which limits a request falls under. `owner` is revoking or cancelling on a pocket that already
+ * exists. `sweep` is owner work too, but anyone holding a valid proof may ask for one again, so it
+ * must leave revoke and cancel their part. `snapshot` is general work with its own daily total.
+ */
+export type RelayerWork = "general" | "snapshot" | "sweep" | "owner";
+export const isOwnerWork = (work: RelayerWork) => work === "owner" || work === "sweep";
 /** How the daily budget and the record limit are split. With nothing set, nothing is reserved. */
 export interface RelayerLimits {
   /** Part of the daily budget, and of the payer balance behind it, that only owner work may use. */
   ownerReserve?: bigint;
-  /** Retained records that only owner work may add. */
+  /** Retained records that only owner work may add. Sweeps must leave the unused part of one half to revoke and cancel. */
   ownerRecords?: number;
   /**
    * Rent paid for new home token accounts per rolling 24 hours. It counts as owner work and must
    * stay below the reserve; default half of the reserve, or the whole budget without one.
    */
   sweepRentBudget?: bigint;
+  /**
+   * The part of it one pocket may use. Default a fifth, but never less than one full sweep needs
+   * while the budget allows that.
+   */
+  pocketSweepRent?: bigint;
+  /** Packets paid for per rolling 24 hours under one `exclusive` key, so per pocket and action. Default 20. */
+  dailyRepeats?: number;
+  /** Snapshots paid for per rolling 24 hours. Default a fifth of the record limit. */
+  dailySnapshots?: number;
 }
+/** Rent for the four new home token accounts that fit in one sweep (2,039,280 lamports each), rounded up. */
+const FULL_SWEEP_RENT = 8_200_000n;
 export interface RelayerRecord {
   id: string; digest: string; lease?: { token: string; until: number }; packet?: RelayerPacket;
   /** Absent for general work. */
   work?: "owner";
+  /** The part of its work this counts under. Records written before these limits have none. */
+  part?: "sweep" | "snapshot";
   chargedAt?: number; observation: RelayerReceipt;
   /** Proven never to have landed, so its charge and reservation are over. */
   expired?: true;
@@ -39,13 +60,15 @@ export interface RelayerRecord {
 export interface FundingEvidence { balanceLamports: bigint; slot: number; minimumReserveLamports: bigint }
 const hex32 = (s: string) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 const SPENDING_WINDOW_MS = 86_400_000;
+/** Blocks after its own in which a blockhash can still be used. */
+const BLOCKHASH_BLOCKS = 150;
 /** What the totals need from one record, kept in memory so that no probe or request decrypts retained records. */
 interface Entry {
   /** Fee plus rent; undefined until a packet is saved. */
   cost?: bigint;
   chargedAt?: number;
   leaseUntil?: number;
-  owner: boolean;
+  work: RelayerWork;
   /** Rent inside `cost`, for owner work. */
   sweepRent: bigint;
   /** A balance read at or after this slot already includes the packet's final effect. */
@@ -54,16 +77,27 @@ interface Entry {
   exclusive?: string;
   /** Where the packet was seen confirmed or finalized. */
   landedSlot?: number;
+  /** The last block height at which the packet could land. */
+  lastHeight?: number;
 }
 function entryOf(record: RelayerRecord): Entry {
-  const owner = record.work === "owner";
-  if (!record.packet) return { leaseUntil: record.lease?.until, owner, sweepRent: 0n };
-  if (record.expired) return { cost: 0n, chargedAt: record.chargedAt, owner, sweepRent: 0n, finalSlot: 0 };
-  const { confirmationStatus, slot } = record.observation, rent = BigInt(record.packet.rentLamports);
-  return { cost: BigInt(record.packet.feeLamports) + rent, chargedAt: record.chargedAt, owner, sweepRent: owner ? rent : 0n,
-    finalSlot: confirmationStatus === "finalized" && Number.isSafeInteger(slot) ? slot : undefined,
-    exclusive: record.packet.exclusive, landedSlot: confirmationStatus && Number.isSafeInteger(slot) ? slot : undefined };
+  const work = record.part ?? record.work ?? "general";
+  if (!record.packet) return { leaseUntil: record.lease?.until, work, sweepRent: 0n };
+  if (record.expired) return { cost: 0n, chargedAt: record.chargedAt, work, sweepRent: 0n, finalSlot: 0 };
+  const { confirmationStatus, slot, state } = record.observation, final = confirmationStatus === "finalized" && Number.isSafeInteger(slot);
+  // A transaction that failed for good paid its network fee and no rent.
+  const rent = final && state === "failed" ? 0n : BigInt(record.packet.rentLamports);
+  return { cost: BigInt(record.packet.feeLamports) + rent, chargedAt: record.chargedAt, work, sweepRent: isOwnerWork(work) ? rent : 0n,
+    finalSlot: final ? slot : undefined, exclusive: record.packet.exclusive,
+    landedSlot: confirmationStatus && Number.isSafeInteger(slot) ? slot : undefined, lastHeight: record.packet.lastValidBlockHeight };
 }
+/**
+ * Whether a packet was built without seeing the result of an earlier one under the same key. It
+ * saw it if its own blockhash is from after the earlier one landed, or from after the last block
+ * in which the earlier one could land, even when nothing has yet proven which of the two happened.
+ */
+const unseen = (earlier: Entry, packet: RelayerPacket) => earlier.landedSlot !== undefined
+  ? earlier.landedSlot > packet.minContextSlot : packet.lastValidBlockHeight - BLOCKHASH_BLOCKS < earlier.lastHeight!;
 const inWindow = (entry: Entry, now: number) => entry.chargedAt !== undefined && now - entry.chargedAt < SPENDING_WINDOW_MS;
 /**
  * A record that can no longer affect spending, liquidity or a broadcast: a finalized receipt whose
@@ -95,10 +129,15 @@ export class RelayerJournal {
     private readonly mode: "active" | "maintenance" = "active", existing = false, limits: RelayerLimits = {}) {
     this.scope = Object.freeze({ genesisHash: scope.genesisHash, payer: scope.payer, pocket: scope.pocket, registry: scope.registry, census: scope.census }); this.dailyBudget = dailyBudget;
     if (dailyBudget < 0n || !Number.isSafeInteger(maximumRecords) || maximumRecords < 1) throw new Error("invalid relayer journal limits");
-    const { ownerReserve = 0n, ownerRecords = 0 } = limits, { sweepRentBudget = ownerReserve ? ownerReserve / 2n : dailyBudget } = limits;
+    const { ownerReserve = 0n, ownerRecords = 0, dailyRepeats = 20, dailySnapshots = Math.ceil(maximumRecords / 5) } = limits;
+    const { sweepRentBudget = ownerReserve ? ownerReserve / 2n : dailyBudget } = limits;
+    const fifth = sweepRentBudget / 5n, least = sweepRentBudget < FULL_SWEEP_RENT ? sweepRentBudget : FULL_SWEEP_RENT;
+    const { pocketSweepRent = fifth > least ? fifth : least } = limits;
     if (ownerReserve < 0n || ownerReserve > dailyBudget || sweepRentBudget < 0n || (ownerReserve && sweepRentBudget >= ownerReserve) ||
       !Number.isSafeInteger(ownerRecords) || ownerRecords < 0 || ownerRecords > maximumRecords) throw new Error("invalid relayer owner limits");
-    this.limits = Object.freeze({ ownerReserve, ownerRecords, sweepRentBudget });
+    if (pocketSweepRent < 0n || pocketSweepRent > sweepRentBudget || !Number.isSafeInteger(dailyRepeats) || dailyRepeats < 1 ||
+      !Number.isSafeInteger(dailySnapshots) || dailySnapshots < 0) throw new Error("invalid relayer daily limits");
+    this.limits = Object.freeze({ ownerReserve, ownerRecords, sweepRentBudget, pocketSweepRent, dailyRepeats, dailySnapshots });
     if (mode !== "active" && mode !== "maintenance") throw new Error("invalid relayer journal mode");
     const namespace = journalNamespace(this.scope);
     this.#storage = new EncryptedSqlite(path, key, namespace, { existing });
@@ -217,25 +256,35 @@ export class RelayerJournal {
   /**
    * Totals over the in-memory index: bounded by maximumRecords, and no record is read or decrypted.
    * `ownerHeld` and `ownerRecordsHeld` are the parts of the reserve that owner work has not used
-   * yet. General work must leave them alone, and owner work is refused only by the full limits.
+   * yet. General work must leave them alone. Sweeps must leave `revokeRecordsHeld`, and revoke and
+   * cancel are refused only by the full limits.
    */
   inspect(balanceSlot: number, now = this.#now()) {
     const entries = this.#index(), reconcileIds: string[] = [], prunable: string[] = [];
-    let spent = 0n, unsettled = 0n, ownerSpent = 0n, sweepRent = 0n, ownerRecords = 0;
+    let spent = 0n, unsettled = 0n, ownerSpent = 0n, sweepRent = 0n, revokeRecords = 0, sweepRecords = 0, snapshots = 0;
     for (const [id, entry] of entries) {
       if (prunable.length < 100 && settled(entry, balanceSlot, now)) prunable.push(id);
-      if (entry.owner) ownerRecords++;
+      if (entry.work === "owner") revokeRecords++; else if (entry.work === "sweep") sweepRecords++;
       if (entry.cost === undefined) continue;
       if (inWindow(entry, now)) {
         spent += entry.cost;
-        if (entry.owner) { ownerSpent += entry.cost; sweepRent += entry.sweepRent; }
+        if (isOwnerWork(entry.work)) { ownerSpent += entry.cost; sweepRent += entry.sweepRent; }
+        if (entry.work === "snapshot") snapshots++;
       }
       if (entry.finalSlot === undefined || entry.finalSlot > balanceSlot) unsettled += entry.cost;
       if (entry.finalSlot === undefined) reconcileIds.push(id);
     }
-    const { ownerReserve } = this.limits;
-    return { records: entries.size, maximumRecords: this.maximumRecords, spent, unsettled, reconcileIds: reconcileIds.sort(), prunable, sweepRent,
-      ownerHeld: ownerReserve > ownerSpent ? ownerReserve - ownerSpent : 0n, ownerRecordsHeld: Math.max(0, this.limits.ownerRecords - ownerRecords) };
+    const { ownerReserve, ownerRecords } = this.limits, sweepHalf = Math.floor(ownerRecords / 2);
+    const revokeRecordsHeld = Math.max(0, ownerRecords - sweepHalf - revokeRecords);
+    return { records: entries.size, maximumRecords: this.maximumRecords, spent, unsettled, reconcileIds: reconcileIds.sort(), prunable, sweepRent, snapshots,
+      ownerHeld: ownerReserve > ownerSpent ? ownerReserve - ownerSpent : 0n,
+      revokeRecordsHeld, ownerRecordsHeld: revokeRecordsHeld + Math.max(0, sweepHalf - sweepRecords) };
+  }
+  /** The newest slot at which a packet under this key was seen to land. A new one must be built on a context at least as recent. */
+  landedSlot(exclusive: string): number {
+    let slot = 0;
+    for (const entry of this.#index().values()) if (entry.exclusive === exclusive && entry.landedSlot! > slot) slot = entry.landedSlot!;
+    return slot;
   }
   /**
    * Retention, so permissionless traffic (e.g. snapshots of arbitrary accounts) cannot fill the
@@ -263,10 +312,12 @@ export class RelayerJournal {
       const prior = this.get(id), now = this.#now();
       if (prior && prior.digest !== digest) throw new HttpError(409, "request ID is bound to different content");
       if (prior?.packet || (prior?.lease && prior.lease.until > now)) return { record: prior };
-      const { records, ownerRecordsHeld } = this.inspect(0, now);
-      if (!prior && records + (work === "owner" ? 0 : ownerRecordsHeld) >= this.maximumRecords) throw new HttpError(503, "relayer journal capacity exhausted");
+      const { records, ownerRecordsHeld, revokeRecordsHeld, snapshots } = this.inspect(0, now);
+      const held = work === "owner" ? 0 : work === "sweep" ? revokeRecordsHeld : ownerRecordsHeld;
+      if (!prior && records + held >= this.maximumRecords) throw new HttpError(503, "relayer journal capacity exhausted");
+      if (work === "snapshot" && snapshots >= this.limits.dailySnapshots) throw new HttpError(503, "relayer daily snapshot limit reached");
       const token = randomBytes(32).toString("hex");
-      const record: RelayerRecord = { id, digest, ...(work === "owner" ? { work } : {}), lease: { token, until: now + 30_000 }, observation: { requestIdHex: id, state: "preparing" }, observedSlot: 0 };
+      const record: RelayerRecord = { id, digest, ...(isOwnerWork(work) ? { work: "owner" } : {}), ...(work === "sweep" || work === "snapshot" ? { part: work } : {}), lease: { token, until: now + 30_000 }, observation: { requestIdHex: id, state: "preparing" }, observedSlot: 0 };
       write(record); return { record, token };
     });
   }
@@ -286,13 +337,19 @@ export class RelayerJournal {
       const cost = BigInt(packet.feeLamports) + BigInt(packet.rentLamports);
       if (!funding || !Number.isSafeInteger(funding.slot) || funding.slot < packet.minContextSlot || funding.balanceLamports < 0n ||
         funding.minimumReserveLamports < 0n) throw new Error("invalid relayer funding evidence");
+      let repeats = 0, repeatedRent = 0n;
       if (packet.exclusive !== undefined) for (const entry of this.#index().values()) {
-        // A packet built before the first one landed may have simulated without seeing its result.
-        if (entry.exclusive === packet.exclusive && (entry.landedSlot === undefined || entry.landedSlot > packet.minContextSlot)) throw new HttpError(409, "an equivalent request is still in progress; retry it under its original request ID");
+        if (entry.exclusive !== packet.exclusive) continue;
+        // Its simulation may have passed only because it did not see the first one's result.
+        if (unseen(entry, packet)) throw new HttpError(409, "an equivalent request is still in progress; retry it under its original request ID, or this one later");
+        if (inWindow(entry, now)) { repeats++; repeatedRent += entry.sweepRent; }
       }
       const budget = this.inspect(funding.slot, now), owner = record.work === "owner", held = owner ? 0n : budget.ownerHeld;
+      if (record.part === "snapshot" && budget.snapshots >= this.limits.dailySnapshots) throw new HttpError(503, "relayer daily snapshot limit reached");
       if (cost > this.dailyBudget - budget.spent - held) throw new HttpError(503, "relayer daily budget exhausted");
       if (owner && BigInt(packet.rentLamports) > this.limits.sweepRentBudget - budget.sweepRent) throw new HttpError(503, "relayer daily sweep rent budget exhausted");
+      if (repeats >= this.limits.dailyRepeats) throw new HttpError(429, "daily limit for this action on this pocket reached; try again later");
+      if (owner && BigInt(packet.rentLamports) > this.limits.pocketSweepRent - repeatedRent) throw new HttpError(429, "daily rent for new home token accounts of this pocket used up; sweep into existing ones or try again later");
       if (cost + budget.unsettled + held + funding.minimumReserveLamports > funding.balanceLamports) throw new HttpError(503, "relayer funding reserve unavailable");
       record.packet = structuredClone(packet); record.chargedAt = now; delete record.lease;
       record.observedSlot = packet.minContextSlot;

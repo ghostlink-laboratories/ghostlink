@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import type { Connection, PublicKey } from "@solana/web3.js";
 import { Router, HttpError } from "@ghostlink/service-kit";
 import type { createRpcPool } from "@ghostlink/service-kit/rpc";
-import type { RelayerWork } from "./journal.js";
+import { isOwnerWork, type RelayerWork } from "./journal.js";
 
 type Chain = Pick<Connection, "getGenesisHash" | "getBalanceAndContext">;
 /** Counters treat owner work as new work: both prepare a transaction. */
@@ -84,7 +84,7 @@ export class RelayerOperations {
   assertPreparationReady(work: RelayerWork = "general"): void {
     const { accepting: _, ...checks } = this.#checks();
     if (this.#stopped || !Object.values(checks).every(Boolean)) throw new HttpError(503, "relayer not ready; retain the original request");
-    if (work === "general" && this.#generalLimit) throw new HttpError(503, this.#generalLimit);
+    if (!isOwnerWork(work) && this.#generalLimit) throw new HttpError(503, this.#generalLimit);
   }
   stop(): void { this.drain(); this.#stopped = true; clearInterval(this.#timer); }
 
@@ -163,7 +163,7 @@ export class RelayerOperations {
   /** Status reads remain available during dependency failure/drain if capacity remains. */
   acquire(kind: Kind, work: RelayerWork = "general"): (() => void) | undefined {
     const { ready, ownerActionsOnly } = this.snapshot();
-    if (this.#stopped || this.#active >= this.#maximum || (kind === "new" && (!ready || (ownerActionsOnly && work === "general")))) {
+    if (this.#stopped || this.#active >= this.#maximum || (kind === "new" && (!ready || (ownerActionsOnly && !isOwnerWork(work))))) {
       this.#rejected[kind] = count(this.#rejected[kind]); return;
     }
     this.#active++; if (kind === "new") this.#activeNew++; this.#accepted[kind] = count(this.#accepted[kind]);
