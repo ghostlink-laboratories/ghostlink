@@ -41,11 +41,13 @@ node scripts/deployment.mjs manifest > ~/ghostlink/manifest.json   # the built-i
 bash scripts/build-programs.sh                                      # programs in target/deploy
 solana-keygen new --no-bip39-passphrase --outfile ~/ghostlink/authority.json
 read -r REGISTRY CENSUS POCKET <<< "$(node scripts/deployment.mjs ids ~/ghostlink/manifest.json)"
-solana-test-validator --ledger ~/ghostlink/ledger \
+solana-test-validator --ledger ~/ghostlink/ledger --limit-ledger-size 2000000 \
   --bpf-program "$REGISTRY" target/deploy/ghostlink_registry.so \
   --upgradeable-program "$CENSUS" target/deploy/ghostlink_census.so ~/ghostlink/authority.json \
   --bpf-program "$POCKET" target/deploy/ghostlink_pocket.so
 ```
+
+`--limit-ledger-size` keeps about three hours of history, in up to about 2.5 GB. Without it the validator keeps less than a minute, and the indexer and the watcher stop with `cursor missing from provider history` as soon as one program has been quiet for longer than that. Then start again with a new ledger and new service state.
 
 Then, in another terminal, create the registry and census trees (a public deployment gets them from `deploy-programs.sh`):
 

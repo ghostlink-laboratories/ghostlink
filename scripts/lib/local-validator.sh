@@ -23,7 +23,8 @@ start_validator() {
     return 1
   fi
   mkdir -p "$(dirname "$ledger")"
-  solana-test-validator --quiet --ledger "$ledger" --rpc-port "$port" --faucet-port "$((port + 2))" "$@" >/dev/null 2>&1 &
+  # The default history is less than a minute; the services need their last known transactions to be in it.
+  solana-test-validator --quiet --ledger "$ledger" --limit-ledger-size 2000000 --rpc-port "$port" --faucet-port "$((port + 2))" "$@" >/dev/null 2>&1 &
   VALIDATOR_PID=$!
   local i
   for i in $(seq 1 90); do

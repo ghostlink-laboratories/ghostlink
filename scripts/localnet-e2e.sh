@@ -51,8 +51,10 @@ if [ "${WATCHER_DRILL:-}" = 1 ]; then START=(--warp-slot 216100); fi
 
 echo "== starting validator =="
 echo "Disposable ledger: $LEDGER_DIR"
+# By default the validator keeps less than a minute of history. The indexer stops when the last
+# transaction it knows for a program is gone, so keep about three hours (up to about 2.5 GB of disk).
 solana-test-validator \
-  --reset --quiet --ledger "$LEDGER_DIR" \
+  --reset --quiet --ledger "$LEDGER_DIR" --limit-ledger-size 2000000 \
   --bpf-program "$REGISTRY_ID" "$DEPLOY_DIR/ghostlink_registry.so" \
   --bpf-program "$CENSUS_ID" "$DEPLOY_DIR/ghostlink_census.so" \
   --bpf-program "$POCKET_ID" "$DEPLOY_DIR/ghostlink_pocket.so" \

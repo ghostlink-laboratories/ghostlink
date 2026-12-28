@@ -69,7 +69,9 @@ GHOSTLINK_KEEP_RUNNING=1 bash scripts/localnet-e2e.sh
 
 After the end-to-end test passes, it leaves the validator and loopback-only services running: RPC 8899, indexer 8787, relayer 8788, solver 8789 and Actions 8790. Stop with Ctrl+C.
 
-If those service ports are occupied, set `GHOSTLINK_DEMO_PORT_BASE` to a free starting port; the four services use that port and the next three. This legacy variable name configures the reference services; no demo application is distributed here. Point your SDK integration at the printed service URLs. The local validator loads the default registry build, whose registration tag is `devnet`.
+The validator keeps about three hours of history, in up to about 2.5 GB of disk. If one of the three programs has no transaction for longer than that, the indexer prints `saved indexer cursor missing from provider history` and stops following the chain: registrations made after that are not found. Stop the stack and start it again. It begins with an empty chain, so register again too.
+
+If those service ports are occupied, set `GHOSTLINK_DEMO_PORT_BASE` to a free starting port; the four services use that port and the next three. Point your SDK integration, or the [example apps](../examples/README.md), at the printed service URLs. The local validator loads the default registry build, whose registration tag is `devnet`.
 
 The headless runner provides a working integration example in `services/e2e/src/run.ts`; `bot-session.ts` exercises the bot HTTP contract and encrypted store. See the [bot integration guide](../packages/bot/README.md). The temporary bot database is cleaned up on a normal test exit; inspect and remove stale test directories after an interrupted run.
 

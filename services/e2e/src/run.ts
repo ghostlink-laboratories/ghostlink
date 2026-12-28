@@ -733,9 +733,11 @@ async function main() {
   );
   if (keepRunning) {
     console.log(`Local demo stack running: indexer ${indexerUrl}, relayer ${relayerUrl}, solver ${solverUrl}, actions ${actionsUrl}. Stop with Ctrl+C.`);
-    for (;;) {
+    for (let last = "";;) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
-      await poller.tick().catch((error) => console.error("indexer poll:", error));
+      const problem = await poller.tick().then(() => "", String);
+      if (problem && problem !== last) console.error("indexer poll:", problem); // once, not every second
+      last = problem;
     }
   }
 }
