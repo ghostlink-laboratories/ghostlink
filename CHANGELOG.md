@@ -83,6 +83,7 @@ Also changed:
 - Very long base58 input could block a service for seconds.
 - Clients that never finish a request body could make a service answer 503 to everyone.
 - One very large account, or one false slot number from a provider, could make every RPC provider look faulty.
+- An RPC provider with a fast clock could shut out the honest ones for as long as its clock had been wrong. The pool now asks another provider from time to time, which limits this to one or two minutes.
 - Requests that would never land could use up another wallet's relayer quota.
 - The relayer decrypted its whole journal on every probe and request.
 - **A cut transaction log no longer stops the indexer and the watcher for good.** They rebuild what is missing from the transaction and from chain accounts, and the rebuilt trees must still match the chain. Transactions that only mention a GhostLink program are skipped. When something cannot be rebuilt, the message names the transaction and the way out.

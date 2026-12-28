@@ -52,6 +52,10 @@ const contextual = new Set(["getAccountInfo", "getMultipleAccounts", "getBalance
 const MAX_SLOT_LEAD = 150;
 /** Shorter than any cluster's slot, so an idle pool accepts the slots it missed. */
 const MIN_SLOT_MS = 100;
+/** The planned length of a slot. Slots that come faster than this are checked against another endpoint sooner. */
+const PLANNED_SLOT_MS = 400;
+/** How long the slots of one endpoint are used before another endpoint is asked about them. */
+const SECOND_OPINION_MS = 30_000;
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const slotNumber = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 function level(value: unknown): Level {
@@ -103,6 +107,8 @@ export function createRpcPool(options: RpcPoolOptions) {
   const floor = (l: Level) => Math.max(floors[l], floors.finalized, l === "processed" ? floors.confirmed : 0);
   /** The newest slot that elapsed time or another endpoint supports. Unsupported leads never add up. */
   let head: { slot: number; at: number } | undefined;
+  /** The last slot put to the other endpoints that none of them contradicted. */
+  let checked = { slot: 0, at: 0 };
   const expected = () => head ? head.slot + (Date.now() - head.at) / MIN_SLOT_MS : 0;
   let preferred = 0, active = 0;
   const usable = (endpoint: typeof endpoints[number]) => !endpoint.quarantined && endpoint.retryAt <= Date.now();
@@ -153,31 +159,72 @@ export function createRpcPool(options: RpcPoolOptions) {
     if (checked.result !== approvedGenesis) throw new EndpointFailure("genesis");
     return request.method === "getGenesisHash" ? checked : exchange(endpoint, request, body, signal);
   }
+  /** The slot an endpoint has processed, or undefined when it does not say. */
+  async function slotOf(witness: typeof endpoints[number], signal: AbortSignal): Promise<number | undefined> {
+    const request: Request = { jsonrpc: "2.0", id: "slot", method: "getSlot", params: [{ commitment: "processed" }] };
+    try {
+      const { result } = await ask(witness, request, JSON.stringify(request), AbortSignal.any([signal, AbortSignal.timeout(endpointMs)]));
+      return slotNumber(result) ? result : undefined;
+    } catch { return; }
+  }
+  /**
+   * Whether the other endpoints speak against a slot that elapsed time could explain. One that
+   * is close to it settles the question. One that is far behind counts only if it calls itself
+   * healthy and is seen to advance: a node that has stopped or fallen behind is no reason to
+   * give up the endpoint that has not.
+   */
+  async function contradicted(others: typeof endpoints, slot: number, signal: AbortSignal): Promise<boolean> {
+    const done = new AbortController(), all = AbortSignal.any([signal, done.signal]);
+    const health: Request = { jsonrpc: "2.0", id: "health", method: "getHealth" };
+    const close = (seen: number) => seen + MAX_SLOT_LEAD >= slot;
+    const views = others.map(async (witness): Promise<"supports" | "contradicts" | undefined> => {
+      const first = await slotOf(witness, all);
+      if (first === undefined || close(first)) return first === undefined ? undefined : "supports";
+      try {
+        const answer = await exchange(witness, health, JSON.stringify(health), AbortSignal.any([all, AbortSignal.timeout(endpointMs)]));
+        if (answer.result !== "ok") return;
+        await delay(endpointMs, undefined, { signal: all });
+      } catch { return; }
+      const second = await slotOf(witness, all);
+      if (second === undefined || second <= first) return;
+      return close(second) ? "supports" : "contradicts";
+    });
+    try {
+      await Promise.any(views.map(async view => { if (await view !== "supports") throw new Error(); }));
+      return false;
+    } catch { return (await Promise.all(views)).includes("contradicts"); } finally { done.abort(); }
+  }
   /**
    * Whether a slot can be believed. One false number, once accepted, would make every honest
    * reply look stale. A slot that neither the slots seen so far nor the time since explains must
    * be close to what another endpoint reports; without another usable endpoint, the same one is
    * asked again. The first slot of all is accepted when nobody can answer.
+   *
+   * An endpoint whose slots run a little too fast would never look unexplained, yet leave the
+   * others further behind every minute. So the others are also asked from time to time, and
+   * before a slot gets far ahead of what the planned speed explains.
    */
   async function believable(claimant: typeof endpoints[number], slot: number, signal: AbortSignal, except?: typeof endpoints[number]): Promise<boolean> {
+    const rest = endpoints.filter(endpoint => endpoint !== claimant && endpoint !== except);
     if (head && slot <= expected() + MAX_SLOT_LEAD) {
+      const elapsed = Date.now() - checked.at, others = rest.filter(endpoint => !endpoint.quarantined); // Cooling down is no reason not to be asked.
+      if (others.length && (elapsed >= SECOND_OPINION_MS || slot > checked.slot + elapsed / PLANNED_SLOT_MS + MAX_SLOT_LEAD)) {
+        if (await contradicted(others, slot, signal) || signal.aborted) return false;
+        checked = { slot, at: Date.now() };
+      }
       if (slot > head.slot) head = { slot: Math.min(slot, expected()), at: Date.now() };
       return true;
     }
-    const others = endpoints.filter(endpoint => endpoint !== claimant && endpoint !== except && usable(endpoint));
-    const request: Request = { jsonrpc: "2.0", id: "slot", method: "getSlot", params: [{ commitment: "processed" }] };
-    let contradicted = head !== undefined;
+    const others = rest.filter(usable);
+    let refused = head !== undefined;
     for (const witness of others.length ? others : [claimant]) {
-      try {
-        const { result } = await ask(witness, request, JSON.stringify(request), AbortSignal.any([signal, AbortSignal.timeout(endpointMs)]));
-        if (!slotNumber(result)) continue;
-        if (result + MAX_SLOT_LEAD < slot) { contradicted = true; continue; }
-        head = { slot, at: Date.now() };
-        return true;
-      } catch { /* No opinion. */ }
+      const seen = await slotOf(witness, signal);
+      if (seen === undefined) continue;
+      refused = seen + MAX_SLOT_LEAD < slot;
+      if (!refused) break;
     }
-    if (!contradicted) head = { slot, at: Date.now() };
-    return !contradicted;
+    if (!refused) head = checked = { slot, at: Date.now() };
+    return !refused;
   }
 
   const poolFetch: FetchFn = async (_url, init) => {

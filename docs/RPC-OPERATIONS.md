@@ -64,6 +64,13 @@ Confirmation polls signature history over the same HTTP pool. No confirmation We
 Account/slot context cannot move below the pool's per-commitment observations or an explicit `minContextSlot`. Processed signature-status context never raises a confirmed/finalized authority floor.
 One false slot number must not make every honest answer look stale. A slot more than 150 (about a minute) past what elapsed time explains is accepted only if another available provider reports a slot close to it. With a single available provider, the same one is asked again. Otherwise the answer is dropped, that provider goes into cooldown with the reason `implausible`, and the next one is asked. Elapsed time is counted at ten slots per second, faster than any cluster, so an idle service catches up without extra requests. The very first slot is accepted when no provider can confirm or contradict it. Providers that agree on a false slot are not detected.
 
+A provider whose clock runs a little fast never sends an unexplained slot, but it would leave the honest ones further behind every minute. So the pool also asks the others at least every 30 seconds while it is in use, and before a slot gets more than 150 ahead of what one slot per 400 ms explains. What happens next depends on how many providers there are:
+
+- **One provider:** there is nobody to ask. Its slots are bounded only by the ten slots per second above.
+- **Two or more:** one other provider that is within 150 slots settles the question. If the others are all further behind, the provider in use is refused as `implausible`, but only when one of them calls itself healthy (`getHealth`) and is seen to advance. A provider that has stopped, says it is behind, does not answer or does not offer `getHealth` never takes the one in use out of service.
+
+A provider with a fast clock can therefore get about 300 slots ahead before it is refused. The honest ones answer again as soon as they have passed that point, which takes one to two minutes instead of as long as the clock had been wrong. Requests in that time fail with `unavailable`. With three independent providers, one that is wrong is easier to recognize and one that is down matters less.
+
 These in-memory floors do not replace the bot and solver's durable per-pocket floors across restart. Missing historical transaction data is uncertainty, not evidence that a trade never happened.
 
 ## Verification and remaining operational gates

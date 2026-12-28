@@ -107,11 +107,53 @@ describe("operator HTTP RPC failover", () => {
     let slot = 100; const clock = vi.spyOn(Date, "now"); cleanups.push(() => clock.mockRestore());
     const first = await cluster(() => slot), second = await cluster(() => slot), p = pool([first, second]);
     await p.connection.getAccountInfoAndContext(address); const asked = () => [first, second].flatMap(v => v.calls).filter(c => c.method === "getSlot").length, before = asked();
-    const start = Date.now(); clock.mockImplementation(() => start + 3_600_000); slot = 9100; // An idle hour at the usual speed.
-    expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBe(9100); expect(asked()).toBe(before);
+    const start = Date.now(); clock.mockImplementation(() => start + 3_600_000); slot = 9100; // An idle hour at the usual speed: one question.
+    expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBe(9100); expect(asked()).toBe(before + 1);
     slot = 1_000_000; // Unexplained, but both endpoints say so.
-    expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBe(1_000_000); expect(asked()).toBe(before + 1);
+    expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBe(1_000_000); expect(asked()).toBe(before + 2);
+    expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBe(1_000_000); expect(asked()).toBe(before + 2); // Not on every request.
   });
+
+  /** Simulated time, and providers whose slot is a function of the seconds passed. */
+  function simulated() {
+    const start = Date.now(), clock = vi.spyOn(Date, "now"); cleanups.push(() => clock.mockRestore());
+    const time = { seconds: 0 }; clock.mockImplementation(() => start + time.seconds * 1000);
+    const node = async (slot: (seconds: number) => number, healthy = true) => {
+      const state = { down: false }, p = await provider((r, res) => {
+        if (state.down) return res.destroy();
+        if (r.method === "getHealth") return healthy ? reply(res, r, "ok") : res.end(JSON.stringify({ jsonrpc: "2.0", id: r.id, error: { code: -32005, message: "Node is behind by 200 slots" } }));
+        const at = Math.floor(slot(time.seconds)); reply(res, r, r.method === "getSlot" ? at : { context: { slot: at }, value: null });
+      });
+      return Object.assign(p, { state });
+    };
+    return { time, node };
+  }
+  // Asked again within one simulated instant, a working node has moved on by a slot.
+  const moving = (rate: number) => { let last = -1, calls = 0; return (seconds: number) => { if (seconds !== last) { last = seconds; calls = 0; } return 10_000 + seconds * rate + calls++; }; };
+  it.each([2.5, 4.6])("asks another endpoint before a clock that runs fast leaves honest ones behind (%s slots a second)", async rate => {
+    const { time, node } = simulated();
+    const fast = await node(seconds => 10_000 + seconds * 9.9), honest = await node(moving(rate)), p = pool([fast, honest]);
+    const read = () => p.connection.getAccountInfoAndContext(address).then(r => r.context.slot, () => undefined);
+    let lead = 0, outage = 0, answered = 0;
+    for (; time.seconds < 600; time.seconds += 3) {
+      if (await read() === undefined) outage = Math.max(outage, time.seconds - answered); else answered = time.seconds;
+      lead = Math.max(lead, p.status().floors.confirmed - (10_000 + time.seconds * rate));
+    }
+    expect(lead).toBeLessThan(400); expect(outage).toBeLessThan(180); // Not for as long as the clock had been wrong.
+    expect(p.status().preferred).toBe(1);
+    fast.state.down = true; expect(await read()).toBeGreaterThanOrEqual(Math.floor(10_000 + time.seconds * rate));
+  }, 30_000);
+  it.each([
+    ["has stopped", () => 10_000, true],
+    ["says it is behind", moving(2), false],
+    ["gives no usable answer", () => NaN, true],
+  ])("keeps a good endpoint in service while the other one %s", async (_name, slot, healthy) => {
+    const { time, node } = simulated();
+    const good = await node(moving(4.6)), other = await node(slot, healthy), p = pool([good, other]);
+    for (; time.seconds < 300; time.seconds += 5) expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBeGreaterThanOrEqual(Math.floor(10_000 + time.seconds * 4.6));
+    expect(p.status()).toMatchObject({ preferred: 0, endpoints: [{ failures: 0 }, {}] });
+    expect(other.calls.filter(c => c.method === "getSlot").length).toBeLessThan(30); // Two questions at most each time, never one per request.
+  }, 30_000);
 
   it("retries identical signed bytes after an accepted send loses its acknowledgment", async () => {
     const bad = await provider((_r, res) => res.destroy());
