@@ -88,6 +88,8 @@ export interface SolverDeps {
   trustProxy?: boolean;
   /** Operational reserve, not a per-trade or aggregate spending permission. */
   minimumBalanceLamports?: number;
+  /** How often one page of old journal records is settled and pruned. Default 60 seconds. */
+  upkeepIntervalMs?: number;
 }
 
 export function buildServer(deps: SolverDeps): Server & { operations: SolverOperations } {
@@ -103,7 +105,8 @@ export function buildServer(deps: SolverDeps): Server & { operations: SolverOper
   const operations = new SolverOperations({ connection: deps.connection, solver, genesisHash: deps.journal.scope.genesisHash,
     checkWritable: () => deps.journal.checkWritable(), minimumBalanceLamports });
 
-  router.get("/health", async () => ({ json: { ok: true, solver: solver.toBase58() } }));
+  // A journal retired after a failed rollback cannot come back in this process; a restart reopens it.
+  router.get("/health", async () => ({ status: deps.journal.open ? 200 : 503, json: { ok: deps.journal.open, solver: solver.toBase58() } }));
   router.get("/ready", async () => {
     const { ready, checks } = operations.snapshot();
     return { status: ready ? 200 : 503, json: { ready, checks }, headers: { "cache-control": "no-store", "retry-after": "1" } };
@@ -219,8 +222,16 @@ export function buildServer(deps: SolverDeps): Server & { operations: SolverOper
   }
 
   const server = Object.assign(router.server(), { operations });
-  server.once("listening", () => operations.start());
-  server.once("close", () => operations.stop());
+  let upkeep: ReturnType<typeof setInterval> | undefined, working = false;
+  async function keepJournal(): Promise<void> {
+    if (working || !operations.snapshot().ready) return;
+    working = true;
+    try { await submissions.upkeep(); }
+    catch { if (operations.snapshot().checks.accepting) console.error("solver journal upkeep failed"); }
+    finally { working = false; }
+  }
+  server.once("listening", () => { operations.start(); upkeep = setInterval(() => void keepJournal(), deps.upkeepIntervalMs ?? 60_000).unref(); });
+  server.once("close", () => { clearInterval(upkeep); operations.stop(); });
   return server;
 }
 

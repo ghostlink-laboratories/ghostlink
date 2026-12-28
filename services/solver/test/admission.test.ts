@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
@@ -59,4 +60,24 @@ it("charges a pocket's request quota only for intents its current session author
   for (let i = 0; i < 10; i++) expect((await post(intent(session, BigInt(100 + i)))).status).toBe(400);
   expect(journal.authorizationSlot(pocket.toBase58())).toBeGreaterThan(100);
   expect((await post(intent(session, 200n))).status).toBe(429);
+});
+
+it("reports unhealthy once its journal cannot be used, and runs journal upkeep only while ready", async () => {
+  let slot = 100; const genesis = Keypair.generate().publicKey.toBase58(), solver = Keypair.generate();
+  const connection = { getGenesisHash: async () => genesis, getSlot: vi.fn(async () => slot),
+    getBalanceAndContext: async () => ({ context: { slot: ++slot }, value: 10_000_000 }) };
+  const dir = mkdtempSync(join(tmpdir(), "ghostlink-solver-health-")), path = join(dir, "journal.sqlite");
+  const journal = new SubmissionJournal(path, randomBytes(32), { genesisHash: genesis, solver: solver.publicKey.toBase58(), pocketProgram: POCKET_PROGRAM_ID });
+  cleanups.push(() => { journal.close(); rmSync(dir, { recursive: true, force: true }); });
+  const server = buildServer({ connection: connection as unknown as Connection, journal, keypair: solver, planner: new MockPlanner(), priceAccounts: {}, upkeepIntervalMs: 20 });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  cleanups.push(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
+  const { port } = server.address() as { port: number }, health = async () => { const r = await fetch(`http://127.0.0.1:${port}/health`); return [r.status, (await r.json()).ok]; };
+  await server.operations.refresh(); await server.operations.refresh();
+  expect(await health()).toEqual([200, true]); await vi.waitFor(() => expect(connection.getSlot).toHaveBeenCalledWith("finalized"));
+  const other = new DatabaseSync(path); // SQLite abandons the transaction by itself, as it does on a full or failing disk.
+  try { other.exec("CREATE TRIGGER fault BEFORE UPDATE ON metadata BEGIN SELECT RAISE(ROLLBACK, 'disk'); END"); await server.operations.refresh(); }
+  finally { other.close(); }
+  expect(server.operations.snapshot().ready).toBe(false); expect(await health()).toEqual([503, false]);
+  const calls = connection.getSlot.mock.calls.length; await new Promise(resolve => setTimeout(resolve, 80)); expect(connection.getSlot.mock.calls.length).toBe(calls);
 });

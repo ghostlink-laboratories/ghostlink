@@ -28,13 +28,24 @@ export interface Attempt {
   observedContext: number;
   /** Confirmed account-read context, separate from the processed signature-status context. */
   authorizationSlot?: number;
+  /** The signed intent's last slot. Missing from records an earlier version wrote. */
+  deadlineSlot?: string;
+  /** Wall-clock milliseconds of the last change. Missing from records an earlier version wrote. */
+  updatedAt?: number;
 }
+/** How long a finished record stays available to `GET /intents/:id`. */
+export const RETENTION_MS = 24 * 60 * 60 * 1000;
+/** Clients poll a new packet themselves; after this long the background settles it. */
+const SETTLE_AFTER_MS = 60_000, RETRY_UNKNOWN_AFTER_MS = 60 * 60 * 1000;
 
 export class NonceConflictError extends Error {
   constructor() { super("nonce is reserved for a different intent or session"); this.name = "NonceConflictError"; }
 }
 
-/** Every intent owns its nonce permanently in this journal; a retry cannot become a new trade. */
+/**
+ * Every intent owns its nonce in this journal for as long as it could still trade, so a retry
+ * cannot become a new trade. See `prune` for when a record may go.
+ */
 export class SubmissionJournal {
   #storage: EncryptedSqlite;
   #scope: Readonly<JournalScope>;
@@ -77,6 +88,8 @@ export class SubmissionJournal {
   }
 
   close(): void { this.#storage.close(); }
+  /** False once the database connection is closed or was retired after a failed rollback. */
+  get open(): boolean { return !this.#storage.closed; }
   checkWritable(): void { this.#assertActive(); this.#storage.checkWritable(); }
   #instanceAad(): string { return journalNamespace(this.#scope) + ":instance:v1"; }
   get instanceId(): string | undefined {
@@ -208,6 +221,7 @@ export class SubmissionJournal {
   }
   #write(record: Attempt): void {
     const i = record.identity;
+    record.updatedAt = this.#clock();
     const plain = Buffer.from(JSON.stringify(record));
     try {
       const sealed = this.#storage.seal(plain, this.#aad(i.intentHashHex, i.pocket, i.nonce));
@@ -223,7 +237,7 @@ export class SubmissionJournal {
     return found;
   }
 
-  claim(identity: IntentIdentity): { record: Attempt; token?: string } {
+  claim(identity: IntentIdentity, deadlineSlot?: bigint): { record: Attempt; token?: string } {
     return this.#storage.transaction(() => {
       this.#assertActive();
       const now = this.#clock();
@@ -233,6 +247,7 @@ export class SubmissionJournal {
       const token = randomBytes(32).toString("hex");
       const record: Attempt = { identity: structuredClone(identity), lease: { token, until: now + 30_000 },
         observation: { intentHashHex: identity.intentHashHex, state: "preparing" }, observedContext: 0,
+        ...(deadlineSlot === undefined ? {} : { deadlineSlot: deadlineSlot.toString() }),
         ...(found?.authorizationSlot === undefined ? {} : { authorizationSlot: found.authorizationSlot }) };
       this.#write(record);
       return { record, token };
@@ -285,6 +300,50 @@ export class SubmissionJournal {
       if (context === record.observedContext && record.observation.confirmationStatus && !observation.confirmationStatus) return record;
       record.observation = structuredClone(observation); record.observedContext = context;
       this.#write(record); return record;
+    });
+  }
+
+  /**
+   * Whether a record can go without letting its intent trade again. Without a saved packet nothing
+   * was ever sent. After a finalized success the pocket refuses the nonce for good. A failed or
+   * expired packet leaves the nonce unused, so its record stays until the program would refuse the
+   * intent's own deadline. A record whose outcome is unproven always stays.
+   */
+  #finished(record: Attempt, now: number, finalizedSlot: number): boolean {
+    if (record.updatedAt === undefined || now - record.updatedAt < RETENTION_MS) return false;
+    if (!record.transaction) return !record.lease || record.lease.until <= now;
+    const { state, confirmationStatus } = record.observation;
+    if (state === "finalized" && confirmationStatus === "finalized") return true;
+    return (state === "expired" || (state === "failed" && confirmationStatus === "finalized")) &&
+      record.deadlineSlot !== undefined && BigInt(record.deadlineSlot) < BigInt(finalizedSlot);
+  }
+  /**
+   * Look at one page of records, oldest first after `after`, and delete the finished ones. Records
+   * without a date get one now and so stay a full retention period. `unsettled` lists at most
+   * `settle` packets whose outcome should be looked up; the page ends early when it is full.
+   * `next` continues after this page and is 0 at the end. `finalizedSlot` must come from the
+   * journal's own chain.
+   */
+  prune(finalizedSlot: number, after = 0, limit = 500, settle = 10): { next: number; removed: number; unsettled: string[] } {
+    if (!Number.isSafeInteger(finalizedSlot) || finalizedSlot < 0) throw new Error("invalid finalized slot");
+    return this.#storage.transaction(() => {
+      this.#assertActive();
+      const now = this.#clock(), unsettled: string[] = [];
+      if (!Number.isSafeInteger(now) || now < 0) throw new Error("invalid journal clock");
+      const rows = this.#storage.db.prepare("SELECT rowid AS position,id,pocket,nonce,record FROM attempts WHERE rowid>? ORDER BY rowid LIMIT ?").all(after, limit);
+      let removed = 0;
+      for (const row of rows) {
+        const record = this.#read(row)!;
+        if (record.updatedAt === undefined) this.#write(record);
+        else if (this.#finished(record, now, finalizedSlot)) {
+          this.#storage.db.prepare("DELETE FROM attempts WHERE id=?").run(record.identity.intentHashHex); removed++;
+        } else if (record.transaction && record.observation.confirmationStatus !== "finalized" && record.observation.state !== "expired" &&
+          now - record.updatedAt >= (record.observation.state === "unknown" ? RETRY_UNKNOWN_AFTER_MS : SETTLE_AFTER_MS)) {
+          unsettled.push(record.identity.intentHashHex);
+          if (unsettled.length >= settle) return { next: Number(row.position), removed, unsettled };
+        }
+      }
+      return { next: rows.length < limit ? 0 : Number(rows.at(-1)!.position), removed, unsettled };
     });
   }
 }

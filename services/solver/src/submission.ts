@@ -24,6 +24,7 @@ export class SubmissionCoordinator {
   #chain: SubmissionChain;
   #journal: SubmissionJournal;
   #timeout: number;
+  #upkeepFrom = 0;
   constructor(chain: SubmissionChain, journal: SubmissionJournal, timeoutMs = 8_000) {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 10 || timeoutMs > 30_000) throw new Error("invalid RPC timeout");
     if (journal.scope.pocketProgram !== POCKET.toBase58()) throw new Error("solver encoders do not match journal program");
@@ -161,7 +162,7 @@ export class SubmissionCoordinator {
     if (!record?.transaction) {
       const slot = await this.authorize(v);
       admitOnce();
-      const claim = this.#journal.claim(identity); record = claim.record;
+      const claim = this.#journal.claim(identity, v.intent.deadlineSlot); record = claim.record;
       if (claim.token) {
         try {
           this.#journal.authorizedContext(identity.intentHashHex, slot);
@@ -193,6 +194,18 @@ export class SubmissionCoordinator {
       // An exception cannot prove the transaction was not sent. The signature/bytes already exist durably.
     }
     return this.status(identity.intentHashHex);
+  }
+
+  /**
+   * One bounded pass over the journal: look up packets nobody has asked about since they were sent,
+   * then drop records that can no longer lead to a trade. Nothing is signed or sent.
+   */
+  async upkeep(): Promise<void> {
+    await this.#genesis();
+    const finalized = await this.#rpc(this.#chain.getSlot("finalized")); this.#context(finalized, 0);
+    const { next, unsettled } = this.#journal.prune(finalized, this.#upkeepFrom);
+    for (const id of unsettled) await this.status(id);
+    this.#upkeepFrom = next;
   }
 
   async status(id: string): Promise<IntentSubmission> {

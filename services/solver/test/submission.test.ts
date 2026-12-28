@@ -354,4 +354,54 @@ describe("durable submission and reconciliation", () => {
     expect(await n.status(sent.intentHashHex)).toMatchObject({ state: "unknown", reason: "nonce_consumed_without_signature_history" });
     expect(other.prepare).toHaveBeenCalledTimes(1);
   });
+
+  const DAY = 86_400_000, id = (v: ValidatedIntent) => identityFor(v).intentHashHex;
+  it("settles a trade nobody asks about again and drops it a day later, and the chain still refuses the intent", async () => {
+    const w = world(), j = w.journal(), m = w.manager(j); await m.submit(w.v, w.prepare);
+    w.useNonce(); w.setStatus({ slot: 100, confirmations: null, err: null, confirmationStatus: "finalized" });
+    await m.upkeep(); expect(j.get(id(w.v))?.observation.state).toBe("pending"); // Clients poll a fresh packet themselves.
+    w.clock(120_000); await m.upkeep(); expect(j.get(id(w.v))?.observation).toMatchObject({ state: "finalized", confirmationStatus: "finalized" });
+    w.clock(DAY - 1); await m.upkeep(); expect(j.get(id(w.v))).toBeDefined();
+    w.clock(1); await m.upkeep(); expect(j.get(id(w.v))).toBeUndefined();
+    expect(j.authorizationSlot(identityFor(w.v).pocket)).toBe(100); // The pocket's floor outlives its trades.
+    await expect(m.submit(w.v, w.prepare)).rejects.toThrow(/authorized/);
+    expect(w.prepare).toHaveBeenCalledTimes(1); expect(w.chain.sendRawTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps failed and expired trades until their signed deadline is behind a finalized slot", async () => {
+    for (const end of ["failed", "expired"] as const) {
+      const w = world(), j = w.journal(), m = w.manager(j); await m.submit(w.v, w.prepare); // Deadline: slot 900.
+      if (end === "expired") w.setExpiry(); else w.setStatus({ slot: 100, confirmations: null, err: "AccountInUse", confirmationStatus: "finalized" });
+      expect((await m.status(id(w.v))).state).toBe(end);
+      w.clock(DAY); w.finalizedBank(900); await m.upkeep(); expect(j.get(id(w.v)), end).toBeDefined();
+      await m.submit(w.v, w.prepare); expect(w.prepare).toHaveBeenCalledTimes(1); // Still one trade per intent.
+      w.finalizedBank(901); await m.upkeep(); expect(j.get(id(w.v)), end).toBeUndefined();
+    }
+  });
+
+  it("drops abandoned preparations, keeps unproven trades and stamps records written before pruning existed", async () => {
+    const w = world(), j = w.journal(), m = w.manager(j), unproven = w.v, old = w.intentAt(8n), refused = w.intentAt(9n);
+    await expect(m.submit(refused, async () => { throw new Error("no price"); })).rejects.toThrow("no price");
+    await m.submit(unproven, w.prepare);
+    const dated = JSON.stringify.bind(JSON), older = vi.spyOn(JSON, "stringify").mockImplementation((value, ...rest) => { // As an earlier version wrote it.
+      if (value?.identity) { value = { ...value }; delete value.updatedAt; delete value.deadlineSlot; }
+      return dated(value, ...rest as []);
+    });
+    await m.submit(old, w.prepare); w.setStatus({ slot: 100, confirmations: null, err: null, confirmationStatus: "finalized" }); await m.status(id(old)); older.mockRestore();
+    w.setStatus(null); w.useNonce(); w.setExpiry(); expect(j.get(id(old))).not.toHaveProperty("updatedAt");
+    w.clock(DAY); await m.upkeep(); // First sight of the old record starts its day; the abandoned preparation goes.
+    expect([refused, unproven, old].map(v => !!j.get(id(v)))).toEqual([false, true, true]);
+    w.clock(DAY); await m.upkeep(); expect([unproven, old].map(v => !!j.get(id(v)))).toEqual([true, false]);
+    expect(await m.status(id(unproven))).toMatchObject({ state: "unknown", reason: "nonce_consumed_without_signature_history" });
+  });
+
+  it("does bounded upkeep per pass, reaches every record and refuses another chain", async () => {
+    const w = world(), j = w.journal(), m = w.manager(j);
+    for (let i = 0n; i < 25n; i++) { const v = w.intentAt(100n + i), claim = j.claim(identityFor(v)); j.prepared(id(v), claim.token!, await w.prepare()); }
+    w.clock(120_000); w.setGenesis(new PublicKey(randomBytes(32)).toBase58());
+    await expect(m.upkeep()).rejects.toThrow(/genesis/); w.setGenesis(w.scope.genesisHash);
+    w.setStatus({ slot: 100, confirmations: null, err: null, confirmationStatus: "finalized" });
+    for (const settled of [10, 20, 25]) { await m.upkeep(); expect(w.chain.getSignatureStatuses).toHaveBeenCalledTimes(settled); }
+    await m.upkeep(); expect(w.chain.getSignatureStatuses).toHaveBeenCalledTimes(25);
+  });
 });
