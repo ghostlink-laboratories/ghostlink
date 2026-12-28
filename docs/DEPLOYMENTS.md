@@ -95,7 +95,7 @@ bash scripts/deploy-programs.sh --deployment ~/ghostlink-keys/my-devnet/manifest
   --payer ~/ghostlink-keys/my-devnet/payer.json --confirm devnet
 ```
 
-Before sending anything the script refuses a manifest naming any built-in program ID, keypairs that are not the manifest's, a key directory or payer inside the checkout, a payer that is a program key, programs not built for exactly this manifest, and an RPC whose genesis does not match. On `devnet` and `mainnet-beta` it prints the plan and stops unless `--confirm <cluster>` is given. It then runs `solana program deploy` for each program, checks each deployed program against the local build with `scripts/verify-program.sh`, and creates the registry and census trees (`initialize` is permissionless and records nothing about the caller). The payer becomes the programs' upgrade authority and needs about 8 SOL; [what it costs](#what-it-costs) shows why.
+Before sending anything the script refuses a manifest naming any built-in program ID, keypairs that are not the manifest's, a key directory or payer inside the checkout, a payer that is a program key, programs not built for exactly this manifest, and an RPC whose genesis does not match. On `devnet` and `mainnet-beta` it prints the plan and stops unless `--confirm <cluster>` is given. It then runs `solana program deploy` for each program, checks each deployed program against the local build with `scripts/verify-program.sh`, and creates the registry and census trees (`initialize` is permissionless and records nothing about the caller). The payer becomes the programs' upgrade authority and needs about 7 SOL; [what it costs](#what-it-costs) shows why.
 
 On a busy cluster, add `--priority-fee <micro-lamports per compute unit>` so that the many small transactions of a program deployment land before they expire. Every one of them then costs a little more, so start low, for example with `10000`, and look up the going rate at your RPC provider.
 
@@ -143,6 +143,19 @@ The tool applies the deploy script's guards: the authority keypair must be outsi
 
 A malformed manifest, an unreadable path or an empty `GHOSTLINK_DEPLOYMENT` stops the process with the reason. Unset, every component uses the built-in localnet deployment.
 
+## The IDL
+
+An IDL is a JSON file that lists a program's instructions, accounts, events and errors, for tools that generate a client from it. Anchor can store one on chain, but its instructions for that let whoever calls first create the account and become its authority. The GhostLink programs are built without them (`no-idl`, a default feature of each program), so there is no on-chain IDL. Do not trust an IDL account somebody shows you for one of these programs.
+
+Generate the file from the source you built, with the [Anchor CLI](https://www.anchor-lang.com/docs/installation) 0.32:
+
+```bash
+cd programs/pocket      # or programs/registry, programs/census
+anchor idl build -o ghostlink_pocket.json
+```
+
+Its `address` is the program ID in that source. For your own deployment, run it in the copy the build made: `${CARGO_TARGET_DIR:-target}/deployments/<pocket program ID>/src/programs/pocket`. Publish the file together with your manifest. TypeScript apps do not need it: `@ghostlink/sdk` builds every instruction and reads the pocket account.
+
 ## What it costs
 
 Test SOL on devnet is free. The figures below are for the programs as they were in December 2026; every change to the programs moves them a little.
@@ -151,16 +164,16 @@ Test SOL on devnet is free. The figures below are for the programs as they were 
 
 | Account | Bytes | Deposit in lamports | SOL |
 | --- | --- | --- | --- |
-| Registry program | 45 + 243,888 | 244,061 × 6,960 = 1,698,664,560 | 1.70 |
-| Census program | 45 + 330,952 | 331,125 × 6,960 = 2,304,630,000 | 2.30 |
-| Pocket program | 45 + 484,256 | 484,429 × 6,960 = 3,371,625,840 | 3.37 |
+| Registry program | 45 + 186,176 | 186,349 × 6,960 = 1,296,989,040 | 1.30 |
+| Census program | 45 + 275,376 | 275,549 × 6,960 = 1,917,821,040 | 1.92 |
+| Pocket program | 45 + 430,832 | 431,005 × 6,960 = 2,999,794,800 | 3.00 |
 | The three program IDs | 36 each | 3 × 164 × 6,960 = 3,424,320 | 0.003 |
 | Registry and census trees | 5,976 each | 2 × 6,104 × 6,960 = 84,967,680 | 0.085 |
-| **Total locked** | | **7,463,312,400** | **7.46** |
+| **Total locked** | | **6,302,996,880** | **6.30** |
 
-Transaction fees come on top: the programs are written in pieces of about 1,000 bytes, so about 1,100 transactions at 5,000 lamports, or 0.006 SOL, plus your priority fee. The census program's settings and fee vault add less than 0.01 SOL. **Have 8 SOL ready.** For your own build, add up the sizes with `stat -c '%n %s' "$(node scripts/deployment.mjs artifacts <manifest>)"/*.so`, and ask the cluster for the current deposit with `solana rent <bytes> --url <rpc>`: there are proposals to lower it.
+Transaction fees come on top: the programs are written in pieces of about 1,000 bytes, so about 900 transactions at 5,000 lamports, or 0.005 SOL, plus your priority fee. The census program's settings and fee vault add less than 0.01 SOL. **Have 7 SOL ready.** For your own build, add up the sizes with `stat -c '%n %s' "$(node scripts/deployment.mjs artifacts <manifest>)"/*.so`, and ask the cluster for the current deposit with `solana rent <bytes> --url <rpc>`: there are proposals to lower it.
 
-**Upgrading, each time.** The new version is first stored in a buffer as large as the program, so the payer needs the program's deposit again (up to 3.37 SOL for Pocket) until the upgrade finishes. Then it comes back.
+**Upgrading, each time.** The new version is first stored in a buffer as large as the program, so the payer needs the program's deposit again (up to 3 SOL for Pocket) until the upgrade finishes. Then it comes back.
 
 **Running it.**
 

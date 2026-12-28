@@ -1,5 +1,5 @@
 //! Properties of the built programs themselves: which cluster each registry
-//! build serves.
+//! build serves, and that no build carries Anchor's own IDL instructions.
 
 #[allow(dead_code)]
 mod common;
@@ -12,6 +12,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 const WRONG_MESSAGE: &str = "Custom(6005)";
+/// Anchor's IdlInstructionStub: the program was compiled without IDL instructions.
+const NO_IDL_INSTRUCTIONS: &str = "Custom(1000)";
 
 /// The registry built for mainnet-beta, or None with a visible note when
 /// scripts/test-mainnet-registry.sh has not been run here. CI runs it first
@@ -79,4 +81,42 @@ fn the_mainnet_registry_takes_mainnet_registrations_only() {
 #[test]
 fn the_default_registry_takes_devnet_registrations_only() {
     serves_only(target_dir().join("deploy/ghostlink_registry.so"), "devnet", "mainnet-beta");
+}
+
+/// Anchor's instruction that creates a program's IDL account. A program that
+/// carries it runs it for whoever sends it first, and makes them its authority.
+fn create_idl_ix(program: Pubkey, payer: Pubkey) -> Instruction {
+    let base = pda(&[], &program);
+    let mut data = 0x0a69_e9a7_78bc_f440_u64.to_le_bytes().to_vec();
+    data.push(0); // IdlInstruction::Create { data_len }
+    data.extend(200u64.to_le_bytes());
+    Instruction {
+        program_id: program,
+        accounts: vec![
+            AccountMeta::new(payer, true),
+            meta_w(Pubkey::create_with_seed(&base, "anchor:idl", &program).unwrap()),
+            meta_r(base),
+            meta_r(pk(SYSTEM_ID)),
+            meta_r(program),
+        ],
+        data,
+    }
+}
+
+#[test]
+fn no_program_carries_the_idl_instructions() {
+    let refuses = |h: &mut Harness, name: &str, id: &str| {
+        let create = create_idl_ix(pk(id), h.payer.pubkey());
+        let idl = create.accounts[1].pubkey;
+        let result = h.send(&[create], &[]);
+        assert!(matches!(&result, Err(e) if e.contains(NO_IDL_INSTRUCTIONS)), "{name}: {result:?}");
+        assert!(h.svm.get_account(&idl).is_none(), "{name} has an IDL account");
+    };
+    let mut h = Harness::new();
+    for (name, id) in [("registry", REGISTRY_ID), ("census", CENSUS_ID), ("pocket", POCKET_ID), ("cpi-caller", CPI_CALLER_ID)] {
+        refuses(&mut h, name, id);
+    }
+    if let Some(so) = mainnet_registry("no_program_carries_the_idl_instructions (mainnet registry)") {
+        refuses(&mut Harness::with_registry(so), "registry for mainnet-beta", REGISTRY_ID);
+    }
 }

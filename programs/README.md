@@ -21,6 +21,8 @@ These build and test the committed program IDs, which the fixtures and LiteSVM t
 
 `programs/itests` also runs the registry built for `mainnet-beta`. `scripts/test-mainnet-registry.sh` makes that build; without it those checks print `SKIPPED` and the reason.
 
+No build carries Anchor's own IDL instructions, with which anybody could create a program's on-chain IDL account and become its authority: leaving them out (`no-idl`) is every program's default feature. Generate the IDL from the source instead ([deployments](../docs/DEPLOYMENTS.md#the-idl)).
+
 The verifying keys compiled into the programs and the fixture proofs the tests use are committed, so no circuit build is needed. `scripts/build-circuits.sh` regenerates all of them together when a circuit changes.
 
 ## Invariants (tested, not yet independently audited)

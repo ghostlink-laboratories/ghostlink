@@ -13,6 +13,10 @@
 #       checked, and the programs land in .../deploy beside a copy of the
 #       manifest. A mainnet-beta manifest builds the registry with its
 #       `mainnet` feature. Needs Node and a built @ghostlink/common.
+#
+# Neither form names a feature that leaves Anchor's IDL instructions out: that is
+# each program's default (`no-idl`), so solana-verify and a plain cargo-build-sbf
+# give the same bytes. docs/DEPLOYMENTS.md shows how to get the IDL.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TOOLS="${PLATFORM_TOOLS:-v1.52}"

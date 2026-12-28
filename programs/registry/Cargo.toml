@@ -12,7 +12,9 @@ crate-type = ["cdylib", "lib"]
 name = "ghostlink_registry"
 
 [features]
-default = []
+# Every build leaves out Anchor's own IDL instructions, with which anybody could create
+# the program's IDL account and become its authority (docs/DEPLOYMENTS.md, "The IDL").
+default = ["no-idl"]
 cpi = ["no-entrypoint"]
 no-entrypoint = []
 no-idl = []

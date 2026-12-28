@@ -118,6 +118,12 @@ jobs:
         run: bash scripts/test-mainnet-registry.sh
       - name: litesvm flow tests
         run: cargo test -p ghostlink-itests
+      # The builds carry no IDL instructions; integrators generate the IDL from the source.
+      - name: interface descriptions can be generated
+        run: |
+          for p in registry census pocket; do
+            cargo test -p ghostlink-$p --lib --features idl-build __anchor_private_print_idl
+          done
       - name: executable hashes (verifiable build lands at M3)
         run: |
           for p in registry census pocket; do
