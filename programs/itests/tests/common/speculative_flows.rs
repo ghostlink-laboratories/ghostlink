@@ -41,14 +41,14 @@ fn exit(w: &mut FillWorld, nonce: u64, quantity: u64, minimum: u64, delivered: u
 /// (speculative buys recorded in the rolling window, first position's quantity, its cost).
 fn ledger(w: &FillWorld) -> (u64, u64, u64) {
     let data = w.ctx.h.account_data(&w.ctx.pocket).unwrap();
-    assert_eq!(data.len(), 3713);
+    assert_eq!(data.len(), 3721);
     assert_eq!(&data[..8], &sha(&[b"account:PocketV4"])[..8]);
     // The revocation epoch (u64) follows the session expiry at offset 146.
     let policy_end = 154 + borsh::to_vec(&w.ctx.policy).unwrap().len();
     let pending = if data[policy_end] == 0 { 1 } else {
         // This suite stages the conservative policy only.
         assert_eq!(data[policy_end + 1], 1);
-        2 + borsh::to_vec(&feeds_policy()).unwrap().len() + 8 + 8 // its id and time
+        2 + borsh::to_vec(&feeds_policy()).unwrap().len() + 8 + 8 + 8 // its id, time and slot
     };
     // Spending window (newest bucket + 25 hourly amounts), nonce bitmap, bump,
     // max session expiry, nonce base, session sweep nonce and change count

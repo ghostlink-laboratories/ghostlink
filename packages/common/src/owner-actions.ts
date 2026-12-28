@@ -20,6 +20,14 @@ import { u64le } from "./intent.js";
  */
 export const MAX_OWNER_PROOF_SECS = 3_600n;
 
+/**
+ * A staged change can be executed once both have passed since the proposal:
+ * this much time on the cluster clock, and this many slots. The clock runs
+ * on while the chain is halted; slots do not (docs/adr/0009).
+ */
+export const TIMELOCK_SECS = 86_400n;
+export const TIMELOCK_MIN_SLOTS = 216_000n;
+
 const I64_MAX = (1n << 63n) - 1n;
 
 function key(bytes: Uint8Array, what: string): Uint8Array {

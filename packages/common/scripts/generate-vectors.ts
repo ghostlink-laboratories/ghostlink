@@ -38,6 +38,10 @@ import {
   sessionRevokeDigest,
   proposeChangeDigest,
   cancelChangeDigest,
+  u64le,
+  TIMELOCK_SECS,
+  TIMELOCK_MIN_SLOTS,
+  POCKET_ACCOUNT_SIZE,
   conservativePolicy as pricedPolicy,
   registrationMessage,
   frameOffchain,
@@ -135,6 +139,9 @@ const ownerActions = {
   changeCount: 5n,
   changeId: 4n,
 };
+// PendingChange in the pocket account: the change, its id, the cluster time
+// from which it can be executed, and the slot it was staged in.
+const pendingChange = { executableAt: 1_800_000_000n + TIMELOCK_SECS, proposedSlot: 123_456_800n };
 
 const regMsg = registrationMessage({
   commitment: C,
@@ -303,6 +310,18 @@ const vectors = {
       sessionRevoke: hex(sessionRevokeDigest(pocket.address, ownerActions.authorizationEpoch)),
       proposeChange: hex(proposeChangeDigest(pocket.address, changeBorsh, ownerActions.changeCount, ownerActions.validUntil)),
       cancelChange: hex(cancelChangeDigest(pocket.address, changeBorsh, ownerActions.changeId, ownerActions.validUntil)),
+    },
+  },
+  pocketAccount: {
+    size: POCKET_ACCOUNT_SIZE,
+    timelockSecs: TIMELOCK_SECS.toString(),
+    timelockMinSlots: TIMELOCK_MIN_SLOTS.toString(),
+    pendingChange: {
+      id: ownerActions.changeId.toString(),
+      executableAt: pendingChange.executableAt.toString(),
+      proposedSlot: pendingChange.proposedSlot.toString(),
+      bytes: hex(changeBorsh) + [ownerActions.changeId, pendingChange.executableAt, pendingChange.proposedSlot]
+        .map((n) => hex(u64le(n))).join(""),
     },
   },
   registration: {

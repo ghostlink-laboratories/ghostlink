@@ -59,6 +59,8 @@ export function pocketAuthorizationContext(
   return hashToField(sha256(bytes));
 }
 
+/** Bytes a PocketV4 account always has, its discriminator included. */
+export const POCKET_ACCOUNT_SIZE = 3_721;
 /** Offset of `authorization_epoch` in PocketV4 data: right after the fixed session fields. */
 export const POCKET_AUTHORIZATION_EPOCH_OFFSET = 8 + 32 + 32 + 32 + 1 + 33 + 8;
 const POCKET_DISCRIMINATOR = sha256(new TextEncoder().encode("account:PocketV4")).subarray(0, 8);

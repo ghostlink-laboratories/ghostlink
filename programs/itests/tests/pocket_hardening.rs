@@ -22,6 +22,8 @@ const FILL_SLOT: u64 = 123_456_800;
 const EXPIRY_SLOT: u64 = 123_500_000;
 /// The session limit of the fixture policies.
 const SESSION_MAX_SLOTS: u64 = 216_000;
+/// The slots that must pass, besides the day, before a change is executed.
+const TIMELOCK_MIN_SLOTS: u64 = 216_000;
 
 // Custom error codes: 6000 + the variant's position in PocketError.
 const PROOF_INVALID: &str = "Custom(6002)";
@@ -337,7 +339,7 @@ fn layout(data: &[u8]) -> Layout {
         (1, 1) => Some(off + 2 + policy_len(data, off + 2)),
         tags => panic!("unexpected pending change tags {tags:?}"),
     };
-    let spending = pending.map_or(off + 1, |id| id + 8 + 8);
+    let spending = pending.map_or(off + 1, |id| id + 8 + 8 + 8); // after its id, time and slot
     let max_session_expiry = spending + WINDOW + NONCE_BITMAP + 1; // after the nonce bitmap and the bump
     let session_sweep_nonce = max_session_expiry + 8 + 8; // after the nonce base
     let change_count = session_sweep_nonce + 8;
@@ -445,7 +447,7 @@ fn owner_writes_off_a_frozen_position_and_unblocks_the_policy_change() {
     let proposal = load_json("circuits/keys/owner_speculative_policy_proof.json");
     let propose = propose_ix(&w, Change::Policy(feeds_policy()), owner_proof_from(&proposal));
     w.h.send(&[compute_budget(400_000), propose], &[]).expect("owner stages the conservative policy");
-    w.h.set_time(FILL_SLOT + 216_000, UNIX_T + DAY);
+    w.h.set_time(FILL_SLOT + TIMELOCK_MIN_SLOTS, UNIX_T + DAY);
     let err = w.h.send_expect_err(&[execute_ix(&w)], &[]);
     assert!(err.contains(POSITIONS_OPEN), "the frozen position blocks the change: {err}");
 

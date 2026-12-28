@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import {
-  MAX_OWNER_PROOF_SECS, bytesToHex, cancelChangeDigest, hexToBytes, ownerRevokeDigest, ownerSweepDigest,
-  proposeChangeDigest, sessionRevokeDigest, sessionSweepDigest,
+  MAX_OWNER_PROOF_SECS, POCKET_ACCOUNT_SIZE, TIMELOCK_MIN_SLOTS, TIMELOCK_SECS, bytesToHex, cancelChangeDigest,
+  hexToBytes, ownerRevokeDigest, ownerSweepDigest, proposeChangeDigest, sessionRevokeDigest, sessionSweepDigest,
 } from "../src/index.js";
 
-const v = JSON.parse(readFileSync(new URL("../fixtures/vectors.json", import.meta.url), "utf8")).ownerActions;
+const { ownerActions: v, pocketAccount } = JSON.parse(readFileSync(new URL("../fixtures/vectors.json", import.meta.url), "utf8"));
 const pocket = hexToBytes(v.pocket), home = hexToBytes(v.home), change = hexToBytes(v.changeBorsh);
 const [until, nonce, epoch, count, id] = [v.validUntil, v.sessionSweepNonce, v.authorizationEpoch, v.changeCount, v.changeId]
   .map(BigInt) as [bigint, bigint, bigint, bigint, bigint];
@@ -35,6 +35,17 @@ describe("owner and session action digests", () => {
     const digests = [ownerSweepDigest(pocket, home, 7n), sessionSweepDigest(pocket, home, 7n), ownerRevokeDigest(pocket, 7n, 7n),
       sessionRevokeDigest(pocket, 7n), proposeChangeDigest(pocket, change, 7n, 7n), cancelChangeDigest(pocket, change, 7n, 7n)];
     expect(new Set(digests.map(bytesToHex)).size).toBe(digests.length);
+  });
+
+  it("agrees with the program on a staged change and on what it waits for", () => {
+    const { id: stagedId, executableAt, proposedSlot, bytes } = pocketAccount.pendingChange;
+    const staged = Buffer.alloc(33 + 3 * 8);
+    staged.set(change);
+    [stagedId, executableAt, proposedSlot].forEach((n, i) => staged.writeBigUInt64LE(BigInt(n), 33 + 8 * i));
+    expect(staged.toString("hex")).toBe(bytes);
+    expect([TIMELOCK_SECS, TIMELOCK_MIN_SLOTS]).toEqual([86_400n, 216_000n]);
+    expect([pocketAccount.timelockSecs, pocketAccount.timelockMinSlots].map(BigInt)).toEqual([TIMELOCK_SECS, TIMELOCK_MIN_SLOTS]);
+    expect(pocketAccount.size).toBe(POCKET_ACCOUNT_SIZE);
   });
 
   it("refuses values the program could not have bound", () => {

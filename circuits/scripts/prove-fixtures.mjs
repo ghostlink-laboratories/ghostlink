@@ -179,8 +179,18 @@ writeFixture("login_after_revoke_proof.json", {
   })),
 });
 
+// Later sessions of the first key under the same policy. A staged change
+// waits at least as many slots as this policy lets a session last, so a
+// session that is live when a change is executed was renewed in between.
+for (const [name, expiry] of [["renewal", expirySlot + 216_000n], ["second_renewal", expirySlot + 390_000n]]) {
+  writeFixture(`login_${name}_proof.json`, {
+    expirySlot: expiry.toString(),
+    ...(await login(name, { claim_holdings: "0", ...session(sessionKey, expiry), ...authorized(fixturePolicy, 0) })),
+  });
+}
+
 // The first session under the shorter policy: executing it raised the epoch to 1.
-const shorterExpiry = 123_463_000n;
+const shorterExpiry = 123_680_000n;
 writeFixture("login_shorter_policy_proof.json", {
   expirySlot: shorterExpiry.toString(),
   ...(await login("shorter_policy", {

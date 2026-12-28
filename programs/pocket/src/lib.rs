@@ -30,7 +30,9 @@
 //!   key can move appears in what it authorizes, so a stolen session key
 //!   cannot keep the owner's sweep, cancel or proposal from landing;
 //! - the change timelock and the daily caps run on the cluster clock, not
-//!   on slot counts.
+//!   on slot counts; the timelock also needs a minimum number of slots,
+//!   because the clock runs on while the chain is halted and nobody can
+//!   cancel.
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::instruction::get_stack_height;
@@ -670,17 +672,20 @@ pub mod ghostlink_pocket {
         let digest = actions::propose_change(&pocket_key, &change_digest, id, proof.valid_until);
         check_owner_proof(&ctx.accounts.pocket, &ctx.accounts.registry_tree, &proof, &digest)?;
 
-        let executable_at = Clock::get()?.unix_timestamp.checked_add(TIMELOCK_SECS)
+        let clock = Clock::get()?;
+        let executable_at = clock.unix_timestamp.checked_add(TIMELOCK_SECS)
             .ok_or(error!(PocketError::Overflow))?;
         let pocket = &mut ctx.accounts.pocket;
         pocket.change_count = id.checked_add(1).ok_or(error!(PocketError::Overflow))?;
-        pocket.pending = Some(PendingChange { change, id, executable_at });
+        pocket.pending = Some(PendingChange { change, id, executable_at, proposed_slot: clock.slot });
         emit!(ChangeProposed { pocket: pocket_key, change_id: id, executable_at });
         Ok(())
     }
 
-    /// Applies a staged change once its timelock has elapsed. Anyone may
-    /// crank it; the authorization happened at propose time.
+    /// Applies a staged change once its timelock has elapsed: 24 hours on
+    /// the cluster clock, and `TIMELOCK_MIN_SLOTS` slots, so an outage does
+    /// not use up the time the owner has to cancel. Anyone may crank it;
+    /// the authorization happened at propose time.
     ///
     /// A new policy binds at once: the live session keeps at most the new
     /// policy's session length from now, and the raised epoch retires every
@@ -694,7 +699,11 @@ pub mod ghostlink_pocket {
             .take()
             .ok_or(error!(PocketError::NoChangePending))?;
         let clock = Clock::get()?;
-        require!(clock.unix_timestamp >= pending.executable_at, PocketError::TimelockActive);
+        require!(
+            clock.unix_timestamp >= pending.executable_at
+                && clock.slot >= pending.proposed_slot.saturating_add(TIMELOCK_MIN_SLOTS),
+            PocketError::TimelockActive
+        );
         match pending.change {
             Change::Home(h) => pocket.home = h,
             Change::Policy(p) => {

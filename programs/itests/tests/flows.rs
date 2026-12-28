@@ -919,9 +919,9 @@ fn sweep_changes_and_revoke() {
     let err = w.ctx.h.send_expect_err(&[compute_budget(400_000), owner_action_ix(&w.ctx, propose("proposeHome"))], &[]);
     assert!(err.contains("ProofInvalid") || err.contains("Custom(6002)"), "{err}");
     w.ctx.h.send(&[compute_budget(400_000), owner_action_ix(&w.ctx, propose("reproposeHome"))], &[]).expect("fresh re-propose");
-    // The wait is 24 hours on the cluster clock, however many slots pass:
-    // at 216 ms a slot, 216,000 of them take 13 hours.
-    for (slot, unix) in [(FILL_SLOT + 216_000, UNIX_T + 13 * HOUR), (FILL_SLOT + 400_000, UNIX_T + DAY - 1)] {
+    // The wait is 24 hours on the cluster clock, however many more slots
+    // pass: at 216 ms a slot, 216,000 of them take 13 hours.
+    for (slot, unix) in [(FILL_SLOT + 216_001, UNIX_T + 13 * HOUR), (FILL_SLOT + 400_000, UNIX_T + DAY - 1)] {
         w.ctx.h.set_time(slot, unix);
         let err = w.ctx.h.send_expect_err(&[execute.clone()], &[]);
         assert!(err.contains("Custom(6036)") || err.contains("TimelockActive"), "{err}");

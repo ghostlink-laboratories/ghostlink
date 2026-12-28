@@ -1,6 +1,6 @@
 # ADR 0006: Pocket hardening after the internal review
 
-Status: implemented development candidate, 2026-11-07. Localnet only: not deployed, not independently reviewed. Amends [ADR 0003](0003-session-authorization-v2.md) (authorization context) and [ADR 0004](0004-bounded-speculative-trading.md) (daily windows, frozen positions). Amended by [ADR 0009](0009-cluster-time-and-owner-actions.md): the daily windows count seconds instead of slots, the policy sets the oldest price a fill may use instead of the fixed 30 seconds and 75 slots, `owner_action_nonce` is replaced by one authorization per action, an executed policy change also raises the epoch, and the account is `PocketV4` with 3,713 bytes.
+Status: implemented development candidate, 2026-11-07. Localnet only: not deployed, not independently reviewed. Amends [ADR 0003](0003-session-authorization-v2.md) (authorization context) and [ADR 0004](0004-bounded-speculative-trading.md) (daily windows, frozen positions). Amended by [ADR 0009](0009-cluster-time-and-owner-actions.md): the daily windows count seconds instead of slots, the policy sets the oldest price a fill may use instead of the fixed 30 seconds and 75 slots, `owner_action_nonce` is replaced by one authorization per action, an executed policy change also raises the epoch, and the account is `PocketV4` with 3,721 bytes.
 
 ## Context
 

@@ -9,6 +9,7 @@ const OUT_MINT_NOT_ALLOWED: &str = "Custom(6024)";
 const HOME_MISMATCH: &str = "Custom(6010)";
 const WRONG_MESSAGE: &str = "Custom(6020)";
 const NO_CHANGE_PENDING: &str = "Custom(6035)";
+const TIMELOCK_ACTIVE: &str = "Custom(6036)";
 const OWNER_PROOF_EXPIRED: &str = "Custom(6051)";
 const BAD_POLICY: &str = "Custom(6008)";
 
@@ -44,11 +45,23 @@ fn refused(w: &mut World, tx: &[Instruction], code: &str) {
     assert!(before == w.h.account_data(&w.pocket), "a refused transaction changed the pocket");
 }
 
-/// The (id, time it can be executed) of the pending change.
-fn pending_change(w: &World) -> Option<(u64, i64)> {
+/// The (id, time from which it can be executed, slot it was staged in) of
+/// the pending change.
+fn pending_change(w: &World) -> Option<(u64, i64, u64)> {
     let data = w.h.account_data(&w.pocket).unwrap();
     layout(&data).pending.map(|at| (u64::from_le_bytes(data[at..at + 8].try_into().unwrap()),
-        i64::from_le_bytes(data[at + 8..at + 16].try_into().unwrap())))
+        i64::from_le_bytes(data[at + 8..at + 16].try_into().unwrap()),
+        u64::from_le_bytes(data[at + 16..at + 24].try_into().unwrap())))
+}
+
+/// Waits until a change staged at FILL_SLOT and UNIX_T can be executed. The
+/// fixture session would run out on the way, so it is renewed.
+fn wait_for_the_change(w: &mut World, executed: u64) {
+    advance(w, EXPIRY_SLOT, UNIX_T + DAY / 2);
+    let session = w.session.clone();
+    let renewal = proven(open_session_ix(w, &session_from(w, "login_renewal", &session)));
+    w.h.send(&renewal, &[]).expect("renew the session during the wait");
+    advance(w, executed, UNIX_T + DAY);
 }
 
 /// System CreateAccount: `space` bytes for `owner` at the address of `account`.
@@ -129,7 +142,7 @@ fn a_thief_with_the_secret_and_a_session_cannot_keep_the_owner_out() {
 
     let propose = propose_home(&w, "proposeHome");
     w.h.send(&propose, &[]).expect("the thief stages another home");
-    assert_eq!(pending_change(&w), Some((0, UNIX_T + DAY)));
+    assert_eq!(pending_change(&w), Some((0, UNIX_T + DAY, slot(&w))));
 
     // In every slot from here the thief moves whatever a session can move.
     let (mut at_slot, mut time) = (slot(&w), UNIX_T);
@@ -165,7 +178,7 @@ fn a_thief_with_the_secret_and_a_session_cannot_keep_the_owner_out() {
     pump(&mut w);
     let propose_again = propose_home(&w, "reproposeHome");
     w.h.send(&propose_again, &[]).expect("the thief stages it again");
-    assert_eq!(pending_change(&w), Some((1, unix(&w) + DAY)));
+    assert_eq!(pending_change(&w), Some((1, unix(&w) + DAY, slot(&w))));
     refused(&mut w, &cancel, PROOF_INVALID);
     let cancel_second = owner_cancel(&w, "cancelSecond");
     pump(&mut w);
@@ -244,6 +257,34 @@ fn an_owner_batch_lands_although_the_giver_of_an_account_replaced_it() {
 }
 
 #[test]
+fn a_change_waits_for_both_the_day_and_the_slots() {
+    let mut w = world(false);
+    let propose = propose_home(&w, "proposeHome");
+    w.h.send(&propose, &[]).expect("propose");
+    let execute = [execute_ix(&w)];
+    let due = FILL_SLOT + TIMELOCK_MIN_SLOTS;
+    for (at_slot, time) in [
+        (FILL_SLOT + 1, UNIX_T + DAY), // the clock caught up after an outage: a day in one slot
+        (FILL_SLOT + 1, UNIX_T + 30 * DAY),
+        (due - 1, UNIX_T + DAY),
+        (due, UNIX_T + DAY - 1), // slots shorter than 400 ms
+        (due * 2, UNIX_T + DAY - 1),
+    ] {
+        w.h.set_time(at_slot, time);
+        refused(&mut w, &execute, TIMELOCK_ACTIVE);
+    }
+
+    // Until then the owner can still cancel, and afterwards anyone can execute.
+    w.h.set_time(FILL_SLOT + 1, UNIX_T + 1_800);
+    let cancel = owner_cancel(&w, "cancel");
+    assert!(succeeds_on_a_copy(&w, &cancel));
+    w.h.set_time(due, UNIX_T + DAY);
+    w.h.send(&execute, &[]).expect("execute");
+    assert_eq!(w.h.account_data(&w.pocket).unwrap()[72..104], new_home());
+    assert_eq!(pending_change(&w), None);
+}
+
+#[test]
 fn a_proposal_or_a_cancel_is_good_for_one_change() {
     let mut w = world(false);
     let (first, second) = (propose_home(&w, "proposeHome"), propose_home(&w, "reproposeHome"));
@@ -261,7 +302,7 @@ fn a_proposal_or_a_cancel_is_good_for_one_change() {
 
     refused(&mut w, &first, PROOF_INVALID); // a cancelled proposal cannot be staged again
     w.h.send(&second, &[]).expect("a new proposal of the same change");
-    assert_eq!((pending_change(&w), pocket_u64(&w, |l| l.change_count)), (Some((1, UNIX_T + DAY)), 2));
+    assert_eq!((pending_change(&w), pocket_u64(&w, |l| l.change_count)), (Some((1, UNIX_T + DAY, slot(&w))), 2));
     refused(&mut w, &cancel_first, PROOF_INVALID); // and an old cancel cannot end it
     w.h.send(&cancel_second, &[]).expect("cancel the second");
 }
@@ -288,11 +329,12 @@ fn an_owner_sweep_covers_several_batches_and_only_ever_goes_home() {
     // session goes on, and its next signature must name the new home.
     let propose = propose_home(&w, "proposeHome");
     w.h.send(&propose, &[]).expect("propose the new home");
-    advance(&mut w, FILL_SLOT + 100, UNIX_T + DAY);
+    wait_for_the_change(&mut w, FILL_SLOT + 220_000);
     let old_home_sweep = session_sweep_tx(&w, &[]);
     let execute = [execute_ix(&w)];
+    let expiry = session_expiry(&w);
     w.h.send(&execute, &[]).expect("execute");
-    assert_eq!((authorization_epoch(&w), session_expiry(&w)), (0, EXPIRY_SLOT), "a new home leaves the session alone");
+    assert_eq!((authorization_epoch(&w), session_expiry(&w)), (0, expiry), "a new home leaves the session alone");
     let old = owner_sweep(&w, "sweepNextDay", &[]);
     refused(&mut w, &old, HOME_MISMATCH);
     refused(&mut w, &old_home_sweep, HOME_MISMATCH);
@@ -308,7 +350,8 @@ fn an_owner_sweep_covers_several_batches_and_only_ever_goes_home() {
 
     // A session authorization made for the old home cannot open one either,
     // and a revoke proof does not depend on the home at all.
-    let mut held = held_rotation(&w);
+    let session = w.session.clone();
+    let mut held = session_from(&w, "login_second_renewal", &session);
     held.home = home.to_bytes();
     let tx = proven(open_session_ix(&w, &held));
     refused(&mut w, &tx, HOME_MISMATCH);
@@ -328,9 +371,8 @@ fn a_new_policy_binds_the_live_session_at_once() {
     w.h.send(&propose, &[]).expect("propose the shorter policy");
     let old_intent = intent(&w, 7, w.usdc, 25_000_000, w.sol, 160_000_000);
 
-    // A day later on the cluster clock; the slots do not matter here.
-    let executed = FILL_SLOT + 100;
-    advance(&mut w, executed, UNIX_T + DAY);
+    let executed = FILL_SLOT + TIMELOCK_MIN_SLOTS;
+    wait_for_the_change(&mut w, executed);
     let execute = [execute_ix(&w)];
     w.h.send(&execute, &[]).expect("execute");
     assert_eq!(stored_policy(&w), borsh::to_vec(&shorter_policy()).unwrap());
@@ -375,23 +417,25 @@ fn a_new_policy_binds_the_live_session_at_once() {
 #[test]
 fn an_authorization_stays_dead_when_its_policy_returns() {
     let mut w = world(false);
-    // Made for the first policy and never submitted.
-    let held = held_rotation(&w);
-    let open_held = proven(open_session_ix(&w, &held));
-    assert!(succeeds_on_a_copy(&w, &open_held), "before the changes it opens its session");
+    // Made for the first policy, for a session far ahead, and never submitted.
+    let session = w.session.clone();
+    let open_held = proven(open_session_ix(&w, &session_from(&w, "login_second_renewal", &session)));
+    let mut unchanged = Harness { svm: w.h.svm.clone(), payer: w.h.payer.clone() };
     let propose = proven(propose_ix(&w, Change::Policy(shorter_policy()), owner_proof("proposeShorterPolicy")));
     w.h.send(&propose, &[]).expect("propose the shorter policy");
     let execute = [execute_ix(&w)];
-    advance(&mut w, FILL_SLOT + 100, UNIX_T + DAY);
+    advance(&mut w, FILL_SLOT + TIMELOCK_MIN_SLOTS, UNIX_T + DAY);
     w.h.send(&execute, &[]).expect("execute");
 
     let back = proven(propose_ix(&w, Change::Policy(feeds_policy()), owner_proof("proposeOriginalPolicy")));
     w.h.send(&back, &[]).expect("propose the first policy again");
-    advance(&mut w, FILL_SLOT + 200, UNIX_T + 2 * DAY);
+    advance(&mut w, FILL_SLOT + 2 * TIMELOCK_MIN_SLOTS, UNIX_T + 2 * DAY);
     w.h.send(&execute, &[]).expect("execute");
     assert_eq!(stored_policy(&w), borsh::to_vec(&feeds_policy()).unwrap());
     assert_eq!(authorization_epoch(&w), 2);
     refused(&mut w, &open_held, PROOF_INVALID);
+    unchanged.set_time(slot(&w), unix(&w));
+    unchanged.send(&open_held, &[]).expect("without the two changes it would open its session now");
 }
 
 #[test]

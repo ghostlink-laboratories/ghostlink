@@ -4,8 +4,11 @@
 //! disagree about the protocol.
 
 use anchor_lang::prelude::Pubkey;
+use anchor_lang::{AnchorSerialize, Space};
 use ghostlink_pocket::actions;
-use ghostlink_pocket::state::{Change, OracleFeedBinding, Policy};
+use ghostlink_pocket::state::{
+    Change, OracleFeedBinding, PendingChange, PocketV4, Policy, TIMELOCK_MIN_SLOTS, TIMELOCK_SECS,
+};
 use serde_json::Value;
 use solana_sha256_hasher::hash;
 
@@ -74,7 +77,7 @@ fn action_digests_match() {
     let (epoch, count, id) = (int(&v["authorizationEpoch"]), int(&v["changeCount"]), int(&v["changeId"]));
     let encoded = bytes(&v["changeBorsh"]);
     let change = Change::Home(Pubkey::new_from_array(encoded[1..].try_into().unwrap()));
-    assert_eq!(anchor_lang::AnchorSerialize::try_to_vec(&change).unwrap(), encoded);
+    assert_eq!(change.try_to_vec().unwrap(), encoded);
     let change_digest = hash(&encoded).to_bytes();
     for (name, digest) in [
         ("ownerSweep", actions::owner_sweep(&pocket, &home, until)),
@@ -86,4 +89,20 @@ fn action_digests_match() {
     ] {
         assert_eq!(digest.to_vec(), bytes(&v["digests"][name]), "{name}");
     }
+}
+
+#[test]
+fn the_staged_change_and_the_account_size_match() {
+    let v = vectors();
+    let (account, encoded) = (&v["pocketAccount"], bytes(&v["ownerActions"]["changeBorsh"]));
+    assert_eq!(8 + PocketV4::INIT_SPACE as u64, int(&account["size"]));
+    assert_eq!((TIMELOCK_SECS as u64, TIMELOCK_MIN_SLOTS), (int(&account["timelockSecs"]), int(&account["timelockMinSlots"])));
+    let staged = &account["pendingChange"];
+    let pending = PendingChange {
+        change: Change::Home(Pubkey::new_from_array(encoded[1..].try_into().unwrap())),
+        id: int(&staged["id"]),
+        executable_at: int(&staged["executableAt"]) as i64,
+        proposed_slot: int(&staged["proposedSlot"]),
+    };
+    assert_eq!(pending.try_to_vec().unwrap(), bytes(&staged["bytes"]));
 }

@@ -6,11 +6,16 @@ use crate::speculative::{SpeculativePolicy, SpeculativeLedger, MAX_POSITIONS};
 use crate::window::RollingWindow;
 
 /// The wait before a staged change can be executed, and the span of the
-/// rolling daily spending windows: 24 hours on the cluster clock. Slot
-/// counts are not used for these, because a slot's length has changed and
-/// will change again (docs/adr/0009).
+/// rolling daily spending windows: 24 hours on the cluster clock. A slot
+/// count alone would not do, because a slot's length has changed and will
+/// change again (docs/adr/0009).
 pub const TIMELOCK_SECS: i64 = 86_400;
 pub const DAY_SECS: u64 = 86_400;
+/// The slots that must also pass before a staged change can be executed.
+/// The cluster clock catches up after an outage, slots do not, so the owner
+/// always has this much live chain to cancel in: 24 hours at 400 ms a slot,
+/// 12 at 200 ms.
+pub const TIMELOCK_MIN_SLOTS: u64 = 216_000;
 
 /// How stale the census snapshot behind a holdings claim may be, in slots:
 /// an hour at 400 ms a slot, half an hour at 200 ms. Faster slots only make
@@ -143,8 +148,10 @@ pub struct PendingChange {
     /// The pocket's `change_count` when it was proposed: names this proposal
     /// in the owner's cancel authorization.
     pub id: u64,
-    /// Cluster time (unix seconds) from which anyone may execute it.
+    /// Cluster time (unix seconds) from which anyone may execute it, once
+    /// `TIMELOCK_MIN_SLOTS` slots have also passed since `proposed_slot`.
     pub executable_at: i64,
+    pub proposed_slot: u64,
 }
 
 #[account]
@@ -399,7 +406,8 @@ pub struct SweptHome {
 pub struct ChangeProposed {
     pub pocket: Pubkey,
     pub change_id: u64,
-    /// Cluster time in unix seconds.
+    /// Cluster time in unix seconds. The slot rule counts from the slot of
+    /// the transaction that logged this event.
     pub executable_at: i64,
 }
 
