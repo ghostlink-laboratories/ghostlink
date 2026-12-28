@@ -10,6 +10,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -177,20 +178,29 @@ export function ContinueWithGhostLink(props: ContinueWithGhostLinkProps) {
   const [busy, setBusy] = useState(false);
 
   const [failure, setFailure] = useState<string | null>(null);
+  // The handoff in progress. Leaving the page that asked for it cancels it:
+  // the identity app is told, and no approval arrives for a button that is gone.
+  const handoffRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => handoffRequest.current?.abort(), []);
 
   const click = useCallback(async () => {
     if (busy) return;
     setBusy(true);
     setFailure(null);
+    const request = new AbortController();
     try {
       if (props.identityOrigin !== undefined) {
         // Called before anything awaits, so the popup opens inside this click's user gesture.
         const { onSignIn, label: _l, busyLabel: _b, className: _c, style: _s, onLogin: _o, ...options } = props;
-        await onSignIn(await requestLogin(options));
+        handoffRequest.current = request;
+        const approved = await requestLogin({ ...options, signal: request.signal });
+        handoffRequest.current = null;
+        await onSignIn(approved);
       } else {
         await context!.login(props.onLogin);
       }
     } catch (e) {
+      if (request.signal.aborted) return;
       // A refused wallet, a closed sign-in window or a failed proof is the
       // user's to see, not an unhandled rejection in the console.
       setFailure(message(e));

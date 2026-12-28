@@ -9,7 +9,7 @@ import type { ReactElement } from "react";
 import { GhostLink, HandoffError, requestLogin, type GhostLinkSession, type HandoffLogin } from "@ghostlink/sdk";
 import { ContinueWithGhostLink, GhostLinkProvider, useGhostLink, type GhostLinkContextValue } from "../src/index.js";
 
-const hooks = vi.hoisted(() => ({ slots: [] as unknown[], index: 0, context: null as unknown }));
+const hooks = vi.hoisted(() => ({ slots: [] as unknown[], index: 0, context: null as unknown, unmount: [] as (() => void)[] }));
 vi.mock("react", async (importOriginal) => {
   const slot = (init: () => unknown) => {
     const i = hooks.index++;
@@ -28,6 +28,11 @@ vi.mock("react", async (importOriginal) => {
     useCallback: (fn: unknown) => (hooks.index++, fn),
     useMemo: (fn: () => unknown) => (hooks.index++, fn()),
     useContext: () => hooks.context,
+    // Effects with no dependencies that change: run on the first render, cleaned up by `hooks.unmount`.
+    useEffect: (effect: () => void | (() => void)) => void slot(() => {
+      const cleanup = effect();
+      if (cleanup) hooks.unmount.push(cleanup);
+    }),
   };
 });
 
@@ -48,6 +53,7 @@ const session = { appIdBase58: "fixture-user" } as unknown as GhostLinkSession;
 
 beforeEach(() => {
   hooks.slots = [];
+  hooks.unmount = [];
   hooks.context = null;
   vi.restoreAllMocks();
   vi.mocked(requestLogin).mockReset();
@@ -161,12 +167,28 @@ describe("ContinueWithGhostLink with an identity app (handoff)", () => {
     const clicked = button!.props.onClick();
     // Synchronously, before the click handler first awaits: popup blockers allow only that.
     expect(requestLogin).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(requestLogin).mock.calls[0]![0]).toEqual({ identityOrigin: "https://id.example", claim });
+    expect(vi.mocked(requestLogin).mock.calls[0]![0]).toEqual({ identityOrigin: "https://id.example", claim, signal: expect.any(AbortSignal) });
     expect(children(props)[0]!.props).toMatchObject({ "aria-busy": true, children: "Waiting for approval…" });
     answer(login);
     await clicked;
     expect(onSignIn).toHaveBeenCalledWith(login);
     expect(children(props)[0]!.props).toMatchObject({ "aria-busy": false, children: "Sign in" });
+  });
+
+  it("cancels the handoff when the page that asked for it goes away, and says nothing about it", async () => {
+    let signal!: AbortSignal;
+    vi.mocked(requestLogin).mockImplementationOnce(({ signal: given }) => new Promise((_resolve, reject) => {
+      signal = given!;
+      signal.addEventListener("abort", () => reject(new HandoffError("aborted", "the sign-in was cancelled")));
+    }));
+    const props = { identityOrigin: "https://id.example", onSignIn: vi.fn() };
+    const clicked = children(props)[0]!.props.onClick();
+    expect(signal.aborted).toBe(false);
+    for (const cleanup of hooks.unmount) cleanup();
+    expect(signal.aborted).toBe(true);
+    await clicked;
+    expect(props.onSignIn).not.toHaveBeenCalled();
+    expect(children(props)[1]).toBeFalsy();
   });
 
   it("shows how the handoff ended: blocked, closed, refused, or the site's own failure", async () => {
