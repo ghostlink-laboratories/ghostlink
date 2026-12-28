@@ -1,13 +1,13 @@
 /**
  * Chain reads, without an RPC client in the bundle.
  *
- * The SDK reads three things from the chain: the genesis hash (to check it
- * is the deployment's chain), the current slot, and single accounts (a
- * pocket's owner action nonce, revocation epoch, home and pending change;
- * the census fee). It never sends a transaction. Pass any object with the
- * three methods of `ChainReader`: a short adapter over your existing RPC
- * client, or `jsonRpcChainReader(url)`, which speaks Solana JSON-RPC over
- * `fetch` and adds no dependency.
+ * The SDK reads the genesis hash (to check it is the deployment's chain),
+ * the current slot, single accounts (a pocket's owner action nonce,
+ * revocation epoch, home and pending change; the registry and census roots;
+ * the census fee) and, optionally, how long slots take. It never sends a
+ * transaction. Pass any object with the methods of `ChainReader`: a short
+ * adapter over your existing RPC client, or `jsonRpcChainReader(url)`, which
+ * speaks Solana JSON-RPC over `fetch` and adds no dependency.
  *
  * Treat the reader as trusted: owner proofs bind the nonce it reports. A
  * wrong nonce makes the program reject the proof, so a lying RPC can waste
@@ -15,8 +15,11 @@
  */
 import { sha256 } from "@noble/hashes/sha256";
 import bs58 from "bs58";
-import type { Policy } from "@ghostlink/common";
+import { ROOT_HISTORY_SIZE, TREE_DEPTH, assertSecureUrl, requestJson, type Policy } from "@ghostlink/common";
 import { unboundFetch } from "./transport.js";
+
+/** One entry of `getRecentPerformanceSamples`: how many slots the cluster produced in how many seconds. */
+export interface PerformanceSample { numSlots: number; samplePeriodSecs: number }
 
 /** A confirmed account as the SDK needs it. */
 export interface ChainAccount {
@@ -36,6 +39,8 @@ export interface ChainReader {
   getSlot(): Promise<bigint | number>;
   /** The confirmed account at `address` (32 bytes), or null when it does not exist. */
   getAccount(address: Uint8Array, minContextSlot?: bigint): Promise<ChainAccount | null>;
+  /** The newest performance samples, at most `limit`. Optional: `GhostLink.slotLengthMs` measures slots with it. */
+  getRecentPerformanceSamples?(limit: number): Promise<readonly PerformanceSample[]>;
 }
 
 export interface JsonRpcChainReaderOptions {
@@ -43,23 +48,28 @@ export interface JsonRpcChainReaderOptions {
   commitment?: "confirmed" | "finalized";
   /** Any fetch, including the browser's unbound `window.fetch`. */
   fetchFn?: typeof fetch;
+  /** Longest wait for one answer. Default 10 000 ms. */
+  timeoutMs?: number;
 }
 
 /**
  * A `ChainReader` over Solana JSON-RPC (`getGenesisHash`, `getSlot`,
- * `getAccountInfo`) using only `fetch`. Works in browsers and Node.
+ * `getAccountInfo`, `getRecentPerformanceSamples`) using only `fetch`.
+ * Works in browsers and Node. `endpoint` must be https, or http on this
+ * machine.
  */
 export function jsonRpcChainReader(endpoint: string, options: JsonRpcChainReaderOptions = {}): ChainReader {
+  assertSecureUrl(endpoint, "RPC endpoint");
   const fetchFn = unboundFetch(options.fetchFn);
   const commitment = options.commitment ?? "confirmed";
   let id = 0;
   const call = async <T>(method: string, params: unknown[]): Promise<T> => {
-    const response = await fetchFn(endpoint, {
+    const answer = await requestJson(fetchFn, endpoint, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }),
-    });
-    if (!response.ok) throw new Error(`RPC ${method}: HTTP ${response.status}`);
-    const body = await response.json() as { result?: T; error?: { message?: unknown } };
+    }, options.timeoutMs);
+    if (!answer.ok) throw new Error(`RPC ${method}: HTTP ${answer.status}`);
+    const body = (answer.body ?? {}) as { result?: T; error?: { message?: unknown } };
     if (body.error) throw new Error(`RPC ${method}: ${typeof body.error.message === "string" ? body.error.message : "error"}`);
     if (!("result" in body)) throw new Error(`RPC ${method}: no result`);
     return body.result as T;
@@ -67,6 +77,7 @@ export function jsonRpcChainReader(endpoint: string, options: JsonRpcChainReader
   return {
     getGenesisHash: () => call<string>("getGenesisHash", []),
     getSlot: async () => BigInt(await call<number>("getSlot", [{ commitment }])),
+    getRecentPerformanceSamples: (limit) => call<PerformanceSample[]>("getRecentPerformanceSamples", [limit]),
     async getAccount(address, minContextSlot) {
       const config: Record<string, unknown> = { encoding: "base64", commitment };
       if (minContextSlot !== undefined) config.minContextSlot = Number(minContextSlot);
@@ -87,6 +98,25 @@ function base64Bytes(text: string): Uint8Array {
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
   return out;
+}
+
+const TREE_DISCRIMINATOR = sha256(new TextEncoder().encode("account:TreeState")).subarray(0, 8);
+/** Discriminator, next index, then one 32-byte node per tree level. */
+const TREE_ROOTS_OFFSET = 8 + 8 + 32 * TREE_DEPTH;
+/** The roots, a cursor padded to 8 bytes, and the slot each root was written in. */
+export const TREE_ACCOUNT_SIZE = TREE_ROOTS_OFFSET + 32 * ROOT_HISTORY_SIZE + 8 + 8 * ROOT_HISTORY_SIZE;
+
+/**
+ * The recent roots a registry or census tree account keeps (32 bytes each,
+ * unused entries left out). The programs accept proofs against these only.
+ * Check the account's owner first (`GhostLink` does).
+ */
+export function decodeTreeRoots(data: Uint8Array): Uint8Array[] {
+  if (!(data instanceof Uint8Array) || data.length !== TREE_ACCOUNT_SIZE || !TREE_DISCRIMINATOR.every((b, i) => data[i] === b)) {
+    throw new Error(`not a TreeState account of ${TREE_ACCOUNT_SIZE} bytes`);
+  }
+  return Array.from({ length: ROOT_HISTORY_SIZE }, (_, i) => data.slice(TREE_ROOTS_OFFSET + 32 * i, TREE_ROOTS_OFFSET + 32 * (i + 1)))
+    .filter((root) => root.some((b) => b !== 0));
 }
 
 /** A home or policy change, staged behind the pocket's 24-hour timelock. */

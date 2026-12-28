@@ -9,17 +9,18 @@ import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
 import { describe, expect, it, vi } from "vitest";
 import {
-  LOCALNET_DEPLOYMENT, bindingPda, bytesToHex, censusConfigPda, fieldToBytes32, hexToBytes, pk,
-  pocketAuthorizationContext, proofToBytes, registryLeaf, relayerRequestDigest, sessionDeployment,
+  LOCALNET_DEPLOYMENT, SLOT_MS_ESTIMATE, bindingPda, bytesToHex, censusConfigPda, censusLeaf, censusTreePda, fieldToBytes32, hexToBytes, pk,
+  pocketAuthorizationContext, proofToBytes, registryLeaf, registryTreePda, relayerRequestDigest, sessionDeployment, toBase58,
   type Policy,
 } from "@ghostlink/common";
 import {
-  GhostLink, IndexerRequestError, POCKET_ACCOUNT_SIZE, WitnessPendingError, associatedTokenAddress, buildLoginInput,
-  decodePocketAccount, jsonRpcChainReader, normalizeClaim, ownerActionRequest, pocketChangeBorsh, provenClaim,
+  GhostLink, IndexerRequestError, OwnerActionUnconfirmedError, POCKET_ACCOUNT_SIZE, TREE_ACCOUNT_SIZE, UnknownRootError, WitnessPendingError, associatedTokenAddress, buildLoginInput,
+  decodePocketAccount, decodeTreeRoots, jsonRpcChainReader, normalizeClaim, ownerActionRequest, pocketChangeBorsh, provenClaim,
   sessionPublicKey, softwareSession, holdingsClaim, claimMintFields,
   type ChainAccount, type ChainReader, type DerivedIdentity, type PocketChange, type Prover,
 } from "../src/index.js";
 import { fixturePolicy } from "./fixture-policy.js";
+import { loginSignalsOf } from "./prover.js";
 
 const vectors = JSON.parse(readFileSync(new URL("../../common/fixtures/vectors.json", import.meta.url), "utf8"));
 const actions = JSON.parse(readFileSync(new URL("../../../circuits/keys/owner_actions.json", import.meta.url), "utf8"));
@@ -45,7 +46,7 @@ const POCKET_PROGRAM = pk(LOCALNET_DEPLOYMENT.pocketProgram);
 
 /** A PocketV3 account with the fields owner software reads; everything else zero. */
 function pocketAccount(state: { home?: Uint8Array; policy?: Policy; nonce?: bigint; epoch?: bigint; pending?: PocketChange;
-  maxExpiry?: bigint; appIdBytes?: Uint8Array }): Uint8Array {
+  maxExpiry?: bigint; appIdBytes?: Uint8Array; sessionExpiry?: bigint }): Uint8Array {
   const out = new Uint8Array(POCKET_ACCOUNT_SIZE);
   let off = 0;
   const put = (bytes: Uint8Array) => { out.set(bytes, off); off += bytes.length; };
@@ -54,7 +55,7 @@ function pocketAccount(state: { home?: Uint8Array; policy?: Policy; nonce?: bigi
   put(state.appIdBytes ?? fieldToBytes32(appId));
   put(fieldToBytes32(BigInt(vectors.identity.domainHash)));
   put(state.home ?? home);
-  put(new Uint8Array(1 + 33)); u64(5000n); u64(state.epoch ?? 0n);
+  put(new Uint8Array(1 + 33)); u64(state.sessionExpiry ?? 5000n); u64(state.epoch ?? 0n);
   put(pocketChangeBorsh({ policy: state.policy ?? fixturePolicy() }).subarray(1));
   if (state.pending) { put(new Uint8Array([1])); put(pocketChangeBorsh(state.pending)); u64(999n); } else put(new Uint8Array([0]));
   off += 8 + 25 * 8 + 256 + 1;
@@ -94,7 +95,7 @@ describe("chain reads", () => {
       return Response.json({ jsonrpc: "2.0", id: 1, result: { context: { slot: 77 }, value: {
         owner: LOCALNET_DEPLOYMENT.pocketProgram, lamports: 5, executable: false, data: [Buffer.from(data).toString("base64"), "base64"] } } });
     });
-    const reader = jsonRpcChainReader("http://rpc.test", { fetchFn });
+    const reader = jsonRpcChainReader("https://rpc.test", { fetchFn });
     expect(await reader.getGenesisHash()).toBe(LOCAL_GENESIS);
     expect(await reader.getSlot()).toBe(77n);
     expect(await reader.getAccount(pocketAddress, 70n)).toEqual({ owner: POCKET_PROGRAM, data, lamports: 5n });
@@ -127,7 +128,25 @@ describe("chain reads", () => {
     accounts.set(bs58.encode(home), { owner: new Uint8Array(32).fill(9), data: new Uint8Array(POCKET_ACCOUNT_SIZE), lamports: 1n });
     await expect(client.pocketState(home)).rejects.toThrow(/not owned by the deployment's pocket program/);
     expect(await client.currentSlot()).toBe(1_000n);
-    await expect((await GhostLink.init({ cluster: "localnet", indexer: "x", origin })).currentSlot()).rejects.toThrow(/no chain reader/);
+    await expect((await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin })).currentSlot()).rejects.toThrow(/no chain reader/);
+  });
+});
+
+describe("slot length", () => {
+  const withSamples = (samples: unknown) => GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin,
+    chain: { ...chainOf(new Map()), ...(samples === undefined ? {} : { getRecentPerformanceSamples: vi.fn(async () => samples as never) }) } });
+  it("measures slots from the chain's performance samples, and falls back to the estimate", async () => {
+    expect(await (await withSamples([{ numSlots: 278, samplePeriodSecs: 60 }, { numSlots: 277, samplePeriodSecs: 60 }])).slotLengthMs()).toBeCloseTo(216.2, 1);
+    for (const none of [undefined, [], null, [{ numSlots: 0, samplePeriodSecs: 60 }], [{ numSlots: 10, samplePeriodSecs: -1 }]]) {
+      expect(await (await withSamples(none)).slotLengthMs()).toBe(SLOT_MS_ESTIMATE);
+    }
+    expect(await (await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin })).slotLengthMs()).toBe(SLOT_MS_ESTIMATE);
+  });
+  it("reads them over JSON-RPC", async () => {
+    const fetchFn = vi.fn(async () => Response.json({ jsonrpc: "2.0", id: 1, result: [{ slot: 9, numSlots: 250, samplePeriodSecs: 60, numTransactions: 1 }] }));
+    const samples = await jsonRpcChainReader("https://rpc.test", { fetchFn }).getRecentPerformanceSamples!(5);
+    expect(samples[0]).toMatchObject({ numSlots: 250, samplePeriodSecs: 60 });
+    expect(JSON.parse(String((fetchFn.mock.calls as unknown as [string, RequestInit][])[0]![1].body))).toMatchObject({ method: "getRecentPerformanceSamples", params: [5] });
   });
 });
 
@@ -234,6 +253,68 @@ describe("witnesses", () => {
     expect((await client.witness({ identity, wallet })).census).toBeUndefined();
   });
 
+  /** Tree accounts of the deployment's programs holding exactly these roots. */
+  function trees(registryRoot: string | bigint, censusRoot: string | bigint) {
+    const account = (root: string | bigint, owner: string): ChainAccount => {
+      const data = new Uint8Array(TREE_ACCOUNT_SIZE);
+      data.set(sha256(new TextEncoder().encode("account:TreeState")).subarray(0, 8));
+      data.set(fieldToBytes32(BigInt(root)), 8 + 8 + 32 * 26 + 32 * 5);
+      return { owner: pk(owner), data, lamports: 1n };
+    };
+    const d = LOCALNET_DEPLOYMENT;
+    return new Map([[toBase58(registryTreePda(pk(d.registryProgram)).address), account(registryRoot, d.registryProgram)],
+      [toBase58(censusTreePda(pk(d.censusProgram)).address), account(censusRoot, d.censusProgram)]]);
+  }
+
+  it("refuses a root the programs do not hold when it can read the chain", async () => {
+    const good = [login.public.registry_root, login.public.census_root] as const;
+    const clientOn = (accounts: Map<string, ChainAccount>) =>
+      GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin, fetchFn: indexer(), chain: chainOf(accounts) });
+    await expect((await clientOn(trees(...good))).witness({ identity, wallet, mint })).resolves.toMatchObject({ census: { index: census.leafIndex } });
+    // The served paths are self-consistent, so only the chain can tell.
+    for (const [accounts, tree] of [[trees(1n, good[1]), "registry"], [trees(good[0], 1n), "census"]] as const) {
+      const error = await (await clientOn(accounts)).witness({ identity, wallet, mint }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(UnknownRootError);
+      expect(error).toMatchObject({ tree });
+    }
+    const foreign = trees(...good);
+    for (const [key, value] of foreign) foreign.set(key, { ...value, owner: new Uint8Array(32).fill(9) });
+    await expect((await clientOn(foreign)).witness({ identity, wallet })).rejects.toThrow(/tree account is unavailable/);
+    await expect((await clientOn(new Map())).witness({ identity, wallet })).rejects.toThrow(/tree account is unavailable/);
+    // The whole-tree path gets the same check.
+    const leaf = registryLeaf(wallet, identity.commitment);
+    const lying = await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin, chain: chainOf(trees(1n, good[1])),
+      fetchFn: async () => Response.json({ from: 0, nextIndex: 1, leaves: [leaf.toString()] }) });
+    await expect(lying.localWitness("registry", leaf)).rejects.toBeInstanceOf(UnknownRootError);
+    expect(() => decodeTreeRoots(new Uint8Array(TREE_ACCOUNT_SIZE))).toThrow(/TreeState/);
+    expect(decodeTreeRoots(trees(...good).values().next().value!.data)).toEqual([fieldToBytes32(BigInt(good[0]))]);
+  });
+
+  it("uses paths rebuilt locally without asking the indexer about the wallet", async () => {
+    const fetchFn = indexer();
+    const client = await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin, fetchFn });
+    const full = await client.witness({ identity, wallet, mint });
+    fetchFn.mockClear();
+    const { walletPubkey: _wallet, ...registry } = full.registry;
+    expect(await client.witness({ identity, wallet, mint, registry, census: full.census })).toEqual(full);
+    expect((await client.witness({ identity, wallet, registry })).census).toBeUndefined();
+    expect(fetchFn).not.toHaveBeenCalled();
+    await expect(client.witness({ identity, wallet: home, registry })).rejects.toThrow(/given registry path is not for this wallet/);
+    await expect(client.witness({ identity, wallet, mint, registry, census: { ...full.census!, amount: full.census!.amount + 1n } }))
+      .rejects.toThrow(/given census path is not for this wallet/);
+    await expect(client.witness({ identity, wallet, registry, census: full.census })).rejects.toThrow(/needs its mint/);
+    const untrusted = await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin, fetchFn, chain: chainOf(trees(1n, 1n)) });
+    await expect(untrusted.witness({ identity, wallet, registry })).rejects.toBeInstanceOf(UnknownRootError);
+  });
+
+  it("publishes nothing from a census witness when the login makes no claim", async () => {
+    const client = await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin, fetchFn: indexer() });
+    const witness = await client.witness({ identity, wallet, mint });
+    const { input } = buildLoginInput({ identity, origin, witness, session: sessionPublicKey(0, softwareSession().key32), expirySlot: 10n, home: new Uint8Array(32) });
+    expect(input).toMatchObject({ census_root: "0", amount: "0", slot: "0", cen_index: "0", claim_holdings: "0" });
+    expect(input.cen_siblings).toEqual(new Array(26).fill("0"));
+  });
+
   it("refuses a wallet registered with another identity", async () => {
     const client = await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin, fetchFn: indexer() });
     await expect(client.witness({ identity: { commitment: identity.commitment + 1n }, wallet })).rejects.toThrow(/different identity/);
@@ -298,8 +379,12 @@ describe("owner actions", () => {
   });
 
   it("submits through the relayer with a deterministic request ID, and keeps policy changes off the relayer", async () => {
-    const fetchFn = relayer();
-    const { client } = await ownerClient({ nonce: 0n }, { fetchFn });
+    // The relayer's transaction lands: the pocket's session closes and its epoch rises.
+    const fetchFn = relayer((_path, body) => {
+      accounts.set(vectors.pdas.pocket.address, pocketOwned(pocketAccount({ nonce: 1n, epoch: 1n, sessionExpiry: 0n })));
+      return confirmed(String(body.requestIdHex));
+    });
+    const { client, accounts } = await ownerClient({ nonce: 0n }, { fetchFn });
     const revoke = await client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "revoke" });
     expect(await client.submitOwnerAction(revoke)).toMatchObject({ state: "confirmed" });
     const body = JSON.parse(String(fetchFn.mock.calls[0]![1]!.body));
@@ -311,6 +396,48 @@ describe("owner actions", () => {
     expect(client.ownerActionInstructions(policyChange, { payer: home })[1]!.data.subarray(8, 8 + policyChange.changeBorsh.length))
       .toEqual(policyChange.changeBorsh);
     expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
+  it("does not take the relayer's word for a revoke", async () => {
+    const { client, accounts } = await ownerClient({ nonce: 0n }, { fetchFn: relayer() });
+    const revoke = await client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "revoke" });
+    expect(revoke.authorizationEpoch).toBe(0n);
+    const error = await client.submitOwnerAction(revoke, { timeoutMs: 30, pollMs: 5 }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OwnerActionUnconfirmedError);
+    expect(error).toMatchObject({ action: "revoke", receipt: { state: "confirmed" } });
+    // An expired or replaced session alone is not this revoke.
+    accounts.set(vectors.pdas.pocket.address, pocketOwned(pocketAccount({ sessionExpiry: 0n })));
+    await expect(client.submitOwnerAction(revoke, { timeoutMs: 0 })).rejects.toBeInstanceOf(OwnerActionUnconfirmedError);
+    accounts.set(vectors.pdas.pocket.address, pocketOwned(pocketAccount({ epoch: 1n, sessionExpiry: 7_000n })));
+    await expect(client.submitOwnerAction(revoke, { timeoutMs: 0 })).rejects.toBeInstanceOf(OwnerActionUnconfirmedError);
+    accounts.set(vectors.pdas.pocket.address, pocketOwned(pocketAccount({ epoch: 1n, sessionExpiry: 0n })));
+    await expect(client.submitOwnerAction(revoke, { timeoutMs: 0 })).resolves.toMatchObject({ state: "confirmed" });
+    // A failed read after sending is not an answer either way.
+    const getAccount = vi.mocked(client.config.chain!.getAccount);
+    getAccount.mockRejectedValueOnce(new Error("RPC getAccountInfo: HTTP 429"));
+    await expect(client.submitOwnerAction(revoke, { timeoutMs: 1_000, pollMs: 1 })).resolves.toMatchObject({ state: "confirmed" });
+    getAccount.mockRejectedValue(new Error("RPC getAccountInfo: HTTP 429"));
+    await expect(client.submitOwnerAction(revoke, { timeoutMs: 10, pollMs: 1 })).rejects.toBeInstanceOf(OwnerActionUnconfirmedError);
+  });
+
+  it("does not take the relayer's word for a sweep", async () => {
+    const { client, accounts } = await ownerClient({ nonce: 0n }, { fetchFn: relayer() });
+    const sweep = await client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "sweep" });
+    const source = new Uint8Array(32).fill(8), rent = 26_594_160n;
+    const tokens = (amount: number) => { const data = new Uint8Array(165); data[64] = amount; accounts.set(bs58.encode(source), { owner: mint, data, lamports: 1n }); };
+    const lamports = (value: bigint) => accounts.set(vectors.pdas.pocket.address, { ...pocketOwned(pocketAccount({})), lamports: value });
+    const submit = () => client.submitOwnerAction(sweep, { timeoutMs: 0, tokenPairs: [{ source, mint }] });
+    lamports(rent); tokens(1);
+    await expect(submit()).rejects.toBeInstanceOf(OwnerActionUnconfirmedError);
+    tokens(0);
+    await expect(submit()).resolves.toMatchObject({ state: "confirmed" });
+    accounts.delete(bs58.encode(source)); // the sweep may close it too
+    await expect(submit()).resolves.toMatchObject({ state: "confirmed" });
+    // SOL above rent has to leave the pocket.
+    lamports(rent + 5n);
+    await expect(submit()).rejects.toBeInstanceOf(OwnerActionUnconfirmedError);
+    const paying = await GhostLink.init({ ...client.config, fetchFn: relayer((_p, body) => { lamports(rent); return confirmed(String(body.requestIdHex)); }) });
+    await expect(paying.submitOwnerAction(sweep, { timeoutMs: 0 })).resolves.toMatchObject({ state: "confirmed" });
   });
 
   it("binds the exact change for propose and the chain's pending change for cancel", async () => {
@@ -357,7 +484,7 @@ describe("owner actions", () => {
           amount: BigInt(vectors.census.amount), slot: BigInt(vectors.census.slot) } },
     };
     const contexts: string[] = [];
-    const prover: Prover = { prove: async (_c, input) => { contexts.push(String(input.authorization_context)); return structuredClone(loginFixture); } };
+    const prover: Prover = { prove: async (_c, input) => { contexts.push(String(input.authorization_context)); return { ...structuredClone(loginFixture), publicSignals: loginSignalsOf(input) }; } };
     const accounts = new Map([[vectors.pdas.pocket.address, pocketOwned(pocketAccount({ epoch: 2n, policy }))]]);
     const client = await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin, prover, chain: chainOf(accounts) });
     expect((await client.authorizeSession(params)).authorizationEpoch).toBe(2n);

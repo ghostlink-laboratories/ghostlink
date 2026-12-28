@@ -12,31 +12,39 @@ import {
   DeploymentError,
   FIELD_PRIME,
   LOCALNET_DEPLOYMENT,
+  SLOT_MS_ESTIMATE,
   FieldElement,
   IncrementalTree,
   Policy,
+  RequestTimeoutError,
   TREE_DEPTH,
   appId as deriveAppId,
   assertPolicyCanTrade,
+  assertSecureUrl,
   assertDeploymentGenesis,
   bindingPda,
   bytesToHex,
   censusConfigPda,
   censusLeaf,
+  censusTreePda,
   domainHash as deriveDomainHash,
   fieldToBytes32,
+  getJson,
   hashToField,
   hexToBytes,
   homeHash,
   intentHash,
   joinBytes32,
+  joinUrl,
   parseDeployment,
   pocketAuthorizationContext,
   pocketPda,
   policyHash,
   proofToBytes,
   registryLeaf,
+  registryTreePda,
   relayerRequestDigest,
+  requestJson,
   sessionDeployment,
   splitBytes32,
   toBase58,
@@ -50,6 +58,7 @@ import {
   type PathResponse,
   type PolicyDto,
   type RelayerReceipt,
+  type RequestOptions,
   type RootsResponse,
   type SnapshotRequest,
   type TxResponse,
@@ -90,7 +99,7 @@ import {
   type PreparedRelayerOperation,
   type SettleOptions,
 } from "./relayer.js";
-import { decodePocketAccount, type ChainReader, type PocketChange, type PocketState } from "./chain.js";
+import { POCKET_ACCOUNT_SIZE, decodePocketAccount, decodeTreeRoots, type ChainReader, type PocketChange, type PocketState } from "./chain.js";
 import {
   associatedTokenAddress,
   cancelChangeInstruction,
@@ -106,7 +115,7 @@ import {
   type GhostLinkInstruction,
 } from "./instructions.js";
 import { ownerActionRequest, type OwnerActionKind, type OwnerAuthorization, type SweepTokenPair } from "./owner.js";
-import { unboundFetch } from "./transport.js";
+import { SUBMIT_TIMEOUT_MS, unboundFetch } from "./transport.js";
 import { handoffOrigin } from "./handoff.js";
 
 export interface GhostLinkConfig {
@@ -120,6 +129,7 @@ export interface GhostLinkConfig {
    * deployment there, so a public manifest must name its own.
    */
   deployment?: DeploymentManifest;
+  /** Service addresses: https, or http on this machine only. */
   indexer: string;
   relayer?: string;
   solver?: string;
@@ -130,8 +140,10 @@ export interface GhostLinkConfig {
    * with `getGenesisHash`, `getSlot` and `getAccount`, for example
    * `jsonRpcChainReader(rpcUrl)`. Required for owner actions and
    * self-submitted snapshots; with it, proofs also read the current slot
-   * and the pocket's revocation epoch themselves. Its genesis is checked
-   * against the deployment before the first read.
+   * and the pocket's revocation epoch themselves, tree roots are checked
+   * against the programs' own, and a revoke or sweep is confirmed from the
+   * chain instead of the relayer's word. Its genesis is checked against the
+   * deployment before the first read.
    */
   chain?: ChainReader;
   /**
@@ -143,6 +155,12 @@ export interface GhostLinkConfig {
   origin?: string;
   /** Any fetch, including the browser's unbound `window.fetch`; it is always called without a receiver. */
   fetchFn?: typeof fetch;
+  /**
+   * Time limits of indexer and solver reads. By default a read gets 10 s
+   * per answer and repeats after a 429 or 503 for up to 10 s: an indexer
+   * answers 503 while it checks its history, which is routine.
+   */
+  requests?: RequestOptions;
 }
 
 export interface GhostLinkAuthorization {
@@ -227,13 +245,18 @@ export interface WitnessParams {
   wallet: Uint8Array;
   /** Include the census witness for a holdings claim on this mint. */
   mint?: Uint8Array;
+  /** A registry path from `localWitness("registry", registryLeaf(wallet, commitment))`; the indexer is not asked for one. */
+  registry?: MerkleWitness;
+  /** A census path from `localWitness` with the snapshot's amount and slot. Needs `mint`; the indexer is not asked for one. */
+  census?: MerkleWitness & { amount: bigint; slot: bigint };
   /**
    * Wait for a fresh registration or snapshot to become provable instead
    * of throwing `WitnessPendingError` (or a 404 `IndexerRequestError` while
    * the indexer has not ingested it). A leaf becomes provable when its
-   * 150-slot root bucket ends (about a minute) plus the indexer's
+   * 150-slot root bucket ends (about half a minute) plus the indexer's
    * finality. Polls every `pollMs` (default 2000) until `timeoutMs`, then
-   * throws the last error.
+   * throws the last error. An indexer that is busy or does not answer is
+   * asked again too.
    */
   wait?: { timeoutMs: number; pollMs?: number; signal?: AbortSignal };
 }
@@ -262,22 +285,70 @@ export interface OwnerActionParams {
 
 /**
  * The indexer holds this registration or snapshot, but its root-history
- * bucket (150 slots, about a minute) has not ended, so no root covering it
- * is final on chain yet. Retry once the chain is past `completesAfterSlot`
- * (or pass `wait` to `witness`); the indexer also waits for its own finality.
+ * bucket (150 slots, about half a minute) has not ended, so no root covering
+ * it is final on chain yet. Retry once the chain is past
+ * `completesAfterSlot` (or pass `wait` to `witness`); the indexer also waits
+ * for its own finality. `path` can name the user's wallet, so the message
+ * leaves it out: keep it on the user's own screen.
  */
 export class WitnessPendingError extends Error {
   constructor(readonly path: string, readonly completesAfterSlot: bigint) {
-    super(`${path}: not yet in a completed root bucket; retry after slot ${completesAfterSlot}`);
+    super(`not yet in a completed root bucket; retry after slot ${completesAfterSlot}`);
     this.name = "WitnessPendingError";
   }
 }
 
-/** The indexer answered with an error. 404 on a binding or census lookup: not registered or not snapshotted (yet). */
+/**
+ * The indexer answered with an error. 404 on a binding or census lookup:
+ * not registered or not snapshotted (yet). 429 and 503 were already
+ * repeated. `path` and `serverMessage` can name the user's wallet, so the
+ * message leaves them out: never pass them on to a site or a shared log.
+ */
 export class IndexerRequestError extends Error {
   constructor(readonly path: string, readonly status: number, readonly serverMessage: string) {
-    super(`${path}: HTTP ${status}${serverMessage ? ` ${serverMessage}` : ""}`);
+    super(`indexer request failed: HTTP ${status}`);
     this.name = "IndexerRequestError";
+  }
+}
+
+/**
+ * The indexer served a root that the program does not hold. An honest
+ * indexer never does; an RPC node that lags behind can also cause it. No
+ * proof is made with such a root: it could mark the user who receives it.
+ */
+export class UnknownRootError extends Error {
+  constructor(readonly tree: "registry" | "census") {
+    super(`the indexer served a ${tree} root that is not on chain`);
+    this.name = "UnknownRootError";
+  }
+}
+
+/**
+ * The relayer reported the revoke or sweep as confirmed, but the chain did
+ * not show its effect in time. Treat it as not done: read `pocketState` and,
+ * if the session is still open, revoke again through another relayer or your
+ * own transaction (`ownerActionInstructions`).
+ */
+export class OwnerActionUnconfirmedError extends Error {
+  constructor(readonly action: OwnerActionKind, readonly receipt: RelayerReceipt) {
+    super(`the relayer reported the ${action} as confirmed, but the chain does not show it`);
+    this.name = "OwnerActionUnconfirmedError";
+  }
+}
+
+/**
+ * The solver did not accept a signed trade. With a 4xx `status` it refused
+ * it. Without a `status` (no answer in time, or a lost connection) or with a
+ * 5xx one, it may still have accepted it: ask `intentStatus(intentHashHex)`,
+ * or send the same signed intent again with `submitSignedIntent`. Signing a
+ * new one could trade twice.
+ */
+export class IntentSubmissionError extends Error {
+  constructor(readonly intentHashHex: string, readonly status?: number, readonly serverMessage = "") {
+    super(status === undefined || status >= 500
+      ? `the solver's answer is missing${status === undefined ? "" : ` (HTTP ${status})`}: the trade may still go through, so check intentStatus before signing another`
+      : `the solver refused the trade: HTTP ${status}${serverMessage ? ` ${serverMessage}` : ""}`);
+    this.name = "IntentSubmissionError";
   }
 }
 
@@ -300,6 +371,9 @@ export function resolveDeployment(cluster: Cluster, deployment?: unknown): Reado
 
 const CENSUS_CONFIG_DISCRIMINATOR = sha256(new TextEncoder().encode("account:Config")).subarray(0, 8);
 
+/** Rent the pocket account keeps (128 bytes of overhead, 6,960 lamports a byte). */
+const POCKET_RENT_LAMPORTS = BigInt((128 + POCKET_ACCOUNT_SIZE) * 6_960);
+
 /** Proof verification on chain; the compute-budget instruction every owner action and session opening carries. */
 const PROOF_COMPUTE_UNITS = 400_000;
 
@@ -319,6 +393,9 @@ export class GhostLink {
   }
 
   static async init(config: GhostLinkConfig): Promise<GhostLink> {
+    for (const service of ["indexer", "relayer", "solver", "actions"] as const) {
+      if (config[service] !== undefined) assertSecureUrl(config[service], service);
+    }
     return new GhostLink(config, resolveDeployment(config.cluster, config.deployment));
   }
 
@@ -369,6 +446,36 @@ export class GhostLink {
     if (slot < 0n || slot >= 1n << 64n) throw new Error("chain reader returned an invalid slot");
     if (slot > this.#slot) this.#slot = slot;
     return this.#slot;
+  }
+
+  /**
+   * How long a slot takes now, in milliseconds, measured over the last few
+   * minutes. For showing times, and for turning a duration into slots
+   * (`durationToSlots(ms, await client.slotLengthMs())`). Without a chain
+   * reader that can measure it, or on a validator too young to have samples,
+   * this is `SLOT_MS_ESTIMATE`.
+   */
+  async slotLengthMs(): Promise<number> {
+    if (!this.config.chain?.getRecentPerformanceSamples) return SLOT_MS_ESTIMATE;
+    const samples = await (await this.#chain()).getRecentPerformanceSamples!(5);
+    let slots = 0, seconds = 0;
+    for (const s of Array.isArray(samples) ? samples : []) {
+      if (!(Number.isFinite(s?.numSlots) && s.numSlots > 0 && Number.isFinite(s.samplePeriodSecs) && s.samplePeriodSecs > 0)) continue;
+      slots += s.numSlots;
+      seconds += s.samplePeriodSecs;
+    }
+    return slots > 0 ? seconds * 1_000 / slots : SLOT_MS_ESTIMATE;
+  }
+
+  /** With a chain reader: refuses a root the program does not hold. */
+  async #checkRoot(tree: "registry" | "census", root: FieldElement): Promise<void> {
+    if (!this.config.chain) return;
+    const program = tree === "registry" ? this.deployment.registryProgram : this.deployment.censusProgram;
+    const address = (tree === "registry" ? registryTreePda : censusTreePda)(base58(program)).address;
+    const account = await (await this.#chain()).getAccount(address, this.#slot > 0n ? this.#slot : undefined);
+    if (!account || toBase58(account.owner) !== program) throw new Error(`the deployment's ${tree} tree account is unavailable`);
+    const expected = bytesToHex(fieldToBytes32(root));
+    if (!decodeTreeRoots(account.data).some((r) => bytesToHex(r) === expected)) throw new UnknownRootError(tree);
   }
 
   /**
@@ -473,46 +580,37 @@ export class GhostLink {
 
   // ---- indexer ----------------------------------------------------------
 
-  private async getJson<T>(base: string, path: string): Promise<T> {
-    const res = await this.fetchFn(`${base}${path}`);
-    if (!res.ok) {
-      const body = await res.json().catch(() => null) as { completesAfterSlot?: unknown; error?: unknown } | null;
-      if (res.status === 404) {
-        const slot = body?.completesAfterSlot;
-        if (typeof slot === "string" && /^(0|[1-9][0-9]{0,19})$/.test(slot)) throw new WitnessPendingError(path, BigInt(slot));
-      }
-      throw new IndexerRequestError(path, res.status, typeof body?.error === "string" ? body.error.slice(0, 200) : "");
+  async #indexer<T>(path: string): Promise<T> {
+    const answer = await getJson(this.fetchFn, joinUrl(this.config.indexer, path), this.config.requests);
+    if (answer.ok && answer.body !== undefined) return answer.body as T;
+    const body = answer.body as { completesAfterSlot?: unknown; error?: unknown } | null | undefined;
+    if (answer.status === 404) {
+      const slot = body?.completesAfterSlot;
+      if (typeof slot === "string" && /^(0|[1-9][0-9]{0,19})$/.test(slot)) throw new WitnessPendingError(path, BigInt(slot));
     }
-    return (await res.json()) as T;
-  }
-
-  private async postJson<T>(base: string, path: string, body: unknown): Promise<T> {
-    const res = await this.fetchFn(`${base}${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) throw new Error(`${path}: HTTP ${res.status} ${await res.text()}`);
-    return (await res.json()) as T;
+    throw new IndexerRequestError(path, answer.status, answer.ok ? "the answer was not JSON"
+      : typeof body?.error === "string" ? body.error.slice(0, 200) : "");
   }
 
   async roots(tree: "registry" | "census"): Promise<RootsResponse> {
-    return this.getJson(this.config.indexer, `/roots/${tree}`);
+    return this.#indexer(`/roots/${tree}`);
   }
 
   /**
-   * Fetches a Merkle path and checks that it is well-formed and hashes to
-   * the served root. Integrity against the chain is settled on-chain: the
-   * pocket only accepts roots from the programs' 128-entry root rings, so
-   * a lying indexer can waste a proof but never forge one. The indexer
-   * serves paths against the newest completed root bucket only; a leaf
-   * whose bucket has not ended throws `WitnessPendingError`.
+   * Fetches a Merkle path and checks that it is well-formed, hashes to the
+   * served root and, with a chain reader, that the program holds that root.
+   * A lying indexer can never forge a proof: the programs accept only the
+   * roots they keep. But without a chain reader it can serve a root made
+   * for one user, which a site working with it would recognise in the
+   * proof. The indexer serves paths against the newest completed root
+   * bucket only; a leaf whose bucket has not ended throws
+   * `WitnessPendingError`.
    */
   async verifiedPath(tree: "registry" | "census", leafIndex: number, leaf: FieldElement): Promise<MerkleWitness> {
     if (!Number.isSafeInteger(leafIndex) || leafIndex < 0 || leafIndex >= 2 ** TREE_DEPTH) {
       throw new Error("leaf index out of range");
     }
-    const p = await this.getJson<PathResponse>(this.config.indexer, `/path/${tree}/${leafIndex}`);
+    const p = await this.#indexer<PathResponse>(`/path/${tree}/${leafIndex}`);
     if (p.index !== leafIndex) throw new Error(`indexer answered for leaf ${p.index}, asked ${leafIndex}`);
     if (!Array.isArray(p.siblings) || p.siblings.length !== TREE_DEPTH) {
       throw new Error(`indexer served a ${tree} path of the wrong depth`);
@@ -525,6 +623,7 @@ export class GhostLink {
     if (!verifyWitness(leaf, witness)) {
       throw new Error(`indexer served a bad ${tree} path`);
     }
+    await this.#checkRoot(tree, witness.root);
     return witness;
   }
 
@@ -535,8 +634,9 @@ export class GhostLink {
    * — the privacy-preserving choice while the tree is small enough
    * (default cap 50,000 leaves; a 26-hash append per leaf in JS). The
    * indexer lists only leaves of completed root buckets, so the rebuilt
-   * root is one the programs keep; a leaf from the last minute is not
-   * listed yet.
+   * root is one the programs keep (checked with a chain reader); a leaf
+   * from the last minute may not be listed yet. Pass the result to
+   * `witness` as `registry` or `census`.
    */
   async localWitness(tree: "registry" | "census", leaf: FieldElement, maxLeaves = 50_000): Promise<MerkleWitness> {
     if (!Number.isSafeInteger(maxLeaves) || maxLeaves < 0 || maxLeaves > 2 ** TREE_DEPTH) {
@@ -547,7 +647,7 @@ export class GhostLink {
     let from = 0;
     let snapshotSize: number | undefined;
     for (;;) {
-      const page = await this.getJson<LeavesResponse>(this.config.indexer, `/leaves/${tree}?from=${from}&limit=5000`);
+      const page = await this.#indexer<LeavesResponse>(`/leaves/${tree}?from=${from}&limit=5000`);
       if (!page || !Number.isSafeInteger(page.nextIndex) || page.nextIndex < from ||
         !Array.isArray(page.leaves) || page.from !== from || page.leaves.length > 5000 ||
         page.leaves.length > page.nextIndex - from) {
@@ -573,14 +673,12 @@ export class GhostLink {
     }
     if (index < 0) throw new Error(`leaf is not in the ${tree} tree`);
     const path = local.path(index);
+    await this.#checkRoot(tree, local.root);
     return { index, siblings: path.siblings, root: local.root };
   }
 
   async latestCensus(wallet: Uint8Array, mint: Uint8Array): Promise<CensusLatestResponse> {
-    return this.getJson(
-      this.config.indexer,
-      `/census/latest?wallet=${toBase58(wallet)}&mint=${toBase58(mint)}`,
-    );
+    return this.#indexer(`/census/latest?wallet=${toBase58(wallet)}&mint=${toBase58(mint)}`);
   }
 
   /**
@@ -588,8 +686,10 @@ export class GhostLink {
    * path (the registered commitment must be this identity's) and, with a
    * `mint`, the path of its latest census snapshot of that mint. Every
    * path is verified against its leaf and root here; the chain checks the
-   * roots. The lookups tell the indexer the wallet and mint (use
-   * `localWitness` for a registry path that does not).
+   * roots, and so does this method with a chain reader. The lookups tell
+   * the indexer the wallet and mint. To avoid that, pass paths you got from
+   * `localWitness`: with `registry` (and, for a claim, `census`) nothing is
+   * asked about the wallet.
    */
   async witness(params: WitnessParams): Promise<LoginWitnessData> {
     const wait = params.wait;
@@ -602,7 +702,10 @@ export class GhostLink {
       try {
         return await this.#witnessOnce(params);
       } catch (error) {
-        const retryable = error instanceof WitnessPendingError || (error instanceof IndexerRequestError && error.status === 404);
+        // Not there yet, busy, or unreachable: all three pass. Anything else is an answer.
+        const retryable = error instanceof WitnessPendingError || error instanceof RequestTimeoutError || error instanceof TypeError ||
+          // An RPC node a little behind the indexer.
+          error instanceof UnknownRootError || (error instanceof IndexerRequestError && (error.status === 404 || error.status === 429 || error.status >= 500));
         const remaining = deadline - Date.now();
         if (!wait || !retryable || remaining <= 0 || wait.signal?.aborted) throw error;
         await sleep(Math.min(wait.pollMs ?? 2_000, remaining), wait.signal);
@@ -610,15 +713,26 @@ export class GhostLink {
     }
   }
 
-  async #witnessOnce({ identity, wallet, mint }: WitnessParams): Promise<LoginWitnessData> {
+  async #witnessOnce(params: WitnessParams): Promise<LoginWitnessData> {
+    const { identity, wallet, mint } = params;
     if (!(wallet instanceof Uint8Array) || wallet.length !== 32) throw new Error("wallet must be a 32-byte public key");
-    const binding = await this.getJson<BindingResponse>(this.config.indexer, `/registry/binding/${toBase58(wallet)}`);
-    if (typeof binding?.commitment !== "string" || binding.commitment.toLowerCase() !== bytesToHex(fieldToBytes32(identity.commitment))) {
-      throw new Error("this wallet is registered with a different identity (another domain, cluster or second factor derived it)");
+    const leaf = registryLeaf(wallet, identity.commitment);
+    let registry = params.registry;
+    if (registry) {
+      await this.#checkGiven("registry", leaf, registry);
+    } else {
+      const binding = await this.#indexer<BindingResponse>(`/registry/binding/${toBase58(wallet)}`);
+      if (typeof binding?.commitment !== "string" || binding.commitment.toLowerCase() !== bytesToHex(fieldToBytes32(identity.commitment))) {
+        throw new Error("this wallet is registered with a different identity (another domain, cluster or second factor derived it)");
+      }
+      registry = await this.verifiedPath("registry", binding.leafIndex, leaf);
     }
-    const registry = await this.verifiedPath("registry", binding.leafIndex, registryLeaf(wallet, identity.commitment));
     const witness: LoginWitnessData = { registry: { walletPubkey: wallet.slice(), ...registry } };
-    if (mint !== undefined) {
+    if (params.census) {
+      if (mint === undefined) throw new Error("a census path needs its mint");
+      await this.#checkGiven("census", censusLeaf(wallet, mint, params.census.amount, params.census.slot), params.census);
+      witness.census = { ...params.census };
+    } else if (mint !== undefined) {
       const census = await this.latestCensus(wallet, mint);
       if (census?.wallet !== toBase58(wallet) || census.mint !== toBase58(mint)) throw new Error("indexer answered for another wallet or mint");
       const amount = u64FromDecimal(census.amount), slot = u64FromDecimal(census.slot);
@@ -626,6 +740,12 @@ export class GhostLink {
       witness.census = { ...path, amount, slot };
     }
     return witness;
+  }
+
+  /** A path the caller brought: the same checks as one the indexer served. */
+  async #checkGiven(tree: "registry" | "census", leaf: FieldElement, path: MerkleWitness): Promise<void> {
+    if (!verifyWitness(leaf, path)) throw new Error(`the given ${tree} path is not for this wallet`);
+    await this.#checkRoot(tree, path.root);
   }
 
   // ---- login -------------------------------------------------------------
@@ -792,7 +912,9 @@ export class GhostLink {
    * the eventual deposit; this method does not validate transaction bytes.
    */
   async verifyFunding(options: FundingOptions): Promise<FundingOptions> {
-    const meta = await this.getJson<{ pocket?: string }>(options.blinkUrl, "");
+    const answer = await getJson(this.fetchFn, options.blinkUrl, this.config.requests);
+    if (!answer.ok) throw new Error(`funding endpoint: HTTP ${answer.status}`);
+    const meta = (answer.body ?? {}) as { pocket?: string };
     if (meta.pocket !== options.address) {
       throw new Error(`funding endpoint names pocket ${meta.pocket ?? "(none)"}, expected ${options.address}`);
     }
@@ -938,6 +1060,7 @@ export class GhostLink {
     return {
       action, pocket, appId, ownerActionNonce: nonce, registryRoot: registry.root, proof: proofToBytes(result.proof as never),
       ...(action === "sweep" ? { home: state.home } : {}),
+      ...(action === "revoke" ? { authorizationEpoch: state.authorizationEpoch } : {}),
       ...(change ? { change, changeBorsh } : {}),
     };
   }
@@ -950,13 +1073,52 @@ export class GhostLink {
    * policy change with `ownerActionInstructions`. The default request ID is
    * the request digest, so a retry after a lost reply reconciles the same
    * operation instead of spending another proof.
+   *
+   * With a chain reader, a revoke or sweep returns only once the chain shows
+   * its effect: the session is closed and the revocation epoch raised, or
+   * the named token accounts are empty and the surplus SOL has left. If that
+   * does not happen within `timeoutMs` of the receipt it throws
+   * `OwnerActionUnconfirmedError`. Without one, the receipt is the relayer's
+   * word.
    */
   async submitOwnerAction(authorization: OwnerAuthorization, options: RelayOptions & { tokenPairs?: readonly SweepTokenPair[] } = {}): Promise<RelayerReceipt> {
     if (authorization.action === "propose" && authorization.change && !("home" in authorization.change)) {
       throw new Error("the reference relayer submits only home changes; send a policy change with ownerActionInstructions");
     }
     const request = ownerActionRequest(authorization, { tokenPairs: options.tokenPairs });
-    return this.#relay("/owner-action", request, options, relayerRequestDigest("/owner-action", request));
+    const id = relayerRequestDigest("/owner-action", request);
+    if (!this.config.chain || (authorization.action !== "revoke" && authorization.action !== "sweep")) {
+      return this.#relay("/owner-action", request, options, id);
+    }
+    const before = authorization.action === "sweep" ? await this.#lamports(authorization.pocket) : 0n;
+    const receipt = await this.#relay("/owner-action", request, options, id);
+    const deadline = Date.now() + (options.timeoutMs ?? 60_000);
+    // The action was sent, so an RPC that fails now must not hide that: ask again until the deadline.
+    while (!await this.#ownerActionLanded(authorization, before, options.tokenPairs ?? []).catch(() => false)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new OwnerActionUnconfirmedError(authorization.action, receipt);
+      await sleep(Math.min(options.pollMs ?? 500, remaining));
+    }
+    return receipt;
+  }
+
+  async #lamports(address: Uint8Array): Promise<bigint> {
+    return (await (await this.#chain()).getAccount(address))?.lamports ?? 0n;
+  }
+
+  /** Whether the chain shows what a revoke or sweep does. Judged by effect, never by the relayer's receipt. */
+  async #ownerActionLanded(a: OwnerAuthorization, lamportsBefore: bigint, tokenPairs: readonly SweepTokenPair[]): Promise<boolean> {
+    if (a.action === "revoke") {
+      const state = await this.pocketState(a.pocket);
+      return state !== null && state.sessionExpirySlot === 0n && (a.authorizationEpoch === undefined || state.authorizationEpoch > a.authorizationEpoch);
+    }
+    for (const { source } of tokenPairs) {
+      const account = await (await this.#chain()).getAccount(source);
+      // An SPL token account holds its balance in the 8 bytes after mint and owner.
+      if (account && account.data.subarray(64, 72).some((b) => b !== 0)) return false;
+    }
+    // Only SOL above the account's own rent leaves; a pocket that held none has nothing to show.
+    return lamportsBefore <= POCKET_RENT_LAMPORTS || await this.#lamports(a.pocket) < lamportsBefore;
   }
 
   /**
@@ -1038,17 +1200,23 @@ export class GhostLink {
           }
         : undefined,
     };
-    const tx = await this.postJson<IntentSubmission>(this.config.solver, "/intent", req);
-    return this.checkedIntentStatus(tx, expectedHash);
+    const answer = await requestJson(this.fetchFn, joinUrl(this.config.solver, "/intent"), {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(req),
+    }, SUBMIT_TIMEOUT_MS).catch(() => { throw new IntentSubmissionError(expectedHash); });
+    if (!answer.ok) {
+      const error = (answer.body as { error?: unknown } | null | undefined)?.error;
+      throw new IntentSubmissionError(expectedHash, answer.status, typeof error === "string" ? error.slice(0, 200) : "");
+    }
+    return this.checkedIntentStatus(answer.body, expectedHash);
   }
 
   /** Poll the exact intent; a submission receipt is not confirmation. */
   async intentStatus(intentHashHex: string): Promise<IntentSubmission> {
     if (!this.config.solver) throw new Error("no solver configured");
     if (!/^[0-9a-f]{64}$/.test(intentHashHex)) throw new Error("invalid intent hash");
-    const response = await this.fetchFn(`${this.config.solver}/intents/${intentHashHex}`);
-    if (!response.ok) throw new Error(`solver status: HTTP ${response.status}`);
-    return this.checkedIntentStatus(await response.json(), intentHashHex);
+    const answer = await getJson(this.fetchFn, joinUrl(this.config.solver, `/intents/${intentHashHex}`), this.config.requests);
+    if (!answer.ok) throw new Error(`solver status: HTTP ${answer.status}`);
+    return this.checkedIntentStatus(answer.body, intentHashHex);
   }
 
   private checkedIntentStatus(value: unknown, expectedHash: string): IntentSubmission {

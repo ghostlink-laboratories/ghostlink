@@ -29,6 +29,8 @@ export interface OwnerAuthorization {
   appId: FieldElement;
   /** The nonce the proof binds; the action consumes it. */
   ownerActionNonce: bigint;
+  /** Revoke only: the pocket's revocation epoch when the proof was made; the revoke raises it. */
+  authorizationEpoch?: bigint;
   /** Sweep only: the pocket's recovery home read from the chain. Funds go only there. */
   home?: Uint8Array;
   /** Propose and cancel: the change, and its Borsh encoding the proof binds. */
