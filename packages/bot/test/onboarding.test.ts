@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
 import { intentHash } from "@ghostlink/common";
-import { BotKeyStore, BotOnboarding, createBotAuthorizationServer, type BotConsent } from "../src/index.js";
+import { BotKeyStore, BotOnboarding, createBotAuthorizationServer, type BotAuthorizationServerOptions, type BotConsent } from "../src/index.js";
 import { deployment, initData, NOW, pocketAccount, policy, TOKEN, USER } from "./helpers.js";
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -246,6 +246,58 @@ describe("durable bot authorization", () => {
     } finally { w.setWait(undefined); for (const release of releases) release(); }
     expect((await Promise.all(requests)).map(r => r.status)).toEqual(Array(8).fill(200));
     expect((await post()).status).toBe(200);
+  });
+});
+
+describe("request allowances", () => {
+  const owner = "https://owner.example.com", bot = "https://bot.example.com";
+  async function serve(options?: BotAuthorizationServerOptions) {
+    const w = world(), m = w.manager();
+    const server = createBotAuthorizationServer(m, owner, options);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    cleanup.push(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const address = server.address(); if (!address || typeof address === "string") throw new Error("no address");
+    // Every request comes from one address, as behind a proxy.
+    const post = async (path: string, auth: string | undefined, body: unknown = {}, headers: Record<string, string> = {}, origin = owner) =>
+      (await fetch(`http://127.0.0.1:${address.port}${path}`, { method: "POST",
+        headers: { origin, "content-type": "application/json", ...(auth === undefined ? {} : { authorization: `tma ${auth}` }), ...headers }, body: JSON.stringify(body) })).status;
+    return { w, m, post };
+  }
+
+  it("lets nobody without a sign-in use up a signed-in user's allowance", async () => {
+    const { w, m, post } = await serve();
+    const { consent } = await m.create(initData(), w.input);
+    const forged = initData(42, NOW, {}, "12345:" + "b".repeat(32));
+    const statuses: number[] = [];
+    for (let i = 0; i < 40; i++) statuses.push(await post("/requests", i % 2 ? undefined : forged, w.input));
+    expect(statuses.slice(0, 30).every(s => s === 401 || s === 403)).toBe(true);
+    expect(statuses.slice(30)).toEqual(Array(10).fill(429));
+    expect(await post(`/requests/${consent.id}/status`, initData())).toBe(200);
+    expect(await post(`/requests/${consent.id}/cancel`, initData())).toBe(200);
+  });
+
+  it("counts each Telegram user separately, and lets a real pairing claim through a flood of guesses", async () => {
+    const { m, w, post } = await serve({ userRequestsPerMinute: 3 });
+    const { consent } = await m.create(initData(), w.input), status = `/requests/${consent.id}/status`;
+    expect([await post(status, initData()), await post(status, initData()), await post(status, initData()), await post(status, initData())]).toEqual([200, 200, 200, 429]);
+    // Fresh sign-in data does not buy a new allowance; another user has their own.
+    expect(await post(status, initData(42, NOW - 1))).toBe(429);
+    const raw = initData(43, NOW, { signature: "synthetic-owner-must-reject" }), token = "ac".repeat(32);
+    const tokenHash = createHash("sha256").update(Buffer.from(token, "hex")).digest("hex");
+    expect(await post("/pairings/create", raw, { tokenHash }, {}, bot)).toBe(200);
+    const guess = { code: `GLP1.12345.43.${"00".repeat(32)}`, claimId: "bd".repeat(32) };
+    for (let i = 0; i < 31; i++) expect(await post("/pairings/claim", undefined, guess)).toBe(i < 30 ? 403 : 429);
+    expect(await post("/pairings/claim", undefined, { ...guess, code: `GLP1.12345.43.${token}` })).toBe(200);
+  });
+
+  it("reads the client address from the proxy only when told to", async () => {
+    const from = (ip: string) => ({ "x-forwarded-for": `203.0.113.9, ${ip}` });
+    const trusting = await serve({ trustProxy: true, failedRequestsPerMinute: 1 });
+    expect([await trusting.post("/requests", undefined, {}, from("192.0.2.1")), await trusting.post("/requests", undefined, {}, from("192.0.2.1")),
+      await trusting.post("/requests", undefined, {}, from("192.0.2.2"))]).toEqual([401, 429, 401]);
+    const direct = await serve({ failedRequestsPerMinute: 1 });
+    expect([await direct.post("/requests", undefined, {}, from("192.0.2.1")), await direct.post("/requests", undefined, {}, from("192.0.2.2"))]).toEqual([401, 429]);
+    expect(() => createBotAuthorizationServer(direct.m, owner, { userRequestsPerMinute: 0 })).toThrow(/rate limits/);
   });
 });
 
