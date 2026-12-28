@@ -6,13 +6,15 @@
  * user sees and what the proof is made for.
  */
 import { useEffect, useRef, useState } from "react";
-import { listenForHandoffRequest, rememberDomain, webDomainStore, type HandoffFailureCode, type HandoffLoginRequest } from "@ghostlink/sdk";
+import { listenForHandoffRequest, rememberDomain, webDomainStore, type HandoffFailureCode, type HandoffLoginRequest, type HandoffPocketRequest } from "@ghostlink/sdk";
 import { SLOT_MS_ESTIMATE, toBase58 } from "@ghostlink/common";
 import { ASKED_MINTS, approveLogin, explainFailure, snapshotFor, type Failure } from "../lib/approve";
 import { armWhenSeen } from "../lib/arming";
 import { requestFacts, type RequestFacts } from "../lib/consent";
+import { refusedRequest } from "../lib/pocket";
 import { dimmed, s } from "../lib/styles";
 import { SiteReceives } from "./consent";
+import { PocketHandoff, PocketRefused } from "./handoff-pocket";
 import { useIdentity } from "./identity";
 import { Button, Frame, WalletPanel } from "./ui";
 
@@ -25,7 +27,9 @@ type Phase =
   | { kind: "approved"; appId: string }
   | { kind: "declined" }
   | { kind: "gave-up"; code: HandoffFailureCode }
-  | { kind: "refused"; origin: string };
+  | { kind: "refused"; origin: string }
+  | { kind: "pocket"; request: HandoffPocketRequest }
+  | { kind: "pocket-refused"; origin: string; reason?: string };
 
 /** What the site was told, for the screen that ends an unfinished sign-in: all of it, so nothing is told behind the user's back. */
 export const TOLD_THE_SITE: Record<HandoffFailureCode, string> = {
@@ -58,6 +62,17 @@ export function Handoff() {
     const responder = listenForHandoffRequest({
       onRequest: (r) => { setRequest(r); setPhase({ kind: "request" }); },
       onRefused: (origin) => setPhase({ kind: "refused", origin }),
+      // Without the owner circuit nobody could end a pocket here, so this app does not approve any.
+      ...(config.owner ? {
+        deployment: config.deployment,
+        onPocketRequest: (r: HandoffPocketRequest) => {
+          const reason = refusedRequest(r, { maxSessionSlots: BigInt(config.maxPocketSessionSlots), tokens: config.tokens });
+          if (reason === null) { setPhase({ kind: "pocket", request: r }); return; }
+          r.fail("request_refused");
+          setPhase({ kind: "pocket-refused", origin: r.origin, reason });
+        },
+        onPocketRefused: (origin: string) => setPhase({ kind: "pocket-refused", origin }),
+      } : {}),
     });
     setPhase(responder.opened ? { kind: "waiting" } : { kind: "no-opener" });
   }, []);
@@ -120,7 +135,7 @@ export function Handoff() {
   if (phase.kind === "no-opener") {
     return (
       <Frame title="Nothing to approve">
-        <p>This page answers sign-in requests from other sites. Open it with a site&apos;s sign-in button.</p>
+        <p>This page answers requests from other sites. Open it with a button on a site.</p>
         <p><a href="/">Go to {config.appName}</a></p>
       </Frame>
     );
@@ -134,6 +149,8 @@ export function Handoff() {
       </Frame>
     );
   }
+  if (phase.kind === "pocket") return <PocketHandoff request={phase.request} />;
+  if (phase.kind === "pocket-refused") return <PocketRefused origin={phase.origin} reason={phase.reason} />;
   if (phase.kind === "waiting" || !request) {
     return <Frame title="Waiting for the site"><p>Waiting for the site that opened this window to send its request…</p></Frame>;
   }

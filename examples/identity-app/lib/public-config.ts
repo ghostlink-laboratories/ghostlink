@@ -1,4 +1,5 @@
 import type { DeploymentManifest } from "@ghostlink/common";
+import type { KnownToken } from "./tokens";
 
 /** One circuit's proving artifacts, as the browser fetches them. */
 export interface ArtifactConfig {
@@ -28,6 +29,10 @@ export interface PublicConfig {
   pinsFromServedFiles: boolean;
   /** The longest login session this app grants, in slots (decimal). */
   maxSessionSlots: string;
+  /** The longest a site's key may trade from a pocket after one approval, in slots (decimal). */
+  maxPocketSessionSlots: string;
+  /** The tokens the consent screen shows by name. */
+  tokens: KnownToken[];
   /** The in-browser development wallet (localnet only). */
   devWallet: boolean;
   /** Configuration problems to show instead of failing later. */

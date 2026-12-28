@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { LOCALNET_DEPLOYMENT, assertSecureUrl, parseDeployment, type DeploymentManifest } from "@ghostlink/common";
 import type { ArtifactConfig, PublicConfig } from "./public-config";
+import { builtInTokens, parseTokens, type KnownToken } from "./tokens";
 
 /** The circuit files this app can serve itself in local development, by public name. */
 export const SERVED_CIRCUITS: Readonly<Record<string, string>> = {
@@ -70,7 +71,20 @@ function artifacts(circuit: "login" | "owner", served: string | null): { config:
   };
 }
 
-const SLOTS = /^[1-9][0-9]{0,5}$/;
+/** The tokens the consent screen calls by name: the built-in ones and those in the file IDENTITY_TOKENS names. */
+function loadTokens(cluster: DeploymentManifest["cluster"]): { tokens: KnownToken[]; problem?: string } {
+  const builtIn = builtInTokens(cluster), path = env("IDENTITY_TOKENS");
+  if (!path) return { tokens: builtIn };
+  try {
+    return { tokens: parseTokens(JSON.parse(readFileSync(path, "utf8")), builtIn) };
+  } catch (error) {
+    return { tokens: builtIn, problem: `IDENTITY_TOKENS (${path}) is not a valid token list: ${(error as Error).message}.` };
+  }
+}
+
+const SLOTS = /^[1-9][0-9]{0,6}$/;
+/** The longest a pocket approval may ever last here: about a week. */
+const MAX_POCKET_SESSION_SLOTS = 3_024_000n;
 /** A host as `window.location.host` has it: no scheme, no path. */
 const HOST = /^(?=.{1,253}(:|$))[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?$/;
 
@@ -95,6 +109,11 @@ export function loadConfig(): PublicConfig {
   const maxSessionSlots = env("HANDOFF_MAX_SESSION_SLOTS") ?? "9000";
   const slotsValid = SLOTS.test(maxSessionSlots) && BigInt(maxSessionSlots) <= 216_000n;
   if (!slotsValid) problems.push("HANDOFF_MAX_SESSION_SLOTS must be a whole number from 1 to 216000; using 9000.");
+  const maxPocketSessionSlots = env("HANDOFF_MAX_POCKET_SESSION_SLOTS") ?? "216000";
+  const pocketSlotsValid = SLOTS.test(maxPocketSessionSlots) && BigInt(maxPocketSessionSlots) <= MAX_POCKET_SESSION_SLOTS;
+  if (!pocketSlotsValid) problems.push(`HANDOFF_MAX_POCKET_SESSION_SLOTS must be a whole number from 1 to ${MAX_POCKET_SESSION_SLOTS}; using 216000.`);
+  const { tokens, problem: tokenProblem } = loadTokens(deployment.cluster);
+  if (tokenProblem) problems.push(tokenProblem);
   const secure = (name: string, value: string) => {
     try { assertSecureUrl(value, name); return true; }
     catch (error) { problems.push(`${(error as Error).message}.`); return false; }
@@ -126,6 +145,8 @@ export function loadConfig(): PublicConfig {
     owner: owner.config,
     pinsFromServedFiles: login.fromFiles || owner.fromFiles,
     maxSessionSlots: slotsValid ? maxSessionSlots : "9000",
+    maxPocketSessionSlots: pocketSlotsValid ? maxPocketSessionSlots : "216000",
+    tokens,
     devWallet: devWallet && local,
     problems,
   };

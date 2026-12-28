@@ -4,6 +4,7 @@ import { deriveIdentity, type DerivedIdentity } from "@ghostlink/sdk";
 import { ed25519 } from "@noble/curves/ed25519";
 import type { IdentityContextValue } from "../components/identity";
 import type { PublicConfig } from "../lib/public-config";
+import { builtInTokens } from "../lib/tokens";
 import type { ConnectedWallet } from "../lib/wallets";
 
 const seed = new Uint8Array(32).fill(7);
@@ -14,7 +15,7 @@ export const wallet: ConnectedWallet = { name: "Test wallet", address: toBase58(
 export const config: PublicConfig = {
   appName: "Identity", identityDomain: "id.example.com", deployment: LOCALNET_DEPLOYMENT, indexer: "https://indexer.test", relayer: "https://relayer.test",
   rpc: "https://rpc.test", login: null, owner: { wasmUrl: "/circuits/owner.wasm", zkeyUrl: "/circuits/owner.zkey" },
-  pinsFromServedFiles: false, maxSessionSlots: "9000", devWallet: false, problems: [],
+  pinsFromServedFiles: false, maxSessionSlots: "9000", maxPocketSessionSlots: "216000", tokens: builtInTokens("mainnet-beta"), devWallet: false, problems: [],
 };
 
 export const derive = (secondFactor?: Uint8Array): Promise<DerivedIdentity> => deriveIdentity(wallet.signer,

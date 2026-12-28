@@ -74,6 +74,28 @@ describe("configuration problems", () => {
   });
 });
 
+describe("pockets", () => {
+  it("limits an approval to half a day unless the operator says otherwise, and to a week in any case", () => {
+    set({ ...artifacts, HANDOFF_MAX_POCKET_SESSION_SLOTS: "" });
+    expect(loadConfig().maxPocketSessionSlots).toBe("216000");
+    set({ HANDOFF_MAX_POCKET_SESSION_SLOTS: "3024000" });
+    expect(loadConfig()).toMatchObject({ problems: [], maxPocketSessionSlots: "3024000" });
+    for (const value of ["3024001", "0", "-1", "all"]) {
+      set({ HANDOFF_MAX_POCKET_SESSION_SLOTS: value });
+      expect(loadConfig(), value).toMatchObject({ problems: [expect.stringContaining("HANDOFF_MAX_POCKET_SESSION_SLOTS")], maxPocketSessionSlots: "216000" });
+    }
+  });
+
+  it("reads the operator's tokens from a file, and says what is wrong with a bad one", () => {
+    const path = join(dir, "tokens.json"), token = { symbol: "BONK", mint: toBase58(new Uint8Array(32).fill(4)), feedIdHex: "ab".repeat(32), decimals: 5 };
+    set({ ...artifacts, HANDOFF_MAX_POCKET_SESSION_SLOTS: "", IDENTITY_TOKENS: path });
+    writeFileSync(path, JSON.stringify([token]));
+    expect(loadConfig()).toMatchObject({ problems: [], tokens: [{ symbol: "SOL" }, token] });
+    writeFileSync(path, JSON.stringify([{ ...token, decimals: "5" }]));
+    expect(loadConfig()).toMatchObject({ problems: [expect.stringMatching(/IDENTITY_TOKENS .* entry 1 needs decimals/)], tokens: [{ symbol: "SOL" }] });
+  });
+});
+
 describe("content security policy", () => {
   const policy = (path = "/") => proxy(new NextRequest(`https://id.example.com${path}`)).headers.get("content-security-policy")!;
   const directive = (text: string, name: string) => text.split("; ").find((d) => d.startsWith(`${name} `))?.split(" ").slice(1);
