@@ -13,10 +13,17 @@
  * expiry, bound to a session key the site generated itself: the site keeps
  * the private half and signs its backend's single-use nonce with it.
  *
+ * The same window can approve an app pocket: an on-chain account with
+ * spending rules that the site's session key may trade from. The site
+ * proposes the rules and gives a public key, usually its server's. The user
+ * chooses the home address and may lower the daily limit; the proof binds
+ * the result. Whoever holds the session key opens the pocket.
+ *
  * Protocol version 1. The message table, origin rules and the security
  * argument are in docs/IDENTITY-HANDOFF.md; this module is the reference
  * implementation of both sides. It touches no Node built-in, so it runs in
- * any page; `parseHandoffSignIn` is the only part a backend needs.
+ * any page; `parseHandoffSignIn` and `parseHandoffPocket` are the only
+ * parts a backend needs.
  */
 import {
   FIELD_PRIME,
@@ -26,11 +33,24 @@ import {
   homeHash,
   hexToBytes,
   loginChallengeDigest,
+  parseDeployment,
   pk,
+  pocketAuthorizationContext,
+  pocketPda,
+  policyHash,
+  proofToBytes,
+  publicSignalsToBytes,
   sessionCommitment,
+  sessionDeployment,
   toBase58,
+  type DeploymentManifest,
+  type Policy,
+  type PolicyDto,
+  type SnarkjsProof,
 } from "@ghostlink/common";
+import type { GhostLinkAuthorization } from "./ghostlink.js";
 import { provenClaim, type HoldsAtLeastClaim, type ProvenClaim } from "./login.js";
+import { canonicalConsentPolicy, policyFromDto, policyToDto } from "./policy.js";
 import { SESSION_KIND_ED25519, sessionPublicKey, softwareSession, type SessionPublicKey, type SessionSigner } from "./session.js";
 
 /** The `protocol` field of every handoff message. */
@@ -98,11 +118,16 @@ export interface HandoffClaim {
   maxAgeSlots: bigint;
 }
 
-/** Identity app to site, before anything else: "I am loaded; send your request". Carries nothing else. */
+/** What a site can ask for. */
+export type HandoffRequestKind = "login" | "pocket";
+
+/** Identity app to site, before anything else: "I am loaded; send your request". Says nothing about the user. */
 export interface HandoffReadyMessage {
   protocol: typeof HANDOFF_PROTOCOL;
   version: number;
   type: "ready";
+  /** The requests this app answers. Absent, it answers logins only. */
+  accepts?: HandoffRequestKind[];
 }
 
 /** Site to identity app. Only public values: the session's public key, a lifetime and an optional claim. */
@@ -146,7 +171,51 @@ export interface HandoffResultMessage {
   };
 }
 
-/** Identity app to site: the user declined. */
+/**
+ * Site to identity app: "may this public key spend from a pocket under
+ * these rules?" It has no field for a home address, a wallet, an origin or
+ * an existing pocket: the user, the browser and the chain supply those.
+ */
+export interface HandoffPocketRequestMessage {
+  protocol: typeof HANDOFF_PROTOCOL;
+  version: typeof HANDOFF_VERSION;
+  type: "pocket-request";
+  /** 32 random bytes as lowercase hex; every answer repeats it. */
+  id: string;
+  request: {
+    /** The Ed25519 public key that will sign trades, 32 bytes as lowercase hex. For a bot, its server's. */
+    sessionKeyHex: string;
+    /** Requested session lifetime in slots, decimal, 1 to `policy.sessionMaxSlots`. */
+    sessionSlots: string;
+    /** The proposed rules. Not used when the user already has a pocket for this site. */
+    policy: PolicyDto;
+  };
+}
+
+/** Identity app to site, after the user approved a pocket. */
+export interface HandoffPocketResultMessage {
+  protocol: typeof HANDOFF_PROTOCOL;
+  version: typeof HANDOFF_VERSION;
+  type: "pocket-result";
+  id: string;
+  result: {
+    proof: Groth16ProofJson;
+    /** The 12 public signals, canonical decimal strings in circuit order. */
+    publicSignals: string[];
+    /** The slot the session key expires at, decimal. */
+    expirySlot: string;
+    /** The address every withdrawal goes to, base58. The user chose it. */
+    home: string;
+    /** The rules the proof binds: the proposal, perhaps with a lower daily limit, or those of the existing pocket. */
+    policy: PolicyDto;
+    /** The pocket's revocation epoch the proof binds, decimal; 0 for a new pocket. */
+    authorizationEpoch: string;
+    /** True when the pocket does not exist yet, so opening this session creates it. */
+    created: boolean;
+  };
+}
+
+/** Identity app to site: the user declined a login or a pocket. */
 export interface HandoffRefusalMessage {
   protocol: typeof HANDOFF_PROTOCOL;
   version: typeof HANDOFF_VERSION;
@@ -154,24 +223,26 @@ export interface HandoffRefusalMessage {
   id: string;
 }
 
-/** Identity app to site: the login could not be completed. It never says why in terms of the user or their wallet. */
+/** Identity app to site: a login or a pocket could not be completed. It never says why in terms of the user or their wallet. */
 export interface HandoffFailureMessage {
   protocol: typeof HANDOFF_PROTOCOL;
   version: typeof HANDOFF_VERSION;
   type: "login-error";
   id: string;
   code: HandoffFailureCode;
-  /** The fixed sentence for `code` (`HANDOFF_FAILURE_TEXT`). Receivers use the code, not this text. */
+  /** The fixed sentence for `code` (`HANDOFF_FAILURE_TEXT` or `HANDOFF_POCKET_FAILURE_TEXT`). Receivers use the code, not this text. */
   message: string;
 }
 
 /**
- * All a site learns when a login fails:
+ * All a site learns when a request fails:
  * - `not_completed`: the user could not finish. The site is not told why: whether a wallet is
  *   registered, was registered a moment ago or holds enough of a token is the user's to tell.
  * - `unavailable`: a service the identity app needs did not answer; trying again later can work.
  * - `request_refused`: the site asked for something no identity app should answer (a holdings claim
- *   with a zero threshold or a snapshot age below `HANDOFF_MIN_CLAIM_AGE_SLOTS`).
+ *   with a zero threshold or a snapshot age below `HANDOFF_MIN_CLAIM_AGE_SLOTS`; pocket rules that are
+ *   malformed, outside the program's limits or could never trade), or that this one does not allow. It
+ *   depends on the request alone, never on who the user is or what they have.
  */
 export type HandoffFailureCode = "not_completed" | "unavailable" | "request_refused";
 
@@ -183,31 +254,42 @@ export const HANDOFF_FAILURE_TEXT: Readonly<Record<HandoffFailureCode, string>> 
     `a snapshot age of at least ${HANDOFF_MIN_CLAIM_AGE_SLOTS} slots.`,
 });
 
+/** The same for a pocket request. */
+export const HANDOFF_POCKET_FAILURE_TEXT: Readonly<Record<HandoffFailureCode, string>> = Object.freeze({
+  not_completed: "The approval was not completed. The approval window told you why.",
+  unavailable: "The approval service is not available right now. Please try again later.",
+  request_refused: "The approval service does not accept this request: the proposed rules are not valid or could never trade, " +
+    "or the session is longer than it allows.",
+});
+
 /** A code from the wire. Anything unknown, such as an older identity app's more detailed code, is "not completed". */
 function failureCode(value: unknown): HandoffFailureCode {
   return typeof value === "string" && Object.hasOwn(HANDOFF_FAILURE_TEXT, value) ? value as HandoffFailureCode : "not_completed";
 }
 
 export type HandoffMessage = HandoffReadyMessage | HandoffRequestMessage | HandoffResultMessage |
-  HandoffRefusalMessage | HandoffFailureMessage;
+  HandoffPocketRequestMessage | HandoffPocketResultMessage | HandoffRefusalMessage | HandoffFailureMessage;
 
 // ---- errors ------------------------------------------------------------------
 
 /**
- * How a handoff ended without a login. Each is a distinct outcome:
- * - `popup_blocked`: the browser did not open the window (call `requestLogin` directly in a click handler).
+ * How a handoff ended without a result. Each is a distinct outcome:
+ * - `popup_blocked`: the browser did not open the window (call `requestLogin` or `requestPocket` directly in a click handler).
  * - `closed`: the user closed the window before answering.
  * - `refused`: the user declined in the identity app.
- * - `failed`: the identity app could not complete the login; `identityCode` is its `HandoffFailureCode`.
+ * - `failed`: the identity app could not complete the request; `identityCode` is its `HandoffFailureCode`.
+ *   Without an `identityCode`, `requestPocket` could not read the current slot to check the answer.
  * - `timeout`: no answer within `timeoutMs`.
  * - `aborted`: the caller's `AbortSignal` fired.
  * - `unsupported_version`: the identity app speaks another protocol version.
+ * - `unsupported_request`: the identity app does not answer this kind of request (an older one knows only logins).
  * - `invalid_response`: the identity app answered this request with a proof that is not for this
- *   site, this session key or the requested claim. Do not retry against that identity app.
+ *   site, this session key, the requested claim or acceptable pocket rules. Do not retry against that
+ *   identity app. For a pocket, first check that both of you use the same deployment.
  * - `invalid_request`: the options were refused before anything was opened.
  */
 export type HandoffErrorCode = "popup_blocked" | "closed" | "refused" | "failed" | "timeout" | "aborted" |
-  "unsupported_version" | "invalid_response" | "invalid_request";
+  "unsupported_version" | "unsupported_request" | "invalid_response" | "invalid_request";
 
 export class HandoffError extends Error {
   constructor(readonly code: HandoffErrorCode, message: string, readonly identityCode?: HandoffFailureCode) {
@@ -270,7 +352,13 @@ function copyProof(value: unknown): Groth16ProofJson | null {
   return pi_a && pi_b && pi_c ? { pi_a, pi_b, pi_c, protocol: "groth16", curve: "bn128" } : null;
 }
 
-/** A request the identity app accepted, decoded. */
+/** An Ed25519 session key as a request carries it, or null when it is not a usable public key. */
+function wireSession(value: unknown): SessionPublicKey | null {
+  if (typeof value !== "string" || !HEX64.test(value)) return null;
+  try { return sessionPublicKey(SESSION_KIND_ED25519, hexToBytes(value)); } catch { return null; }
+}
+
+/** A login request the identity app accepted, decoded. */
 interface DecodedRequest {
   id: string;
   session: SessionPublicKey;
@@ -283,9 +371,8 @@ function decodeRequest(data: Record<string, unknown>): DecodedRequest | { refuse
   if (data.type !== "login-request" || data.version !== HANDOFF_VERSION) return null;
   if (typeof data.id !== "string" || !HEX64.test(data.id) || !isRecord(data.request)) return null;
   const r = data.request;
-  if (typeof r.sessionKeyHex !== "string" || !HEX64.test(r.sessionKeyHex)) return null;
-  let session: SessionPublicKey;
-  try { session = sessionPublicKey(SESSION_KIND_ED25519, hexToBytes(r.sessionKeyHex)); } catch { return null; }
+  const session = wireSession(r.sessionKeyHex);
+  if (!session) return null;
   const sessionSlots = u64(r.sessionSlots);
   if (sessionSlots === null || sessionSlots < 1n || sessionSlots > HANDOFF_MAX_SESSION_SLOTS) return null;
   let claim: HoldsAtLeastClaim | undefined;
@@ -299,6 +386,46 @@ function decodeRequest(data: Record<string, unknown>): DecodedRequest | { refuse
   return { id: data.id, session, sessionSlots, ...(claim ? { claim } : {}) };
 }
 
+/** A pocket request the identity app accepted, decoded. */
+interface DecodedPocketRequest {
+  id: string;
+  session: SessionPublicKey;
+  sessionSlots: bigint;
+  policy: PolicyDto;
+}
+
+/**
+ * The canonical form of rules a site may propose. Throws for anything
+ * malformed, outside the program's limits or unable to trade. A field this
+ * version does not know is refused too: the user could not be shown it.
+ */
+function proposedPolicy(raw: unknown): PolicyDto {
+  const policy = canonicalConsentPolicy(raw);
+  // The pocket refuses any trade above this value unless a passkey signed it, and the handoff binds no passkeys.
+  if (policy.bigActionThresholdUsdE6 === "0") {
+    throw new Error("this policy could never trade: bigActionThresholdUsdE6 is zero, the most one trade signed by an Ed25519 key may spend");
+  }
+  return policy;
+}
+
+/**
+ * A decoded pocket request, the id of one that must be refused, or null for
+ * anything that is not a pocket request. Fields the protocol does not name
+ * (a home address, a wallet, an origin) are never read.
+ */
+function decodePocketRequest(data: Record<string, unknown>): DecodedPocketRequest | { refusedId: string } | null {
+  if (data.type !== "pocket-request" || data.version !== HANDOFF_VERSION) return null;
+  if (typeof data.id !== "string" || !HEX64.test(data.id)) return null;
+  const refused = { refusedId: data.id };
+  if (!isRecord(data.request)) return refused;
+  const session = wireSession(data.request.sessionKeyHex), sessionSlots = u64(data.request.sessionSlots);
+  if (!session || sessionSlots === null || sessionSlots < 1n) return refused;
+  let policy: PolicyDto;
+  try { policy = proposedPolicy(data.request.policy); } catch { return refused; }
+  if (sessionSlots > BigInt(policy.sessionMaxSlots)) return refused;
+  return { id: data.id, session, sessionSlots, policy };
+}
+
 /** What a site expects a result to prove. */
 interface Expectation {
   origin: string;
@@ -306,13 +433,11 @@ interface Expectation {
   claim?: { mint: Uint8Array; threshold: bigint };
 }
 
-/**
- * Checks a result body against what was asked. Returns the decoded result,
- * or a reason. Both sides run it: the identity app before posting (so a bug
- * cannot send a proof for the wrong site), the site before accepting.
- */
-function checkResult(body: unknown, want: Expectation):
-  { ok: true; proof: Groth16ProofJson; publicSignals: string[]; expirySlot: bigint; claim: ProvenClaim | null } | { ok: false; reason: string } {
+interface CheckedProof { ok: true; proof: Groth16ProofJson; publicSignals: string[]; signals: bigint[]; expirySlot: bigint }
+interface Rejected { ok: false; reason: string }
+
+/** What every result must be: a well-formed proof for this origin, bound to this session key and the expiry it names. */
+function checkProof(body: unknown, origin: string, key32: Uint8Array): CheckedProof | Rejected {
   if (!isRecord(body)) return { ok: false, reason: "result is not an object" };
   const proof = copyProof(body.proof);
   if (!proof) return { ok: false, reason: "proof is not a Groth16 proof object" };
@@ -326,12 +451,24 @@ function checkResult(body: unknown, want: Expectation):
   }
   const expirySlot = u64(body.expirySlot);
   if (expirySlot === null) return { ok: false, reason: "expiry slot is not a u64" };
-  if (signals[2] !== domainHash(want.origin)) return { ok: false, reason: "proof is bound to another origin" };
-  if (signals[8] !== sessionCommitment(want.key32, expirySlot)) return { ok: false, reason: "proof is bound to another session key or expiry" };
+  if (signals[2] !== domainHash(origin)) return { ok: false, reason: "proof is bound to another origin" };
+  if (signals[8] !== sessionCommitment(key32, expirySlot)) return { ok: false, reason: "proof is bound to another session key or expiry" };
+  return { ok: true, proof, publicSignals: (raw as string[]).slice(), signals, expirySlot };
+}
+
+/**
+ * Checks a login result against what was asked. Returns the decoded result,
+ * or a reason. Both sides run it: the identity app before posting (so a bug
+ * cannot send a proof for the wrong site), the site before accepting.
+ */
+function checkResult(body: unknown, want: Expectation):
+  { ok: true; proof: Groth16ProofJson; publicSignals: string[]; expirySlot: bigint; claim: ProvenClaim | null } | Rejected {
+  const checked = checkProof(body, want.origin, want.key32);
+  if (!checked.ok) return checked;
+  const { proof, publicSignals, signals, expirySlot } = checked;
   // A login proof publishes home_hash; it must be the zero home, never the wallet.
   if (signals[9] !== homeHash(ZERO_HOME)) return { ok: false, reason: "login proof binds a home address" };
   if (signals[11] !== 0n) return { ok: false, reason: "proof is a pocket authorization, not a login" };
-  const publicSignals = (raw as string[]).slice();
   const claim = provenClaim(publicSignals);
   if (want.claim) {
     if (!claim) return { ok: false, reason: "proof makes no holdings claim" };
@@ -342,6 +479,93 @@ function checkResult(body: unknown, want: Expectation):
     return { ok: false, reason: "proof makes a holdings claim the site did not ask for" };
   }
   return { ok: true, proof, publicSignals, expirySlot, claim };
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+
+/**
+ * True when `approved` is what `proposed` asked for, or the same with a
+ * lower daily limit: the only thing a user may change. A site's server uses
+ * it for a new pocket (`created`), whose rules nothing on chain confirms yet.
+ */
+export function pocketPolicyWithin(proposed: Policy, approved: Policy): boolean {
+  return approved.dailyCapUsdE6 > 0n && approved.dailyCapUsdE6 <= proposed.dailyCapUsdE6 &&
+    sameBytes(policyHash({ ...approved, dailyCapUsdE6: proposed.dailyCapUsdE6 }), policyHash(proposed));
+}
+
+/** The fields a pocket result adds to a login result. */
+interface PocketFields { home: Uint8Array; policy: Policy; authorizationEpoch: bigint; created: boolean }
+
+function pocketFields(body: Record<string, unknown>): PocketFields | null {
+  const home = base58Key(body.home), authorizationEpoch = u64(body.authorizationEpoch);
+  if (!home || authorizationEpoch === null || typeof body.created !== "boolean") return null;
+  try {
+    return { home, policy: policyFromDto(canonicalConsentPolicy(body.policy)), authorizationEpoch, created: body.created };
+  } catch {
+    return null;
+  }
+}
+
+/** The authorization a pocket is opened with, rebuilt from its public parts; null when the proof's numbers do not fit. */
+function pocketAuthorization(proof: Groth16ProofJson, publicSignals: string[], signer: SessionPublicKey, expirySlot: bigint,
+  authorizationEpoch: bigint): GhostLinkAuthorization | null {
+  const appId = BigInt(publicSignals[3]!);
+  try {
+    return { appId, appIdBase58: toBase58(fieldToBytes32(appId)), signer, expirySlot, authorizationEpoch,
+      proof: { appId, snarkjsProof: proof, proof: proofToBytes(proof as unknown as SnarkjsProof), publicSignals,
+        publicInputBytes: publicSignalsToBytes(publicSignals) } };
+  } catch {
+    return null;
+  }
+}
+
+interface PocketExpectation {
+  origin: string;
+  session: SessionPublicKey;
+  sessionSlots: bigint;
+  policy: PolicyDto;
+  deployment: Readonly<DeploymentManifest>;
+  /** The current slot, and how many slots older than the prover's it may be. */
+  clock?: { slot: bigint; slack: bigint };
+}
+
+/** The address a pocket has under `deployment`, for the app ID a proof names. */
+const pocketAddress = (appId: bigint, deployment: DeploymentManifest) => pocketPda(appId, pk(deployment.pocketProgram)).address;
+
+/**
+ * `checkResult` for pockets, run by both sides too: the proof binds the
+ * home, rules, deployment and epoch the result names, the rules are the
+ * proposal (or lower daily limit) unless the pocket exists already, and the
+ * session is no longer than asked.
+ */
+function checkPocketResult(body: unknown, want: PocketExpectation):
+  { ok: true; authorization: GhostLinkAuthorization; pocket: PocketFields } | Rejected {
+  const checked = checkProof(body, want.origin, want.session.key32);
+  if (!checked.ok) return checked;
+  const { proof, publicSignals, signals, expirySlot } = checked;
+  const pocket = pocketFields(body as Record<string, unknown>);
+  if (!pocket) return { ok: false, reason: "result does not name a home address, valid rules and an epoch" };
+  const { home, policy, authorizationEpoch, created } = pocket;
+  if (signals[10] !== 0n) return { ok: false, reason: "proof makes a holdings claim the site did not ask for" };
+  if (signals[9] !== homeHash(home)) return { ok: false, reason: "proof is bound to another home address" };
+  // Money sent to any of these could not be withdrawn by the user.
+  if (sameBytes(home, ZERO_HOME) || sameBytes(home, want.session.key32) || sameBytes(home, pocketAddress(signals[3]!, want.deployment))) {
+    return { ok: false, reason: "home is empty, the session key or the pocket itself" };
+  }
+  if (signals[11] !== pocketAuthorizationContext(policy, SESSION_KIND_ED25519, sessionDeployment(want.deployment), authorizationEpoch)) {
+    return { ok: false, reason: "proof authorizes other rules, another deployment or another epoch than the result names" };
+  }
+  if (created) {
+    if (authorizationEpoch !== 0n) return { ok: false, reason: "a pocket that does not exist yet has epoch 0" };
+    if (!pocketPolicyWithin(policyFromDto(want.policy), policy)) return { ok: false, reason: "rules are not the proposed ones" };
+  }
+  if (want.clock) {
+    const { slot, slack } = want.clock, longest = want.sessionSlots < policy.sessionMaxSlots ? want.sessionSlots : policy.sessionMaxSlots;
+    if (expirySlot <= slot) return { ok: false, reason: "session has already expired" };
+    if (expirySlot > slot + longest + slack) return { ok: false, reason: "session is longer than asked" };
+  }
+  const authorization = pocketAuthorization(proof, publicSignals, want.session, expirySlot, authorizationEpoch);
+  return authorization ? { ok: true, authorization, pocket } : { ok: false, reason: "proof is not a Groth16 proof object" };
 }
 
 function randomHex32(): string {
@@ -378,11 +602,20 @@ export interface HandoffSiteWindow {
   readonly outerHeight?: number;
 }
 
-export interface RequestLoginOptions {
+/** What both kinds of request take. */
+export interface HandoffWindowOptions {
   /** The identity app's exact origin, e.g. "https://id.example.com". Must differ from this page's origin. */
   identityOrigin: string;
   /** The identity app's handoff page; default `HANDOFF_PATH`. */
   path?: string;
+  /** Give up after this long; default `HANDOFF_DEFAULT_TIMEOUT_MS`. */
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /** Defaults to the global `window`. */
+  window?: HandoffSiteWindow;
+}
+
+export interface RequestLoginOptions extends HandoffWindowOptions {
   /** Ask the user to prove a holding as well. */
   claim?: HandoffClaim;
   /** Session lifetime to ask for, in slots; default `HANDOFF_DEFAULT_SESSION_SLOTS`. The identity app may grant less. */
@@ -392,11 +625,6 @@ export interface RequestLoginOptions {
    * `softwareSession()`. Its private half never leaves this page.
    */
   session?: SessionSigner;
-  /** Give up after this long; default `HANDOFF_DEFAULT_TIMEOUT_MS`. */
-  timeoutMs?: number;
-  signal?: AbortSignal;
-  /** Defaults to the global `window`. */
-  window?: HandoffSiteWindow;
 }
 
 /** The JSON a site sends its backend: everything `verifyLogin` and `verifyLoginChallenge` need. */
@@ -465,9 +693,32 @@ export function requestLogin(options: RequestLoginOptions): Promise<HandoffLogin
   }
 }
 
-function start(options: RequestLoginOptions): Promise<HandoffLogin> {
+/** What the site shows the user about a window, by kind of request. */
+const SITE_TEXT = {
+  login: {
+    cancelled: "The sign-in was cancelled.",
+    blocked: "The browser blocked the sign-in window. Allow pop-ups for this site and try again.",
+    refused: "You declined the sign-in request.",
+    timeout: "The sign-in window did not answer in time.",
+    closed: "The sign-in window was closed before you answered.",
+    failure: HANDOFF_FAILURE_TEXT,
+  },
+  pocket: {
+    cancelled: "The approval was cancelled.",
+    blocked: "The browser blocked the approval window. Allow pop-ups for this site and try again.",
+    refused: "You declined the request.",
+    timeout: "The approval window did not answer in time.",
+    closed: "The approval window was closed before you answered.",
+    failure: HANDOFF_POCKET_FAILURE_TEXT,
+  },
+} as const;
+
+interface Site { host: HandoffSiteWindow; origin: string; identityOrigin: string; url: URL; timeoutMs: number; signal?: AbortSignal }
+
+/** Checks everything about a request that does not depend on what is asked. Opens nothing. */
+function siteFor(options: HandoffWindowOptions, caller: string): Site {
   const host = options.window ?? (globalThis as { window?: HandoffSiteWindow }).window;
-  if (!host || typeof host.open !== "function") throw new HandoffError("invalid_request", "requestLogin needs a browser window");
+  if (!host || typeof host.open !== "function") throw new HandoffError("invalid_request", `${caller} needs a browser window`);
   const origin = requireOrigin(host.location?.origin, "this page's origin");
   const identityOrigin = requireOrigin(options.identityOrigin, "identityOrigin");
   if (identityOrigin === origin) {
@@ -480,7 +731,14 @@ function start(options: RequestLoginOptions): Promise<HandoffLogin> {
   }
   const url = new URL(path, identityOrigin);
   if (url.origin !== identityOrigin) throw new HandoffError("invalid_request", "path leaves the identity origin");
+  const timeoutMs = options.timeoutMs ?? HANDOFF_DEFAULT_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new HandoffError("invalid_request", "timeoutMs must be positive");
+  return { host, origin, identityOrigin, url, timeoutMs, ...(options.signal ? { signal: options.signal } : {}) };
+}
 
+function start(options: RequestLoginOptions): Promise<HandoffLogin> {
+  const site = siteFor(options, "requestLogin");
+  const { origin, identityOrigin } = site;
   const sessionSlots = options.sessionSlots ?? HANDOFF_DEFAULT_SESSION_SLOTS;
   if (typeof sessionSlots !== "bigint" || sessionSlots < 1n || sessionSlots > HANDOFF_MAX_SESSION_SLOTS) {
     throw new HandoffError("invalid_request", `sessionSlots must be a bigint from 1 to ${HANDOFF_MAX_SESSION_SLOTS}`);
@@ -507,42 +765,65 @@ function start(options: RequestLoginOptions): Promise<HandoffLogin> {
     throw new HandoffError("invalid_request", "the handoff binds an Ed25519 session key (verifyLoginChallenge checks only those)");
   }
   const key32 = sessionPublicKey(SESSION_KIND_ED25519, session.key32).key32;
-  const timeoutMs = options.timeoutMs ?? HANDOFF_DEFAULT_TIMEOUT_MS;
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new HandoffError("invalid_request", "timeoutMs must be positive");
-  if (options.signal?.aborted) throw new HandoffError("aborted", "The sign-in was cancelled.");
 
+  const request: HandoffRequestMessage["request"] =
+    { sessionKeyHex: bytesToHex(key32), sessionSlots: sessionSlots.toString(), ...(wireClaim ? { claim: wireClaim } : {}) };
+  return ask(site, "login", request, (result) => {
+    const checked = checkResult(result, { origin, key32, claim: want });
+    if (!checked.ok) return checked;
+    const { proof, publicSignals, expirySlot, claim } = checked;
+    return { ok: true, value: {
+      identityOrigin, origin, appId: publicSignals[3]!, proof, publicSignals, expirySlot, claim, session,
+      async signChallenge(nonce: Uint8Array): Promise<HandoffSignInBody> {
+        const { signature } = await session.sign(loginChallengeDigest(nonce));
+        return { proof: copyProof(proof)!, publicSignals: [...publicSignals], key32Hex: bytesToHex(key32),
+          expirySlot: expirySlot.toString(), signatureHex: bytesToHex(signature) };
+      },
+    } };
+  });
+}
+
+type Accepted<T> = { ok: true; value: T } | Rejected;
+
+/**
+ * One request in one popup: opens it, sends the request when the identity
+ * app announces itself, and settles with the first answer to it. `accept`
+ * checks a result. The popup is opened before this returns.
+ */
+function ask<T>(site: Site, kind: HandoffRequestKind, request: (HandoffRequestMessage | HandoffPocketRequestMessage)["request"],
+  accept: (result: unknown) => Accepted<T> | Promise<Accepted<T>>): Promise<T> {
+  const { host, identityOrigin, signal } = site, text = SITE_TEXT[kind];
+  if (signal?.aborted) throw new HandoffError("aborted", text.cancelled);
   const id = randomHex32();
-  const message: HandoffRequestMessage = {
-    protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, type: "login-request", id,
-    request: { sessionKeyHex: bytesToHex(key32), sessionSlots: sessionSlots.toString(), ...(wireClaim ? { claim: wireClaim } : {}) },
-  };
+  const message = { protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, type: `${kind}-request`, id, request } as
+    HandoffRequestMessage | HandoffPocketRequestMessage;
 
   // Synchronous on purpose: a popup opened after an await is no longer a user gesture.
-  const opened = host.open(url.href, `ghostlink-handoff-${id.slice(0, 16)}`, popupFeatures(host));
-  if (!opened) {
-    throw new HandoffError("popup_blocked", "The browser blocked the sign-in window. Allow pop-ups for this site and try again.");
-  }
+  const opened = host.open(site.url.href, `ghostlink-handoff-${id.slice(0, 16)}`, popupFeatures(host));
+  if (!opened) throw new HandoffError("popup_blocked", text.blocked);
   const popup: HandoffPopup = opened;
 
-  return new Promise<HandoffLogin>((resolve, reject) => {
-    let settled = false, sent = 0;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false, answered = false, sent = 0;
     const timers: ReturnType<typeof setTimeout>[] = [];
     let poll: ReturnType<typeof setInterval> | undefined;
 
-    const finish = (outcome: { login: HandoffLogin } | { error: HandoffError }) => {
+    const finish = (outcome: { value: T } | { error: HandoffError }) => {
       if (settled) return;
       settled = true;
       host.removeEventListener("message", onMessage);
       for (const t of timers) clearTimeout(t);
       if (poll !== undefined) clearInterval(poll);
-      options.signal?.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onAbort);
       try { if (!popup.closed) popup.close(); } catch { /* a cross-origin close can be refused; nothing to do */ }
-      if ("login" in outcome) resolve(outcome.login); else reject(outcome.error);
+      if ("value" in outcome) resolve(outcome.value); else reject(outcome.error);
     };
-    const onAbort = () => finish({ error: new HandoffError("aborted", "The sign-in was cancelled.") });
+    const onAbort = () => finish({ error: new HandoffError("aborted", text.cancelled) });
+    const settle = (checked: Accepted<T>) => finish(checked.ok ? { value: checked.value } :
+      { error: new HandoffError("invalid_response", `The identity app answered with an unusable proof: ${checked.reason}.`) });
 
     function onMessage(event: HandoffMessageEvent) {
-      if (settled) return;
+      if (settled || answered) return;
       // Only the window this call opened, at the origin it was opened for.
       if (event.source !== popup || event.origin !== identityOrigin) return;
       const data = envelope(event.data);
@@ -550,6 +831,11 @@ function start(options: RequestLoginOptions): Promise<HandoffLogin> {
       if (data.type === "ready") {
         if (data.version !== HANDOFF_VERSION) {
           finish({ error: new HandoffError("unsupported_version", `The identity app speaks handoff version ${String(data.version)}, not ${HANDOFF_VERSION}.`) });
+          return;
+        }
+        // An app that does not say what it accepts answers logins only, and would leave any other request waiting.
+        if (kind !== "login" && !(Array.isArray(data.accepts) && data.accepts.includes(kind))) {
+          finish({ error: new HandoffError("unsupported_request", "This identity app cannot approve spending. It only offers sign-in.") });
           return;
         }
         // A reload of the popup announces itself again; resend the same request a bounded number of times.
@@ -561,39 +847,153 @@ function start(options: RequestLoginOptions): Promise<HandoffLogin> {
       // Answers count only for this request, after it was sent, in this version.
       if (sent === 0 || data.id !== id || data.version !== HANDOFF_VERSION) return;
       if (data.type === "login-refused") {
-        finish({ error: new HandoffError("refused", "You declined the sign-in request.") });
+        finish({ error: new HandoffError("refused", text.refused) });
       } else if (data.type === "login-error") {
         // The text that came with the code is not used: it could carry whatever an identity app put in it.
         const code = failureCode(data.code);
-        finish({ error: new HandoffError("failed", HANDOFF_FAILURE_TEXT[code], code) });
-      } else if (data.type === "login-result") {
-        const checked = checkResult(data.result, { origin, key32, claim: want });
-        if (!checked.ok) {
-          finish({ error: new HandoffError("invalid_response", `The identity app answered with an unusable proof: ${checked.reason}.`) });
-          return;
-        }
-        const { proof, publicSignals, expirySlot, claim } = checked;
-        finish({ login: {
-          identityOrigin, origin, appId: publicSignals[3]!, proof, publicSignals, expirySlot, claim, session,
-          async signChallenge(nonce: Uint8Array): Promise<HandoffSignInBody> {
-            const { signature } = await session.sign(loginChallengeDigest(nonce));
-            return { proof: copyProof(proof)!, publicSignals: [...publicSignals], key32Hex: bytesToHex(key32),
-              expirySlot: expirySlot.toString(), signatureHex: bytesToHex(signature) };
-          },
-        } });
+        finish({ error: new HandoffError("failed", text.failure[code], code) });
+      } else if (data.type === `${kind}-result`) {
+        const checked = accept(data.result);
+        if (!(checked instanceof Promise)) { settle(checked); return; }
+        answered = true; // The first result decides, even while it is being checked.
+        checked.then(settle, (error: HandoffError) => finish({ error }));
       }
     }
 
     host.addEventListener("message", onMessage);
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-    timers.push(setTimeout(() => finish({ error: new HandoffError("timeout", "The sign-in window did not answer in time.") }), timeoutMs));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timers.push(setTimeout(() => finish({ error: new HandoffError("timeout", text.timeout) }), site.timeoutMs));
     poll = setInterval(() => {
-      if (settled || !popup.closed) return;
+      if (settled || answered || !popup.closed) return;
       if (poll !== undefined) clearInterval(poll);
       poll = undefined;
       // An answer posted just before the window closed is still queued; let it arrive first.
-      timers.push(setTimeout(() => finish({ error: new HandoffError("closed", "The sign-in window was closed before you answered.") }), 300));
+      timers.push(setTimeout(() => { if (!answered) finish({ error: new HandoffError("closed", text.closed) }); }, 300));
     }, 400);
+  });
+}
+
+export interface RequestPocketOptions extends HandoffWindowOptions {
+  /**
+   * The deployment your server uses. The approval binds its programs, so
+   * the answer can only be checked against the right one. On a local
+   * validator: `LOCALNET_DEPLOYMENT` from `@ghostlink/common`.
+   */
+  deployment: DeploymentManifest;
+  /**
+   * The Ed25519 public key that will sign trades, 32 bytes. For a bot, your
+   * server makes the pair and this page gets the public half only.
+   */
+  sessionKey: Uint8Array;
+  /** How long that key may trade, in slots: 1 to `policy.sessionMaxSlots`. */
+  sessionSlots: bigint;
+  /**
+   * The rules you propose. The user can lower `dailyCapUsdE6` and nothing
+   * else. If they already have a pocket for this site, its own rules apply.
+   */
+  policy: Policy;
+  /**
+   * Reads the chain's current slot. With it, an approval that lasts longer
+   * than `sessionSlots`, or has expired, is refused here. Your server must
+   * check that in any case, with a slot from its own RPC.
+   */
+  currentSlot?: () => Promise<bigint>;
+}
+
+/** The JSON a site sends its backend: everything `verifyLogin` and `client.openSession` need. */
+export interface HandoffPocketBody {
+  proof: Groth16ProofJson;
+  publicSignals: string[];
+  /** The session public key, 32 bytes as hex. */
+  key32Hex: string;
+  expirySlot: string;
+  home: string;
+  policy: PolicyDto;
+  authorizationEpoch: string;
+  created: boolean;
+}
+
+/** A pocket the user approved. Nothing in it is secret, and nothing is on chain yet. */
+export interface HandoffPocket {
+  identityOrigin: string;
+  /** This page's origin: the proof's domain, and `expectedDomain` on the backend. */
+  origin: string;
+  /** What `client.pocketFor` and `client.openSession` take. Only its session key can use the pocket. */
+  authorization: GhostLinkAuthorization;
+  /** The pocket's address, base58. */
+  pocket: string;
+  /** Where every withdrawal goes. The user chose it, and it cannot be changed without them. */
+  home: Uint8Array;
+  /** The rules the approval binds. The daily limit may be lower than the one you proposed. */
+  policy: Policy;
+  /** True when opening the session creates the pocket; false when the user already had one for this site. */
+  created: boolean;
+  /** The body to post to your backend, which reads it with `parseHandoffPocket`. */
+  toBody(): HandoffPocketBody;
+}
+
+/** How far this page's node may be behind the identity app's, in slots: about half a minute. */
+const SLOT_SLACK = 150n;
+
+/**
+ * Opens the identity app in a popup and resolves with a pocket the user
+ * approved for this page's origin and `sessionKey`. Call it directly from a
+ * click handler, like `requestLogin`; it rejects with the same
+ * `HandoffError`s, and with `unsupported_request` when the identity app
+ * only offers sign-in.
+ *
+ * The result has not been verified cryptographically here. Send `toBody()`
+ * to a backend that runs `verifyLogin` with `expect.session`, `expect.home`
+ * and `expect.pocket`, then opens the pocket.
+ */
+export function requestPocket(options: RequestPocketOptions): Promise<HandoffPocket> {
+  try {
+    return startPocket(options);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
+function startPocket(options: RequestPocketOptions): Promise<HandoffPocket> {
+  const site = siteFor(options, "requestPocket");
+  const { origin, identityOrigin } = site;
+  const checkedOption = <T>(what: string, read: () => T): T => {
+    try { return read(); } catch (error) {
+      throw new HandoffError("invalid_request", `${what}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const deployment = checkedOption("deployment", () => parseDeployment(options.deployment));
+  const session = checkedOption("sessionKey", () => sessionPublicKey(SESSION_KIND_ED25519, options.sessionKey));
+  const policy = checkedOption("policy", () => proposedPolicy(policyToDto(options.policy)));
+  const { sessionSlots, currentSlot } = options;
+  if (typeof sessionSlots !== "bigint" || sessionSlots < 1n || sessionSlots > BigInt(policy.sessionMaxSlots)) {
+    throw new HandoffError("invalid_request", "sessionSlots must be a bigint from 1 to policy.sessionMaxSlots");
+  }
+  const request: HandoffPocketRequestMessage["request"] =
+    { sessionKeyHex: bytesToHex(session.key32), sessionSlots: sessionSlots.toString(), policy };
+  return ask(site, "pocket", request, (result) => {
+    const accept = (clock?: PocketExpectation["clock"]): Accepted<HandoffPocket> => {
+      const checked = checkPocketResult(result, { origin, session, sessionSlots, policy, deployment, ...(clock ? { clock } : {}) });
+      if (!checked.ok) return checked;
+      const { authorization, pocket } = checked;
+      return { ok: true, value: {
+        identityOrigin, origin, authorization, pocket: toBase58(pocketAddress(authorization.appId, deployment)),
+        home: pocket.home, policy: pocket.policy, created: pocket.created,
+        toBody: () => ({
+          proof: copyProof(authorization.proof.snarkjsProof)!, publicSignals: [...authorization.proof.publicSignals],
+          key32Hex: bytesToHex(session.key32), expirySlot: authorization.expirySlot.toString(), home: toBase58(pocket.home),
+          policy: canonicalConsentPolicy(policyToDto(pocket.policy)), authorizationEpoch: authorization.authorizationEpoch.toString(),
+          created: pocket.created,
+        }),
+      } };
+    };
+    if (!currentSlot) return accept();
+    return Promise.resolve().then(() => currentSlot()).then((slot) => {
+      if (typeof slot !== "bigint" || slot < 0n) throw new Error("not a slot");
+      return slot;
+    }).catch(() => {
+      throw new HandoffError("failed", "The approval could not be checked: this site could not read the current slot.");
+    }).then((slot) => accept({ slot, slack: SLOT_SLACK }));
   });
 }
 
@@ -614,6 +1014,29 @@ export function parseHandoffSignIn(body: unknown):
   if (typeof body.key32Hex !== "string" || !HEX64.test(body.key32Hex)) return null;
   if (typeof body.signatureHex !== "string" || !/^[0-9a-f]{128}$/.test(body.signatureHex)) return null;
   return { proof, publicSignals: [...signals] as string[], key32: hexToBytes(body.key32Hex), expirySlot, signature: hexToBytes(body.signatureHex) };
+}
+
+/**
+ * Decodes a `HandoffPocketBody` on a backend, or returns null when any
+ * field is malformed or the proof makes a holdings claim, which no pocket
+ * request asks for. Nothing in the result has been checked against the
+ * chain, your proposal or the signed-in user:
+ * docs/guides/bot-budget.md shows the whole path.
+ */
+export function parseHandoffPocket(body: unknown): {
+  /** For `client.pocketFor` and `client.openSession`, after `verifyLogin` accepted the proof. */
+  authorization: GhostLinkAuthorization;
+  proof: Groth16ProofJson; publicSignals: string[]; key32: Uint8Array; expirySlot: bigint;
+  home: Uint8Array; policy: Policy; authorizationEpoch: bigint; created: boolean;
+} | null {
+  if (!isRecord(body)) return null;
+  const proof = copyProof(body.proof), session = wireSession(body.key32Hex), expirySlot = u64(body.expirySlot), fields = pocketFields(body);
+  const signals = body.publicSignals;
+  if (!proof || !session || expirySlot === null || !fields) return null;
+  if (!Array.isArray(signals) || signals.length !== 12 || !signals.every((s) => field(s) !== null) || signals[10] !== "0") return null;
+  const publicSignals = [...signals] as string[];
+  const authorization = pocketAuthorization(proof, publicSignals, session, expirySlot, fields.authorizationEpoch);
+  return authorization && { authorization, proof, publicSignals, key32: session.key32, expirySlot, ...fields };
 }
 
 // ---- identity app side -----------------------------------------------------
@@ -666,11 +1089,67 @@ export interface HandoffLoginRequest {
   fail(code: HandoffFailureCode): void;
 }
 
+/** What the identity app answers a pocket request with: the authorization it proved, and what it proved it for. */
+export interface HandoffPocketApproval {
+  proof: { snarkjsProof: object; publicSignals: string[] };
+  expirySlot: bigint;
+  /** The home the user entered, or the existing pocket's. */
+  home: Uint8Array;
+  /** The rules the user approved, or the existing pocket's. */
+  policy: Policy;
+  /** The pocket's epoch as you read it from the chain before and again after proving; 0n for a new pocket. */
+  authorizationEpoch: bigint;
+  /** True when the chain showed no pocket at this user's address for the site. */
+  created: boolean;
+  /** The slot the expiry was counted from, read from the chain before proving. */
+  currentSlot: bigint;
+}
+
+/**
+ * A pocket request as the identity app received it. `origin` comes from the
+ * browser; everything else is a proposal by an untrusted site. Look up the
+ * pocket, the epoch and the home yourself, on a chain connection you trust.
+ */
+export interface HandoffPocketRequest {
+  /** The requesting site's origin: prove for exactly this, and show it. */
+  readonly origin: string;
+  readonly id: string;
+  /** The public key that will be able to trade; the proof binds it. */
+  readonly session: SessionPublicKey;
+  /** The lifetime the site asked for, 1 to `policy.sessionMaxSlots`; grant at most this. */
+  readonly sessionSlots: bigint;
+  /** The proposed rules: within the program's limits and able to trade. For a new pocket only. */
+  readonly policy: Policy;
+  /** False once any answer was sent. */
+  readonly open: boolean;
+  /**
+   * Posts the approval to `origin` only. Throws, and sends nothing, if the proof does not bind exactly
+   * what the approval names, the rules of a new pocket are not the proposal (or a lower daily limit),
+   * or the session is longer than asked.
+   */
+  approve(approval: HandoffPocketApproval): void;
+  refuse(): void;
+  /** Like `HandoffLoginRequest.fail`. Whether the user has a pocket already is theirs to tell: that is `not_completed`. */
+  fail(code: HandoffFailureCode): void;
+}
+
 export interface HandoffResponderOptions {
   /** Defaults to the global `window`. */
   window?: HandoffIdentityWindow;
   /** Called once, for the first valid request from the opener. */
   onRequest(request: HandoffLoginRequest): void;
+  /**
+   * Called once instead of `onRequest` when the first valid request asks for a pocket. Without it, sites
+   * are told that this app only answers logins. Needs `deployment`.
+   */
+  onPocketRequest?(request: HandoffPocketRequest): void;
+  /** The deployment this app proves for. Required with `onPocketRequest`. */
+  deployment?: DeploymentManifest;
+  /**
+   * Called instead of `onPocketRequest` when the proposal of the site at `origin` is malformed, outside
+   * the program's limits or could never trade. The site has already been told `request_refused`; tell the user.
+   */
+  onPocketRefused?(origin: string): void;
   /**
    * Called instead of `onRequest` when the site at `origin` asked for a holdings claim that could
    * single the user out. The site has already been told `request_refused`; tell the user.
@@ -687,7 +1166,7 @@ export interface HandoffResponder {
 
 /**
  * The identity app's side. Announces itself to `window.opener`, then waits
- * for one login request from it. A message counts only if its `source` is
+ * for one request from it, for a login or a pocket. A message counts only if its `source` is
  * this window's opener, its `origin` is an acceptable origin other than
  * this app's own, and it is a well-formed version-1 request; everything
  * else, including any request after the first, is ignored. The answer is
@@ -698,6 +1177,9 @@ export function listenForHandoffRequest(options: HandoffResponderOptions): Hando
   const host = options.window ?? (globalThis as { window?: HandoffIdentityWindow }).window;
   if (!host) throw new Error("listenForHandoffRequest needs a browser window");
   const self = host.location.origin;
+  const { onPocketRequest } = options;
+  if (onPocketRequest && !options.deployment) throw new Error("onPocketRequest needs the deployment this app proves for");
+  const deployment = options.deployment && parseDeployment(options.deployment);
   const opener = host.opener;
   if (!opener) return { opened: false, stop: () => undefined };
   let received = false, stopped = false;
@@ -709,21 +1191,25 @@ export function listenForHandoffRequest(options: HandoffResponderOptions): Hando
     const origin = handoffOrigin(event.origin);
     if (!origin || origin === self) return;
     const data = envelope(event.data);
-    const decoded = data && decodeRequest(data);
-    if (!decoded) return;
+    const login = data && decodeRequest(data);
+    const pocket = data && !login && onPocketRequest ? decodePocketRequest(data) : null;
+    if (!login && !pocket) return;
     received = true;
     host.removeEventListener("message", onMessage);
+    const kind = login ? "login" : "pocket", decoded = (login ?? pocket)!;
     if ("refusedId" in decoded) {
-      host.opener.postMessage(failureMessage(decoded.refusedId, "request_refused"), origin);
-      options.onRefused?.(origin);
+      host.opener.postMessage(failureMessage(decoded.refusedId, "request_refused", kind), origin);
+      if (login) options.onRefused?.(origin); else options.onPocketRefused?.(origin);
       return;
     }
-    options.onRequest(answerable(host, origin, decoded));
+    if ("policy" in decoded) onPocketRequest!(answerablePocket(host, origin, decoded, deployment!));
+    else options.onRequest(answerable(host, origin, decoded));
   };
   host.addEventListener("message", onMessage);
   // The one message sent before the opener's origin is known. It carries no data, so "*" reveals
   // only that this page loaded, which the opener already knows: it opened it.
-  const ready: HandoffReadyMessage = { protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, type: "ready" };
+  const ready: HandoffReadyMessage = { protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, type: "ready",
+    ...(onPocketRequest ? { accepts: ["login", "pocket"] as HandoffRequestKind[] } : {}) };
   opener.postMessage(ready, "*");
   return {
     opened: true,
@@ -734,41 +1220,86 @@ export function listenForHandoffRequest(options: HandoffResponderOptions): Hando
   };
 }
 
-function failureMessage(id: string, code: HandoffFailureCode): HandoffFailureMessage {
-  return { protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, type: "login-error", id, code, message: HANDOFF_FAILURE_TEXT[code] };
+function failureMessage(id: string, code: HandoffFailureCode, kind: HandoffRequestKind): HandoffFailureMessage {
+  const text = kind === "login" ? HANDOFF_FAILURE_TEXT : HANDOFF_POCKET_FAILURE_TEXT;
+  return { protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, type: "login-error", id, code, message: text[code] };
 }
 
-function answerable(host: HandoffIdentityWindow, origin: string, request: DecodedRequest): HandoffLoginRequest {
+/** One answer to one request, to exactly the origin that asked. */
+function answerOnce(host: HandoffIdentityWindow, origin: string, id: string, kind: HandoffRequestKind) {
   let open = true;
-  const post = (message: HandoffResultMessage | HandoffRefusalMessage | HandoffFailureMessage) => {
+  const post = (message: HandoffResultMessage | HandoffPocketResultMessage | HandoffRefusalMessage | HandoffFailureMessage) => {
     open = false;
     // Exactly the requesting origin, never "*": if the opener now shows another site, the browser drops this.
     host.opener?.postMessage(message, origin);
   };
-  const base = { protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, id: request.id } as const;
+  return {
+    isOpen: () => open,
+    base: { protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, id } as const,
+    post,
+    refuse() {
+      if (open) post({ protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, id, type: "login-refused" });
+    },
+    fail(code: HandoffFailureCode) {
+      if (open) post(failureMessage(id, failureCode(code), kind));
+    },
+  };
+}
+
+/** The parts of an approval both kinds share, as they go on the wire. */
+const approvedProof = (approval: HandoffApproval) => ({
+  proof: approval?.proof?.snarkjsProof,
+  publicSignals: approval?.proof?.publicSignals,
+  expirySlot: typeof approval?.expirySlot === "bigint" ? approval.expirySlot.toString() : undefined,
+});
+
+function answerable(host: HandoffIdentityWindow, origin: string, request: DecodedRequest): HandoffLoginRequest {
+  const answer = answerOnce(host, origin, request.id, "login");
   return {
     origin, id: request.id, session: request.session, sessionSlots: request.sessionSlots,
     ...(request.claim ? { claim: request.claim } : {}),
-    get open() { return open; },
+    get open() { return answer.isOpen(); },
     approve(approval: HandoffApproval) {
-      if (!open) throw new Error("this request was already answered");
-      const body = {
-        proof: approval?.proof?.snarkjsProof,
-        publicSignals: approval?.proof?.publicSignals,
-        expirySlot: typeof approval?.expirySlot === "bigint" ? approval.expirySlot.toString() : undefined,
-      };
-      const checked = checkResult(body, { origin, key32: request.session.key32,
+      if (!answer.isOpen()) throw new Error("this request was already answered");
+      const checked = checkResult(approvedProof(approval), { origin, key32: request.session.key32,
         claim: request.claim && { mint: request.claim.mint, threshold: request.claim.threshold } });
       if (!checked.ok) throw new Error(`refusing to send this proof: ${checked.reason}`);
-      post({ ...base, type: "login-result",
+      answer.post({ ...answer.base, type: "login-result",
         result: { proof: checked.proof, publicSignals: checked.publicSignals, expirySlot: checked.expirySlot.toString() } });
     },
-    refuse() {
-      if (open) post({ ...base, type: "login-refused" });
+    refuse: answer.refuse,
+    fail: answer.fail,
+  };
+}
+
+function answerablePocket(host: HandoffIdentityWindow, origin: string, request: DecodedPocketRequest,
+  deployment: Readonly<DeploymentManifest>): HandoffPocketRequest {
+  const answer = answerOnce(host, origin, request.id, "pocket");
+  const { id, session, sessionSlots, policy } = request;
+  return {
+    origin, id, sessionSlots,
+    // Copies: what is checked in `approve` is what the site sent, whatever the app does with these.
+    session: sessionPublicKey(SESSION_KIND_ED25519, session.key32),
+    policy: policyFromDto(policy),
+    get open() { return answer.isOpen(); },
+    approve(approval: HandoffPocketApproval) {
+      if (!answer.isOpen()) throw new Error("this request was already answered");
+      if (typeof approval?.currentSlot !== "bigint") throw new Error("approve needs the slot the expiry was counted from");
+      const checked = checkPocketResult({
+        ...approvedProof(approval), home: toBase58(approval.home), policy: policyToDto(approval.policy),
+        authorizationEpoch: approval.authorizationEpoch.toString(), created: approval.created,
+      }, { origin, session, sessionSlots, policy, deployment, clock: { slot: approval.currentSlot, slack: 0n } });
+      if (!checked.ok) throw new Error(`refusing to send this approval: ${checked.reason}`);
+      const { authorization, pocket } = checked;
+      answer.post({ ...answer.base, type: "pocket-result", result: {
+        proof: copyProof(authorization.proof.snarkjsProof)!, publicSignals: authorization.proof.publicSignals,
+        expirySlot: authorization.expirySlot.toString(), home: toBase58(pocket.home),
+        policy: canonicalConsentPolicy(policyToDto(pocket.policy)), authorizationEpoch: pocket.authorizationEpoch.toString(),
+        created: pocket.created,
+      } });
     },
-    fail(code: HandoffFailureCode) {
-      if (open) post(failureMessage(request.id, failureCode(code)));
-    },
+    refuse: answer.refuse,
+    fail: answer.fail,
   };
 }
 
