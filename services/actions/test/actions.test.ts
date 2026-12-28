@@ -67,6 +67,19 @@ describe("Actions deposit boundary", () => {
       expect((await post(base)).status).toBe(503);
     }, f);
   });
+  it("asks only for the bytes it needs, so any account may be named as the mint", async () => {
+    const f = fixture(), read = f.connection.getMultipleAccountsInfoAndContext as unknown as ReturnType<typeof vi.fn>;
+    const huge = { ...f.state.mint, data: Buffer.concat([f.state.mint.data, Buffer.alloc(5_000_000)]) };
+    read.mockImplementation(async (_keys: unknown[], config: { dataSlice: { offset: number; length: number } }) => ({ context: { slot: 100 },
+      value: [f.state.pocket, huge, f.state.source, f.state.destination].map(a => ({ ...a!, data: a!.data.subarray(config.dataSlice.offset, config.dataSlice.offset + config.dataSlice.length) })) }));
+    f.connection.getLatestBlockhashAndContext.mockResolvedValue({ context: { slot: 101 }, value: { blockhash: genesisHash, lastValidBlockHeight: 1000 } });
+    await withServer(async base => {
+      const refused = await post(base, splQuery);
+      expect([refused.status, (await refused.json()).message]).toEqual([400, "initialized classic SPL mint required; Token-2022 is unsupported"]);
+      huge.data = huge.data.subarray(0, 82); expect((await post(base, splQuery)).status).toBe(200);
+    }, f);
+    for (const [, config] of read.mock.calls) expect(config.dataSlice.length).toBeLessThan(4000);
+  });
   it("refuses an over-long account or mint without decoding it", async () => {
     // Base58 decoding is quadratic: this is what decoding the same text once costs on this machine.
     const long = "z".repeat(40_000), started = performance.now();

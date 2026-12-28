@@ -1,6 +1,6 @@
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Keypair, SystemProgram, Transaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { createRpcPool } from "../src/rpc.js";
@@ -64,6 +64,53 @@ describe("operator HTTP RPC failover", () => {
     expect(p.status().preferred).toBe(1);
     expect(JSON.stringify(p.status())).not.toContain("PRIVATE_TEST_VALUE");
     expect(bad.calls.filter(c => c.method === "getSlot")).toHaveLength(1);
+  });
+
+  it("keeps healthy endpoints in service when the requested account is simply too large", async () => {
+    const answer = (r: Call, res: ServerResponse) => reply(res, r, r.method === "getSlot" ? 20 : { context: { slot: 20 }, value: "x".repeat(4096) });
+    const providers = [await provider(answer), await provider(answer), await provider(answer)], p = pool(providers, { maxResponseBytes: 1024 });
+    for (let i = 0; i < 5; i++) await expect(p.connection.getAccountInfo(Keypair.generate().publicKey)).rejects.toThrow("RPC pool oversized");
+    expect(p.status().endpoints).toEqual([0, 1, 2].map(index => ({ index, failures: 0, reason: undefined, state: "available" })));
+    expect(await p.connection.getSlot()).toBe(20);
+    // One other endpoint is asked, never the whole pool.
+    expect(providers.map(v => v.calls.filter(c => c.method === "getAccountInfo").length)).toEqual([5, 5, 0]);
+  });
+
+  const absurd = 9_000_000_000, address = Keypair.generate().publicKey;
+  /** Answers `slot()` everywhere, except `claims` in turn as the context of account reads. */
+  async function cluster(slot: () => number, claims: number[] = []) {
+    return provider((r, res) => reply(res, r, r.method === "getSlot" ? slot() : { context: { slot: claims.shift() ?? slot() }, value: null }));
+  }
+  it.each([["after normal replies", true], ["as the very first reply", false]])("refuses one absurd slot number %s and keeps every endpoint usable", async (_name, warm) => {
+    const faulty = await cluster(() => 101, [...(warm ? [100] : []), absurd]), honest = await cluster(() => 102);
+    const p = pool([faulty, honest]);
+    if (warm) expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBe(100);
+    // The caller never sees the number either, so it cannot become a service's own floor.
+    expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBe(102);
+    expect(p.status().floors.confirmed).toBe(102);
+    expect(p.status().endpoints.map(e => e.reason)).toEqual(["implausible", undefined]);
+    expect(await p.connection.getSlot()).toBe(102);
+  });
+  it.each([["after normal replies", true], ["as the very first reply", false]])("recovers when its only endpoint sends one absurd slot number %s", async (_name, warm) => {
+    const p = pool([await cluster(() => 101, [...(warm ? [100] : []), absurd])]);
+    if (warm) await p.connection.getAccountInfoAndContext(address);
+    await expect(p.connection.getAccountInfoAndContext(address)).rejects.toThrow("RPC pool unavailable");
+    await vi.waitFor(async () => expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBe(101), { timeout: 3000, interval: 100 });
+  });
+  it("bounds how far one endpoint can move the floor in small steps", async () => {
+    let claimed = 100;
+    const p = pool([await cluster(() => 100, Array.from({ length: 200 }, () => claimed += 100)), await cluster(() => 101)]);
+    for (let i = 0; i < 40; i++) await p.connection.getAccountInfoAndContext(address).catch(() => {});
+    expect(p.status().floors.confirmed).toBeLessThan(400); // The other endpoint is usable again within about two minutes.
+  });
+  it("accepts a large advance that elapsed time or another endpoint explains", async () => {
+    let slot = 100; const clock = vi.spyOn(Date, "now"); cleanups.push(() => clock.mockRestore());
+    const first = await cluster(() => slot), second = await cluster(() => slot), p = pool([first, second]);
+    await p.connection.getAccountInfoAndContext(address); const asked = () => [first, second].flatMap(v => v.calls).filter(c => c.method === "getSlot").length, before = asked();
+    const start = Date.now(); clock.mockImplementation(() => start + 3_600_000); slot = 9100; // An idle hour at the usual speed.
+    expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBe(9100); expect(asked()).toBe(before);
+    slot = 1_000_000; // Unexplained, but both endpoints say so.
+    expect((await p.connection.getAccountInfoAndContext(address)).context.slot).toBe(1_000_000); expect(asked()).toBe(before + 1);
   });
 
   it("retries identical signed bytes after an accepted send loses its acknowledgment", async () => {
@@ -141,7 +188,7 @@ describe("operator HTTP RPC failover", () => {
 
   it("waits for the requested commitment and returns a confirmed chain failure as a failure", async () => {
     let checks = 0;
-    const good = await provider((r, res) => reply(res, r, { context: { slot: 20 }, value: [
+    const good = await provider((r, res) => reply(res, r, r.method === "getSlot" ? 20 : { context: { slot: 20 }, value: [
       { slot: 19, confirmations: ++checks === 1 ? 0 : 1, err: { InstructionError: [0, { Custom: 1 }] },
         confirmationStatus: checks === 1 ? "processed" : "confirmed" }] }));
     const p = pool([good]);

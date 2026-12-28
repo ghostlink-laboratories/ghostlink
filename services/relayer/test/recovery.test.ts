@@ -140,6 +140,26 @@ it("never pays for a home account that would only receive an empty source", asyn
   const plan = await w.prepare([{ source: w.source }]);
   expect([plan.instructions.length, plan.rent, plan.pairs.length]).toEqual([0, 0n, 1]);
 });
+it("asks only for the bytes it needs and refuses larger accounts", async () => {
+  const w = world(),
+    read = vi.fn((address: PublicKey, config?: { dataSlice?: { offset: number; length: number } }) => {
+      const info = w.accounts.get(address.toBase58());
+      return info ? { ...info, data: info.data.subarray(config!.dataSlice!.offset, config!.dataSlice!.offset + config!.dataSlice!.length) } : null;
+    }),
+    huge = (info: AccountInfo<Buffer>) => ({ ...info, data: Buffer.concat([info.data, Buffer.alloc(5_000_000)]) }),
+    home = ataAddress(w.home, w.mint);
+  w.rpc.getAccountInfoAndContext.mockImplementation(async (address, ...config: unknown[]) => ({ context: { slot: 101 }, value: read(address, config[0] as never) }));
+  w.rpc.getMultipleAccountsInfoAndContext.mockImplementation(async (addresses, ...config: unknown[]) => ({ context: { slot: 102 }, value: addresses.map((a) => read(a, config[0] as never)) }));
+  w.accounts.set(home.toBase58(), w.token(w.home));
+  expect((await w.prepare([{ source: w.source }])).pairs).toHaveLength(1);
+  w.accounts.set(home.toBase58(), huge(w.token(w.home)));
+  expect((await w.prepare([{ source: w.source }])).pairs[0]!.destination.equals(home)).toBe(false);
+  w.accounts.set(w.source.toBase58(), huge(w.token(w.pocket)));
+  await expect(w.prepare([{ source: w.source }])).rejects.toThrow("invalid recovery source");
+  w.accounts.set(w.pocket.toBase58(), huge(w.accounts.get(w.pocket.toBase58())!));
+  await expect(w.prepare([{ source: w.source }])).rejects.toThrow();
+  for (const [, config] of read.mock.calls) expect(config!.dataSlice!.length).toBeLessThan(4000);
+});
 it("reuses a clean home account, creates a missing ATA once and does not substitute an explicit destination", async () => {
   const w = world(),
     destination = ataAddress(w.home, w.mint),

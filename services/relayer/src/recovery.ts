@@ -8,6 +8,7 @@ import {
   type AccountInfo,
 } from "@solana/web3.js";
 import {
+  POCKET_ACCOUNT_SIZE,
   TOKEN,
   ataAddress,
   badRequest,
@@ -22,6 +23,9 @@ export interface SweepPair {
   mint?: PublicKey;
 }
 type Info = AccountInfo<Buffer> | null;
+/** One byte more than the account should hold: a caller may name any account, so a larger one is noticed, not downloaded. */
+const POCKET_SLICE = { offset: 0, length: POCKET_ACCOUNT_SIZE + 1 },
+  TOKEN_SLICE = { offset: 0, length: 165 + 1 };
 const INITIALIZED = 1,
   FROZEN = 2;
 function token(
@@ -108,6 +112,7 @@ export async function prepareRecoverySweep(
   const state = await connection.getAccountInfoAndContext(pocket, {
     commitment: "confirmed",
     minContextSlot: floor,
+    dataSlice: POCKET_SLICE,
   });
   accept(state.context.slot);
   if (!state.value) throw badRequest("recovery pocket missing");
@@ -128,7 +133,7 @@ export async function prepareRecoverySweep(
   if (!pairs.length) return { instructions, ends, signers, rent, pairs: resolved };
   const sources = await connection.getMultipleAccountsInfoAndContext(
     pairs.map((p) => p.source),
-    { commitment: "confirmed", minContextSlot: floor },
+    { commitment: "confirmed", minContextSlot: floor, dataSlice: TOKEN_SLICE },
   );
   accept(sources.context.slot);
   if (sources.value.length !== pairs.length)
@@ -147,7 +152,7 @@ export async function prepareRecoverySweep(
   );
   const accounts = await connection.getMultipleAccountsInfoAndContext(
     destinations,
-    { commitment: "confirmed", minContextSlot: floor },
+    { commitment: "confirmed", minContextSlot: floor, dataSlice: TOKEN_SLICE },
   );
   accept(accounts.context.slot);
   if (accounts.value.length !== pairs.length)

@@ -6,7 +6,7 @@ import { Connection, type Commitment, type FetchFn, type TransactionConfirmation
 import { decodeBase58 } from "./http.js";
 
 type Level = "processed" | "confirmed" | "finalized";
-type Reason = "transport" | "timeout" | "http" | "malformed" | "genesis" | "stale" | "unhealthy";
+type Reason = "transport" | "timeout" | "http" | "malformed" | "genesis" | "stale" | "unhealthy" | "oversized" | "implausible";
 type Request = { jsonrpc: "2.0"; id: string | number; method: string; params?: unknown[] };
 type Reply = { jsonrpc: "2.0"; id: string | number; result?: unknown; error?: { code: number; message: string } };
 export interface RpcEndpoint { url: string; headers?: Readonly<Record<string, string>> }
@@ -38,7 +38,8 @@ export interface RpcPoolOptions {
   maxResponseBytes?: number;
 }
 export class RpcPoolError extends Error {
-  constructor(readonly code: "unavailable" | "aborted" | "closed" | "unsupported" | "capacity" | "confirmation-expired") {
+  /** `oversized`: the answer itself is larger than `maxResponseBytes`; the endpoints are healthy. */
+  constructor(readonly code: "unavailable" | "aborted" | "closed" | "unsupported" | "capacity" | "confirmation-expired" | "oversized") {
     super(`RPC pool ${code}`); this.name = "RpcPoolError";
   }
 }
@@ -47,6 +48,10 @@ class EndpointFailure extends Error {
 }
 const contextual = new Set(["getAccountInfo", "getMultipleAccounts", "getBalance", "getLatestBlockhash",
   "getFeeForMessage", "getTokenAccountBalance", "getTokenSupply", "getSignatureStatuses", "isBlockhashValid", "simulateTransaction"]);
+/** A slot this far past what elapsed time explains needs a second opinion: about a minute of slots. */
+const MAX_SLOT_LEAD = 150;
+/** Shorter than any cluster's slot, so an idle pool accepts the slots it missed. */
+const MIN_SLOT_MS = 100;
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const slotNumber = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 function level(value: unknown): Level {
@@ -96,7 +101,11 @@ export function createRpcPool(options: RpcPoolOptions) {
   const confirmationScope = new AsyncLocalStorage<AbortSignal>();
   const floors: Record<Level, number> = { processed: 0, confirmed: 0, finalized: 0 };
   const floor = (l: Level) => Math.max(floors[l], floors.finalized, l === "processed" ? floors.confirmed : 0);
+  /** The newest slot that elapsed time or another endpoint supports. Unsupported leads never add up. */
+  let head: { slot: number; at: number } | undefined;
+  const expected = () => head ? head.slot + (Date.now() - head.at) / MIN_SLOT_MS : 0;
   let preferred = 0, active = 0;
+  const usable = (endpoint: typeof endpoints[number]) => !endpoint.quarantined && endpoint.retryAt <= Date.now();
 
   async function exchange(endpoint: typeof endpoints[number], request: Request, body: string, signal: AbortSignal): Promise<Reply> {
     let response: Response;
@@ -115,7 +124,7 @@ export function createRpcPool(options: RpcPoolOptions) {
         const { done, value } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > maxBytes) throw new EndpointFailure("malformed");
+        if (size > maxBytes) throw new EndpointFailure("oversized");
         chunks.push(value);
       }
     } catch (e) {
@@ -134,6 +143,41 @@ export function createRpcPool(options: RpcPoolOptions) {
       return { jsonrpc: "2.0", id: request.id, error: { code: reply.error.code, message: "RPC request rejected" } };
     }
     return { jsonrpc: "2.0", id: request.id, result: reply.result };
+  }
+
+  /** Checks the endpoint's chain on each operation, including after it changes backend, then asks. */
+  async function ask(endpoint: typeof endpoints[number], request: Request, body: string, signal: AbortSignal): Promise<Reply> {
+    const probe: Request = request.method === "getGenesisHash" ? request : { jsonrpc: "2.0", id: "genesis", method: "getGenesisHash" };
+    const checked = await exchange(endpoint, probe, JSON.stringify(probe), signal);
+    if (checked.error) throw new EndpointFailure("unhealthy");
+    if (checked.result !== approvedGenesis) throw new EndpointFailure("genesis");
+    return request.method === "getGenesisHash" ? checked : exchange(endpoint, request, body, signal);
+  }
+  /**
+   * Whether a slot can be believed. One false number, once accepted, would make every honest
+   * reply look stale. A slot that neither the slots seen so far nor the time since explains must
+   * be close to what another endpoint reports; without another usable endpoint, the same one is
+   * asked again. The first slot of all is accepted when nobody can answer.
+   */
+  async function believable(claimant: typeof endpoints[number], slot: number, signal: AbortSignal, except?: typeof endpoints[number]): Promise<boolean> {
+    if (head && slot <= expected() + MAX_SLOT_LEAD) {
+      if (slot > head.slot) head = { slot: Math.min(slot, expected()), at: Date.now() };
+      return true;
+    }
+    const others = endpoints.filter(endpoint => endpoint !== claimant && endpoint !== except && usable(endpoint));
+    const request: Request = { jsonrpc: "2.0", id: "slot", method: "getSlot", params: [{ commitment: "processed" }] };
+    let contradicted = head !== undefined;
+    for (const witness of others.length ? others : [claimant]) {
+      try {
+        const { result } = await ask(witness, request, JSON.stringify(request), AbortSignal.any([signal, AbortSignal.timeout(endpointMs)]));
+        if (!slotNumber(result)) continue;
+        if (result + MAX_SLOT_LEAD < slot) { contradicted = true; continue; }
+        head = { slot, at: Date.now() };
+        return true;
+      } catch { /* No opinion. */ }
+    }
+    if (!contradicted) head = { slot, at: Date.now() };
+    return !contradicted;
   }
 
   const poolFetch: FetchFn = async (_url, init) => {
@@ -158,30 +202,34 @@ export function createRpcPool(options: RpcPoolOptions) {
     active++;
     try {
       const order = endpoints.map((_, i) => (preferred + i) % endpoints.length);
+      const failed = (endpoint: typeof endpoints[number], reason: Reason) => {
+        endpoint.failures++;
+        endpoint.reason = reason;
+        endpoint.quarantined ||= reason === "genesis";
+        endpoint.retryAt = Date.now() + Math.min(10_000, 250 * 2 ** Math.min(endpoint.failures, 5));
+      };
+      let oversized: typeof endpoints[number] | undefined;
       for (const index of order) {
         if (signal.aborted) break;
         const endpoint = endpoints[index]!;
-        if (endpoint.quarantined || endpoint.retryAt > Date.now()) continue;
+        if (!usable(endpoint)) continue;
         const attempt = new AbortController();
         const attemptTimer = setTimeout(() => attempt.abort(), endpointMs);
         const attemptSignal = AbortSignal.any([signal, attempt.signal]);
         try {
-          // Verify on each operation, including after an endpoint changes backend.
-          const probe: Request = request.method === "getGenesisHash" ? request : { jsonrpc: "2.0", id: "genesis", method: "getGenesisHash" };
-          const checked = await exchange(endpoint, probe, JSON.stringify(probe), attemptSignal);
-          if (checked.error) throw new EndpointFailure("unhealthy");
-          if (checked.result !== approvedGenesis) throw new EndpointFailure("genesis");
-          const reply = request.method === "getGenesisHash" ? checked : await exchange(endpoint, request, body, attemptSignal);
+          const reply = await ask(endpoint, request, body, attemptSignal);
           if (!reply.error) {
             const result = reply.result;
             const context = request.method === "getSlot" ? result : object(result) && object(result.context) ? result.context.slot : undefined;
             if (context !== undefined || contextual.has(request.method) || request.method === "getSlot") {
               if (!slotNumber(context)) throw new EndpointFailure("malformed");
+              if (!await believable(endpoint, context, signal, oversized)) throw new EndpointFailure("implausible");
               // Read the latest floor after I/O: a concurrent newer observation wins.
               if (context < Math.max(explicitFloor, floor(requestLevel))) throw new EndpointFailure("stale");
               floors[requestLevel] = context;
             }
           }
+          if (oversized) failed(oversized, "oversized"); // This endpoint answered normally, so that one was at fault.
           preferred = index; endpoint.failures = 0; endpoint.reason = undefined; endpoint.retryAt = 0;
           return new Response(JSON.stringify(reply), { status: 200, headers: { "content-type": "application/json" } });
         } catch (e) {
@@ -191,15 +239,16 @@ export function createRpcPool(options: RpcPoolOptions) {
             if (confirmationScope.getStore()?.aborted || init.signal?.aborted) throw new RpcPoolError("aborted");
             throw new RpcPoolError("unavailable");
           }
-          endpoint.failures++;
-          endpoint.reason = e instanceof EndpointFailure ? e.reason : "transport";
-          endpoint.quarantined ||= endpoint.reason === "genesis";
-          endpoint.retryAt = Date.now() + Math.min(10_000, 250 * 2 ** Math.min(endpoint.failures, 5));
+          const reason = e instanceof EndpointFailure ? e.reason : "transport";
+          // Whoever asked chose the account, so its size says nothing about the endpoint. One other is asked.
+          if (reason !== "oversized") failed(endpoint, reason);
+          else if (oversized) throw new RpcPoolError("oversized");
+          else oversized = endpoint;
         } finally { clearTimeout(attemptTimer); attempt.abort(); }
       }
       if (shutdown.signal.aborted) throw new RpcPoolError("closed");
       if (confirmationScope.getStore()?.aborted || init.signal?.aborted) throw new RpcPoolError("aborted");
-      throw new RpcPoolError("unavailable");
+      throw new RpcPoolError(oversized ? "oversized" : "unavailable");
     } finally { clearTimeout(timer); budget.abort(); active--; }
   };
 

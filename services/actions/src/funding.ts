@@ -1,5 +1,5 @@
 import { PublicKey, SystemProgram, Transaction, type AccountInfo, type Connection } from "@solana/web3.js";
-import { TOKEN, ataAddress, badRequest, createAtaIdempotentIx, pocketPda, readPocketAccount, splTransferIx } from "@ghostlink/service-kit";
+import { POCKET_ACCOUNT_SIZE, TOKEN, ataAddress, badRequest, createAtaIdempotentIx, pocketPda, readPocketAccount, splTransferIx } from "@ghostlink/service-kit";
 import type { ActionsOperations } from "./operations.js";
 
 type Info = AccountInfo<Buffer> | null;
@@ -23,7 +23,9 @@ export async function depositTransaction(connection: Connection, operations: Act
   const pocket = pocketPda(appId), source = asset ? ataAddress(user, asset) : undefined, destination = asset ? ataAddress(pocket, asset) : undefined;
   if (user.equals(pocket)) throw badRequest("deposit wallet cannot be the pocket");
   const keys = asset ? [pocket, asset, source!, destination!] : [pocket];
-  const response = await connection.getMultipleAccountsInfoAndContext(keys, { commitment: "confirmed", minContextSlot: operations.minimumSlot });
+  // The caller names the mint, so ask only for what a pocket holds, plus one byte to notice a larger account.
+  const response = await connection.getMultipleAccountsInfoAndContext(keys, { commitment: "confirmed", minContextSlot: operations.minimumSlot,
+    dataSlice: { offset: 0, length: POCKET_ACCOUNT_SIZE + 1 } });
   operations.observe(response.context.slot);
   if (response.value.length !== keys.length || !response.value[0]) throw badRequest("funding accounts unavailable");
   try {

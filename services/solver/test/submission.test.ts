@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Keypair, PublicKey, SystemProgram, Transaction, type SignatureStatus } from "@solana/web3.js";
 import { conservativePolicy, domainHash, fieldToBytes32, intentHash, policyHash } from "@ghostlink/common";
-import { POCKET, encodePocketAccount, pocketPda } from "@ghostlink/service-kit";
+import { POCKET, POCKET_ACCOUNT_SIZE, encodePocketAccount, pocketPda } from "@ghostlink/service-kit";
 import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
 import { SubmissionJournal, type PreparedTransaction } from "../src/journal.js";
@@ -162,7 +162,7 @@ describe("durable submission and reconciliation", () => {
     await w.manager().submit(w.v, w.prepare);
     await expect(w.manager().submit(other, w.prepare)).rejects.toThrow(/stale/);
     expect(w.chain.sendRawTransaction).toHaveBeenCalledTimes(1);
-    expect(w.chain.getAccountInfoAndContext).toHaveBeenLastCalledWith(expect.any(PublicKey), { commitment: "confirmed", minContextSlot: 200 });
+    expect(w.chain.getAccountInfoAndContext).toHaveBeenLastCalledWith(expect.any(PublicKey), expect.objectContaining({ commitment: "confirmed", minContextSlot: 200 }));
     w.journal().authorizedContext(identityFor(w.v).intentHashHex, 200);
     const db = new DatabaseSync(w.path);
     try {
@@ -178,14 +178,16 @@ describe("durable submission and reconciliation", () => {
   it("never rebroadcasts using account state older than preparation or a later revocation observation, including after restart", async () => {
     const w = world(); await w.manager().submit(w.v, w.prepare);
     expect(w.chain.sendRawTransaction).toHaveBeenCalledTimes(1);
+    // Anyone can name an account, so no more of it is requested than a pocket holds, plus one byte to notice a larger one.
+    expect(w.chain.getAccountInfoAndContext).toHaveBeenLastCalledWith(expect.any(PublicKey), expect.objectContaining({ dataSlice: { offset: 0, length: POCKET_ACCOUNT_SIZE + 1 } }));
     w.bank(90);
     await w.manager().submit(w.v, w.prepare);
     expect(w.chain.sendRawTransaction).toHaveBeenCalledTimes(1);
-    expect(w.chain.getAccountInfoAndContext).toHaveBeenLastCalledWith(expect.any(PublicKey), { commitment: "confirmed", minContextSlot: 100 });
+    expect(w.chain.getAccountInfoAndContext).toHaveBeenLastCalledWith(expect.any(PublicKey), expect.objectContaining({ commitment: "confirmed", minContextSlot: 100 }));
     w.bank(150); w.revoke(); await w.manager().submit(w.v, w.prepare);
     w.bank(100); w.restoreAuthority(); await w.manager().submit(w.v, w.prepare);
     expect(w.chain.sendRawTransaction).toHaveBeenCalledTimes(1);
-    expect(w.chain.getAccountInfoAndContext).toHaveBeenLastCalledWith(expect.any(PublicKey), { commitment: "confirmed", minContextSlot: 150 });
+    expect(w.chain.getAccountInfoAndContext).toHaveBeenLastCalledWith(expect.any(PublicKey), expect.objectContaining({ commitment: "confirmed", minContextSlot: 150 }));
     // Processed signature-status context must not masquerade as a confirmed authorization watermark.
     w.setContext(500); w.bank(100, 151); await w.manager().submit(w.v, w.prepare);
     expect(w.chain.sendRawTransaction).toHaveBeenCalledTimes(2);

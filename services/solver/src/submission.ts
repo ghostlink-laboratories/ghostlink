@@ -2,7 +2,7 @@ import { PublicKey, VersionedTransaction, type Connection } from "@solana/web3.j
 import { ed25519 } from "@noble/curves/ed25519";
 import { bytesToHex, policyHash, type IntentSubmission } from "@ghostlink/common";
 import { assertDeploymentGenesis } from "@ghostlink/common";
-import { DEPLOYMENT, POCKET, isPocketNonceUsed, pocketPda, readPocketAccount } from "@ghostlink/service-kit";
+import { DEPLOYMENT, POCKET, POCKET_ACCOUNT_SIZE, isPocketNonceUsed, pocketPda, readPocketAccount } from "@ghostlink/service-kit";
 import bs58 from "bs58";
 import { SubmissionJournal, type Attempt, type IntentIdentity, type PreparedTransaction, type RecoverySession } from "./journal.js";
 import type { ValidatedIntent } from "./validate.js";
@@ -101,7 +101,9 @@ export class SubmissionCoordinator {
     const pocket = new PublicKey(v.intent.pocket), address = pocket.toBase58();
     const slot = Math.max(head, minimumSlot, prior?.authorizationSlot ?? 0, prior?.transaction?.minContextSlot ?? 0,
       this.#journal.authorizationSlot(address));
-    const response = await this.#rpc(this.#chain.getAccountInfoAndContext(pocket, { commitment: "confirmed", minContextSlot: slot }));
+    // Anyone may name any account here; one byte past a pocket's size shows a larger one without downloading it.
+    const response = await this.#rpc(this.#chain.getAccountInfoAndContext(pocket, { commitment: "confirmed", minContextSlot: slot,
+      dataSlice: { offset: 0, length: POCKET_ACCOUNT_SIZE + 1 } }));
     this.#context(response.context.slot, slot);
     if (!response.value) throw new IntentAuthorizationError("pocket not found");
     const a = readPocketAccount(response.value);
