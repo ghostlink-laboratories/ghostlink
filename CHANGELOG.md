@@ -21,6 +21,15 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - `IncrementalTree.fromLeaves` in `@ghostlink/common` builds a tree from all its leaves at once, with about one hash a leaf instead of 26.
 - The indexer's `/ready` and `/health` say how old the served trees are. The watcher's say how many alerts are undelivered, since when, and how many were given up.
 - Two short benchmarks for the indexer, `services/indexer/bench/throughput.mjs` and `storage.mjs`.
+- **Slots and time.** `durationToSlots`, `slotsToDuration`, `slotsAgo` and `SLOT_MS_ESTIMATE` in `@ghostlink/common`, and `client.slotLengthMs()`, which measures the cluster's current slot length. Slots are now about 216 ms on mainnet and 240 ms on devnet, so texts that said "about an hour" for 9,000 slots now say about half an hour.
+- **Time limits and retries.** Every request the packages make gives up after a while (`RequestTimeoutError`). The SDK and `verifyLogin` repeat reads after a 429 or 503 with growing random pauses inside a deadline. `requests` (`RequestOptions`) changes both, on the client and on `verifyLogin`. A proving-file download that sends nothing for 30 seconds is given up.
+- `verifyLogin` accepts your deployment manifest (`deployment`) and says when the verifying key is not that deployment's. The Next.js starter takes both from `GHOSTLINK_DEPLOYMENT` and `LOGIN_VERIFYING_KEY`.
+- `client.witness` accepts paths from `client.localWitness` (`registry`, `census`), so the indexer need not be asked for a particular wallet.
+- `client.registeredCommitment(wallet)` reads which identity a wallet registered.
+- `policyCanTrade` and `assertPolicyCanTrade`, `formatTokenAmount` and `mintDecimals` in `@ghostlink/common`.
+- **The reference identity app offers a passkey as a second factor** before the wallet registers, with a plain warning about losing it. It cannot be added later.
+- The identity app has tests for its screens, its settings and what it tells a site when a sign-in fails.
+- The package check compiles the examples of every README and guide, React components included.
 
 ### Changed
 
@@ -41,33 +50,6 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - **The indexer restarts faster.** It hashes the trees level by level: 4 seconds for 20,000 leaves and 18 for 100,000 on a development PC, instead of over a minute and several minutes.
 - The watcher's `/ready` returns 503 when an alert has waited five minutes. One refused alert no longer makes the whole watcher stop, so monitor this.
 
-### Fixed
-
-- The relayer could save and charge a transaction without sending it when the confirmed chain lagged behind the processed one, which is normal on a public cluster.
-- Very long base58 input could block a service for seconds.
-- Clients that never finish a request body could make a service answer 503 to everyone.
-- One very large account, or one false slot number from a provider, could make every RPC provider look faulty.
-- Requests that would never land could use up another wallet's relayer quota.
-- The relayer decrypted its whole journal on every probe and request.
-- **A cut transaction log no longer stops the indexer and the watcher for good.** They rebuild what is missing from the transaction and from chain accounts, and the rebuilt trees must still match the chain. Transactions that only mention a GhostLink program are skipped. When something cannot be rebuilt, the message names the transaction and the way out.
-- An alert that the receiver refuses no longer holds back other alerts. It is retried with growing delays. When 10,000 alerts are waiting, the oldest one refused for at least 24 hours is written to the log in full and given up, so that it cannot stop the watcher for every pocket.
-- The watcher sends a dropped timelock transaction again and replaces an expired one. It used to wait for a finalized answer at a slot that was only processed.
-
-### Security
-
-- `scripts/selfhost.sh` no longer puts RPC URLs, webhook secrets or other settings on command lines, where other users of the machine could read them. If other people use your server, stop and start the services with this version and replace the RPC key and webhook secrets.
-- **Slots and time.** `durationToSlots`, `slotsToDuration`, `slotsAgo` and `SLOT_MS_ESTIMATE` in `@ghostlink/common`, and `client.slotLengthMs()`, which measures the cluster's current slot length. Slots are now about 216 ms on mainnet and 240 ms on devnet, so texts that said "about an hour" for 9,000 slots now say about half an hour.
-- **Time limits and retries.** Every request the packages make gives up after a while (`RequestTimeoutError`). The SDK and `verifyLogin` repeat reads after a 429 or 503 with growing random pauses inside a deadline. `requests` (`RequestOptions`) changes both, on the client and on `verifyLogin`. A proving-file download that sends nothing for 30 seconds is given up.
-- `verifyLogin` accepts your deployment manifest (`deployment`) and says when the verifying key is not that deployment's. The Next.js starter takes both from `GHOSTLINK_DEPLOYMENT` and `LOGIN_VERIFYING_KEY`.
-- `client.witness` accepts paths from `client.localWitness` (`registry`, `census`), so the indexer need not be asked for a particular wallet.
-- `client.registeredCommitment(wallet)` reads which identity a wallet registered.
-- `policyCanTrade` and `assertPolicyCanTrade`, `formatTokenAmount` and `mintDecimals` in `@ghostlink/common`.
-- **The reference identity app offers a passkey as a second factor** before the wallet registers, with a plain warning about losing it. It cannot be added later.
-- The identity app has tests for its screens, its settings and what it tells a site when a sign-in fails.
-- The package check compiles the examples of every README and guide, React components included.
-
-### Changed
-
 These changes need an edit in code that uses the packages:
 
 - `conservativePolicy({ oracleFeeds, ...overrides })` needs price feeds. The policy it returned before could never trade, because the pocket program refuses a trade it cannot price. The SDK refuses to derive an authorization or a pocket for such a policy.
@@ -86,6 +68,15 @@ Also changed:
 
 ### Fixed
 
+- The relayer could save and charge a transaction without sending it when the confirmed chain lagged behind the processed one, which is normal on a public cluster.
+- Very long base58 input could block a service for seconds.
+- Clients that never finish a request body could make a service answer 503 to everyone.
+- One very large account, or one false slot number from a provider, could make every RPC provider look faulty.
+- Requests that would never land could use up another wallet's relayer quota.
+- The relayer decrypted its whole journal on every probe and request.
+- **A cut transaction log no longer stops the indexer and the watcher for good.** They rebuild what is missing from the transaction and from chain accounts, and the rebuilt trees must still match the chain. Transactions that only mention a GhostLink program are skipped. When something cannot be rebuilt, the message names the transaction and the way out.
+- An alert that the receiver refuses no longer holds back other alerts. It is retried with growing delays. When 10,000 alerts are waiting, the oldest one refused for at least 24 hours is written to the log in full and given up, so that it cannot stop the watcher for every pocket.
+- The watcher sends a dropped timelock transaction again and replaces an expired one. It used to wait for a finalized answer at a slot that was only processed.
 - A sign-in no longer fails because the indexer was checking its history for a moment.
 - `settle` keeps a sent operation after any later failure, so it can be continued instead of sent again.
 - The freshness bound in the examples no longer goes below zero on a new validator (`slotsAgo`).
@@ -95,6 +86,7 @@ Also changed:
 
 ### Security
 
+- `scripts/selfhost.sh` no longer puts RPC URLs, webhook secrets or other settings on command lines, where other users of the machine could read them. If other people use your server, stop and start the services with this version and replace the RPC key and webhook secrets.
 - **What a site learns from a failed sign-in** is one of three fixed codes with a fixed sentence. An error text, which can name the wallet, stays in the identity app. SDK error messages no longer contain request paths; the path is a separate field.
 - With a chain reader, the SDK checks that the tree roots an indexer serves are the program's own, and believes a revoke or sweep only when the chain shows it (`UnknownRootError`, `OwnerActionUnconfirmedError`).
 - `proveLogin` publishes no snapshot root when no balance was asked for, and refuses a prover's answer that differs from what was asked.
