@@ -66,6 +66,8 @@ const scopeFor = (w: Awaited<ReturnType<typeof fixture>>) => ({ genesisHash: w.g
 it.each([
   ["SOLVER_MAX_SPREAD_BPS", "1OO"],
   ["SOLVER_MAX_SPREAD_BPS", "10001"],
+  ["SOLVER_MIN_MARGIN_BPS", "0.5"],
+  ["SOLVER_MIN_MARGIN_BPS", "10001"],
   ["SOLVER_MAX_COMPUTE_UNITS", "0"],
   ["SOLVER_MAX_COMPUTE_UNITS", "1400001"],
   ["SOLVER_MAX_COMPUTE_UNITS", "1.5"],

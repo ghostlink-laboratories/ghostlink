@@ -14,6 +14,7 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - Rent for home token accounts that sweeps create has its own daily limit, `RELAYER_SWEEP_RENT_BUDGET_LAMPORTS` (default 0.1 SOL).
 - **One pocket can no longer use up what the relayer keeps for all owners.** Each pocket gets a fifth of the sweep rent per day (`RELAYER_POCKET_SWEEP_RENT_LAMPORTS`) and 20 paid owner actions of each kind (`RELAYER_POCKET_ACTIONS_PER_DAY`), so repeated sweeps never use up revoke or cancel. Half of the records kept for owner actions are for revoke and cancel alone. The relayer answers 429 with the code `rate_limited` above these limits. Existing journals open unchanged.
 - Census snapshots have their own daily total on the relayer, `RELAYER_SNAPSHOTS_PER_DAY` (default 2,000).
+- `SOLVER_MIN_MARGIN_BPS` (default 0) makes the solver keep part of the input's value on every trade. The solver guide explains [what a zero margin costs](docs/SOLVER-OPERATIONS.md#price-risk-and-the-margin).
 - The solver settles and removes finished journal records after 24 hours, once they can no longer lead to a trade.
 - The receipt reason `expired_without_landing`, the error code `duplicate_request` and the reconcile outcome `verified-expired` on the relayer.
 - **The watcher warns when a session is opened** on a pocket, so that an owner sees one they did not open.

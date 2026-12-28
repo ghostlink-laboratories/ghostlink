@@ -4,7 +4,8 @@
  * slippage); nothing on-chain stops a solver from delivering far MORE
  * than the input is worth. So before any inventory moves, the solver
  * values both legs with the same price accounts the pocket will use and
- * refuses intents that ask for more than the input plus its spread.
+ * refuses intents that ask for more than the input plus its spread, or
+ * leave it less than its margin.
  */
 import { PublicKey, type Connection } from "@solana/web3.js";
 import { PYTH_RECEIVER_PROGRAM_ID, SPL_TOKEN_PROGRAM_ID, pythPushFeedAddress, type Intent } from "@ghostlink/common";
@@ -64,17 +65,22 @@ export interface EconomicsCheck {
 
 /**
  * Accepts an intent only when what the solver must deliver is worth no
- * more than what it receives plus `maxSpreadBps`. Unpriced output mints
- * cannot be valued and are refused unless the deployment opts in.
+ * more than what it receives plus `maxSpreadBps`, less `minMarginBps`.
+ * Unpriced output mints cannot be valued and are refused unless the
+ * deployment opts in; neither setting means anything for those.
  */
 export function checkEconomics(
   intent: Pick<Intent, "inMax" | "outMin">,
   prices: { in?: PriceInfo; out?: PriceInfo },
   maxSpreadBps: number,
   allowUnpriced = false,
+  minMarginBps = 0,
 ): EconomicsCheck {
   if (!Number.isInteger(maxSpreadBps) || maxSpreadBps < 0 || maxSpreadBps > 10_000) {
     throw new Error("maximum spread must be an integer from 0 to 10000 bps");
+  }
+  if (!Number.isInteger(minMarginBps) || minMarginBps < 0 || minMarginBps > 10_000) {
+    throw new Error("minimum margin must be an integer from 0 to 10000 bps");
   }
   if (intent.inMax <= 0n) return { ok: false, reason: "intent spends nothing" };
   if (!prices.in) {
@@ -99,6 +105,9 @@ export function checkEconomics(
   const outValue = intent.outMin * prices.out.price * 10n ** BigInt(outScale - commonScale);
   if (outValue * 10_000n > inValue * BigInt(10_000 + maxSpreadBps)) {
     return { ok: false, reason: "intent asks for more than the input is worth", inUsdE6, outUsdE6 };
+  }
+  if (outValue * 10_000n > inValue * BigInt(10_000 + maxSpreadBps - minMarginBps)) {
+    return { ok: false, reason: `intent leaves the solver less than its margin of ${minMarginBps} bps`, inUsdE6, outUsdE6 };
   }
   return { ok: true, inUsdE6, outUsdE6 };
 }

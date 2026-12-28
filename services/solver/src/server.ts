@@ -75,6 +75,8 @@ export interface SolverDeps {
   priceAccounts: Record<string, string>;
   /** How much more than the input's value the solver will deliver, in bps; default 0, so nothing is given away. */
   maxQuoteSpreadBps?: number;
+  /** How much of the input's value the solver must keep, in bps, when both legs are priced; default 0. */
+  minMarginBps?: number;
   /** Oldest price to quote against, in seconds; default `MAX_PRICE_AGE_SECONDS`. */
   maxPriceAgeSeconds?: number;
   /** Allow unpriced legs with an intent-funded planner; default false. Owner policy still applies. */
@@ -154,7 +156,7 @@ export function buildServer(deps: SolverDeps): Server & { operations: SolverOper
             throw new HttpError(400, "unpriced trades require an enabled intent-funded swap planner");
           }
           const economics = checkEconomics(v.intent, { in: inPrice, out: outPrice },
-            deps.maxQuoteSpreadBps ?? 0, deps.allowUnpriced ?? false);
+            deps.maxQuoteSpreadBps ?? 0, deps.allowUnpriced ?? false, deps.minMarginBps ?? 0);
           if (!economics.ok) throw new HttpError(400, economics.reason ?? "quote refused");
           return prepare(v, pocket, inMint, outMint, minimumSlot);
         }, admit);

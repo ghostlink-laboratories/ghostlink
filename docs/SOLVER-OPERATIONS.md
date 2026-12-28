@@ -43,6 +43,7 @@ Keep paths, keys and provider credentials outside source control. The solver che
 | `SOLVER_MAX_NETWORK_FEE_LAMPORTS` | 20,000 | Ceiling for the complete message's network fee (base plus priority). It ranges from 1 to 9,007,199,254,740,991 lamports and excludes rent, token movements and protocol charges. |
 | `PRICE_ACCOUNTS` | `{}` | JSON object mapping a mint (base58) to the Pyth `PriceUpdateV2` account (base58) the solver reads to value that leg. Each account must be the sponsored push-feed account of its feed (the push oracle's shard-0 PDA, `pythPushFeedAddress` in `@ghostlink/common`), owned by the Pyth receiver, fully verified and with a confidence interval of at most 1% of the price; the solver refuses any other account before planning a route. The program separately enforces the feeds pinned in the owner's policy, a 30-second publish age and a 75-slot posting age. When the sponsored update is older, push a fresh one through the push oracle or wait for the next sponsored update ([ADR 0006](adr/0006-pocket-hardening.md)). A mint without an entry is unpriced. Both keys and values must be base58-encoded 32-byte addresses. |
 | `SOLVER_MAX_SPREAD_BPS` | 0 | How much more than the input's value the solver will deliver, in hundredths of a percent, integer 0–10,000. The difference comes out of your inventory, and any caller can take it on every trade, so raise it only on purpose. Unset or empty uses the default. |
+| `SOLVER_MIN_MARGIN_BPS` | 0 | How much of the input's value the solver must keep, in hundredths of a percent, integer 0–10,000. An intent that asks for more is refused with 400, and the message names the margin. It applies when both legs have a price. It cannot be set together with a spread above 0. Read [what a zero margin costs](#price-risk-and-the-margin) before you run a solver with real inventory. |
 | `SOLVER_ALLOW_UNPRICED` | off | `1` permits an unpriced leg, but only with the intent-funded `jupiter-raydium-cp` router; the inventory router never qualifies. The owner's policy still applies on chain. |
 | `SOLVER_CREATE_POCKET_ATA` | off | `1` pays rent for a missing pocket output token account. Off by default because that rent later flows to the owner's home on sweep and can be farmed; the funding flow creates the account instead. |
 | `SOLVER_ROUTER` | `inventory` | `inventory` fills from the solver's own token inventory at the intent's terms. `jupiter-raydium-cp` is the experimental single approved Raydium CP hop described in [Jupiter routing](JUPITER-ROUTING.md). Any other value stops startup. |
@@ -50,6 +51,23 @@ Keep paths, keys and provider credentials outside source control. The solver che
 | `JUPITER_POOLS_PATH` | required for Jupiter | JSON array of 1–64 explicitly approved classic-SPL pools, at most 32 KiB. |
 | `JUPITER_SLIPPAGE_BPS` | 50 | Fixed quote tolerance, integer 0–500. Read only when the Jupiter router is selected. |
 | `TRUST_PROXY` | off | `1` takes the per-IP quota address from the **rightmost** `X-Forwarded-For` entry. Enable only behind exactly one reverse proxy that you control and that overwrites the header; otherwise all clients behind a proxy share one address. |
+
+## Price risk and the margin
+
+With the defaults the solver trades at the oracle's price and keeps nothing for itself. That gives callers a small free option: they see the market, and choose the moment.
+
+- The price the solver uses can be up to 90 seconds old. Sponsored feeds are refreshed about once a minute or after a move of 0.5%, so the market can already be elsewhere.
+- The price itself is uncertain by up to 1% (the widest confidence interval the solver accepts).
+- After the solver has signed, its transaction can still land for up to 150 blocks (about half a minute), at the terms of the intent.
+
+A caller who only sends intents when the market has moved their way wins that difference from your inventory each time, and never has to trade when it moved the other way. The pocket program does not help here: its price floor protects the pocket's owner, not the solver.
+
+`SOLVER_MIN_MARGIN_BPS` makes the solver keep part of the input's value on every trade. To cover the risk it has to be larger than the differences callers can pick from, for example 50 for moves that do not yet trigger a feed update. It lowers the loss per trade; it does not remove the risk in a fast market. Two limits apply:
+
+- An owner's policy sets how far below the oracle's price a trade may go (`maxSlippageBps`, 1% in the conservative policy). With a margin above that, the owner's pocket can never trade with you.
+- The margin says nothing about unpriced legs. Those are only filled by the router that spends the intent's own input.
+
+Keep only as much inventory in the solver as you can afford to lose, and compare its value with the market price over time.
 
 ## Endpoints and admission
 

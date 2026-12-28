@@ -19,7 +19,7 @@ const FEEDS = [1, 2].map(b => ({ mint: new Uint8Array(32).fill(b), feedId: new U
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
 
-it("quotes at most the input's value by default, and never against an old price", async () => {
+async function quoting(minMarginBps?: number) {
   let slot = 1000;
   const genesis = Keypair.generate().publicKey.toBase58(), solver = Keypair.generate(), session = Keypair.generate();
   const policy = conservativePolicy({ oracleFeeds: FEEDS }), appId = fieldToBytes32(23n), pocket = pocketPda(appId);
@@ -54,7 +54,7 @@ it("quotes at most the input's value by default, and never against an old price"
   cleanups.push(() => { journal.close(); key.fill(0); rmSync(dir, { recursive: true, force: true }); });
   const plan = vi.fn(async () => { throw new Error("quote accepted; planning is not under test"); });
   const server = buildServer({ connection: connection as unknown as Connection, journal, keypair: solver, planner: { plan },
-    priceAccounts: { [input.mint.toBase58()]: input.address, [output.mint.toBase58()]: output.address } });
+    priceAccounts: { [input.mint.toBase58()]: input.address, [output.mint.toBase58()]: output.address }, minMarginBps });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   cleanups.push(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
   await server.operations.refresh(); await server.operations.refresh();
@@ -69,6 +69,10 @@ it("quotes at most the input's value by default, and never against an old price"
         sessionKeyHex: bytesToHex(session.publicKey.toBytes()), signatureHex: bytesToHex(ed25519.sign(intentHash(value), session.secretKey.subarray(0, 32))) }) });
     return { status: response.status, error: (await response.json()).error as string };
   };
+  return { post, plan, input, output };
+}
+it("quotes at most the input's value by default, and never against an old price", async () => {
+  const { post, plan, input, output } = await quoting();
   expect((await post(1_000_000n, 1_000_000n)).status).toBe(503); expect(plan).toHaveBeenCalledTimes(1);
   // One unit above the input's value would be a gift from the solver's inventory.
   expect(await post(1_000_000n, 1_000_001n)).toEqual({ status: 400, error: "intent asks for more than the input is worth" });
@@ -79,4 +83,10 @@ it("quotes at most the input's value by default, and never against an old price"
   }
   expect(plan).toHaveBeenCalledTimes(1);
   expect((await post(1_000_000n, 900_000n)).status).toBe(503); expect(plan).toHaveBeenCalledTimes(2);
+});
+it("holds takers to the operator's margin", async () => {
+  const { post, plan } = await quoting(50);
+  expect(await post(1_000_000n, 995_001n)).toEqual({ status: 400, error: "intent leaves the solver less than its margin of 50 bps" });
+  expect(plan).not.toHaveBeenCalled();
+  expect((await post(1_000_000n, 995_000n)).status).toBe(503); expect(plan).toHaveBeenCalledTimes(1);
 });

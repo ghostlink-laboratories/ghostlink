@@ -12,6 +12,7 @@
  *   SOLVER_GENESIS_HASH — independently approved local-validator genesis
  *   PRICE_ACCOUNTS — JSON map of mint base58 -> Pyth price update account
  *   SOLVER_MAX_SPREAD_BPS — how far above the input's value a fill may go (default 0: never)
+ *   SOLVER_MIN_MARGIN_BPS — how far below the input's value a fill must stay (default 0)
  *   SOLVER_ALLOW_UNPRICED=1 — fill output mints without a price (NFT-style)
  *   SOLVER_CREATE_POCKET_ATA=1 — pay rent for missing pocket output accounts
  *   SOLVER_MAX_COMPUTE_UNITS — cap full-fill compute (default 1400000)
@@ -85,6 +86,7 @@ async function main(): Promise<void> {
     transactionLimits: config.transactionLimits,
     priceAccounts: config.priceAccounts,
     maxQuoteSpreadBps: config.maxQuoteSpreadBps,
+    minMarginBps: config.minMarginBps,
     allowUnpriced: env.SOLVER_ALLOW_UNPRICED === "1",
     createPocketAta: env.SOLVER_CREATE_POCKET_ATA === "1",
     trustProxy: env.TRUST_PROXY === "1",

@@ -23,6 +23,18 @@ describe("economics", () => {
     expect(greedy.reason).toContain("more than the input is worth");
   });
 
+  it("keeps the margin the operator asks for, to the unit", () => {
+    const quote = (outMin: bigint, margin?: number, spread = 0) => checkEconomics({ inMax: 25_000_000n, outMin }, { in: usdc, out: sol }, spread, false, margin);
+    expect(quote(160_000_000n).ok).toBe(true);
+    // 0.5% of $25 leaves up to 159.2M lamports.
+    expect(quote(159_200_000n, 50)).toMatchObject({ ok: true }); expect(quote(159_200_001n, 50)).toMatchObject({ ok: false, reason: "intent leaves the solver less than its margin of 50 bps" });
+    expect(quote(160_000_001n, 50).reason).toBe("intent asks for more than the input is worth");
+    expect(quote(1n, 10_000).ok).toBe(false);
+    for (const bad of [-1, 0.5, 10_001, NaN]) expect(() => quote(1n, bad)).toThrow(/minimum margin/);
+    // Without two prices there is nothing to take a margin of.
+    expect(checkEconomics({ inMax: 100n, outMin: 1n }, { out: usdc }, 0, true, 50).ok).toBe(true);
+  });
+
   it("refuses the inventory-drain shape: spend nothing, receive the solver's balance", () => {
     const drain = checkEconomics({ inMax: 0n, outMin: 1_000_000_000_000n }, { in: usdc, out: sol }, 100);
     expect(drain.ok).toBe(false);

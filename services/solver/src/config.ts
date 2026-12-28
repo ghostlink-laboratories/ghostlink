@@ -41,11 +41,16 @@ export function readSolverConfig(env: NodeJS.ProcessEnv, useJupiter: boolean) {
   if (BigInt(minimumBalanceLamports) < maxNetworkFeeLamports) {
     throw new StartupError("SOLVER_MIN_BALANCE_LAMPORTS must cover SOLVER_MAX_NETWORK_FEE_LAMPORTS");
   }
+  const bps = (name: string) => env[name] === "" ? 0 : Number(decimalVariable(env, name, 0, 0, 10_000));
+  const maxQuoteSpreadBps = bps("SOLVER_MAX_SPREAD_BPS"), minMarginBps = bps("SOLVER_MIN_MARGIN_BPS");
+  if (maxQuoteSpreadBps && minMarginBps) {
+    throw new StartupError("SOLVER_MIN_MARGIN_BPS and SOLVER_MAX_SPREAD_BPS cannot both be above 0: one keeps value and the other gives it away");
+  }
   return {
     transactionLimits: { maxComputeUnits, priorityMicroLamports, maxNetworkFeeLamports },
     minimumBalanceLamports,
-    maxQuoteSpreadBps: env.SOLVER_MAX_SPREAD_BPS === "" ? 0 :
-      Number(decimalVariable(env, "SOLVER_MAX_SPREAD_BPS", 0, 0, 10_000)),
+    maxQuoteSpreadBps,
+    minMarginBps,
     jupiterSlippageBps: useJupiter ? Number(decimalVariable(env, "JUPITER_SLIPPAGE_BPS", 50, 0, 500)) : 50,
     priceAccounts: parsePriceAccounts(env.PRICE_ACCOUNTS),
   };
