@@ -23,7 +23,15 @@ describe("pending changes", () => {
 });
 
 describe("watcher notifications", () => {
-  it("alerts on change proposals and large fills only", () => {
+  it("alerts on every opened session, so an owner sees one they did not open", () => {
+    const opened = { kind: "SessionOpened" as const, pocket: "Pkt111", appId: new Uint8Array(32), sessionExpirySlot: 900n };
+    expect(eventsToNotifications([{ ...opened, created: false }, opened], 1n)).toEqual([
+      { subject: "Session opened on your pocket", body: { pocket: "Pkt111", sessionExpirySlot: "900", created: false, hint: expect.stringContaining("revoke") } },
+      { subject: "Session opened on your pocket", body: { pocket: "Pkt111", sessionExpirySlot: "900", hint: expect.stringContaining("revoke") } },
+    ]);
+  });
+
+  it("alerts on change proposals and large fills, not on revocations, cancellations, sweeps or small fills", () => {
     const notifications = eventsToNotifications(
       [
         {
@@ -53,6 +61,9 @@ describe("watcher notifications", () => {
           inValueUsdE6: 5_000_000n, // $5 — below threshold
           mode: 0, releasedCostUsdE6: 0n,
         },
+        { kind: "SessionRevoked", pocket: "Pkt111" },
+        { kind: "ChangeCanceled", pocket: "Pkt111" },
+        { kind: "SweptHome", pocket: "Pkt111", home: "Home1111" },
       ],
       100_000_000n,
     );

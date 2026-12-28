@@ -3,8 +3,8 @@
  *
  * In plain language: the one thing an attacker with a stolen secret must
  * do loudly is propose a home-address change, because it waits 24 hours.
- * This service watches for those proposals (and unusually large fills)
- * and forwards them to a configured receiver. Timely owner delivery still
+ * This service watches for those proposals, for every session opened on a
+ * pocket and for unusually large fills, and forwards them to a configured receiver. Timely owner delivery still
  * depends on that receiver and service availability. Given
  * a keypair, it also cranks `execute_change` once a proposal's timelock
  * has elapsed, so a user who holds no SOL can still have their own
@@ -94,6 +94,17 @@ export function eventsToNotifications(
 ): { subject: string; body: Record<string, unknown> }[] {
   const out: { subject: string; body: Record<string, unknown> }[] = [];
   for (const event of events) {
+    if (event.kind === "SessionOpened") {
+      out.push({
+        subject: "Session opened on your pocket",
+        body: {
+          pocket: event.pocket,
+          sessionExpirySlot: event.sessionExpirySlot.toString(),
+          ...("created" in event ? { created: event.created } : {}), // The pocket's first session creates the pocket itself.
+          hint: "If this was not you, revoke the session or sweep home now.",
+        },
+      });
+    }
     if (event.kind === "ChangeExecuted") {
       out.push({ subject: "Pocket change executed after its timelock", body: { pocket: event.pocket } });
     }
