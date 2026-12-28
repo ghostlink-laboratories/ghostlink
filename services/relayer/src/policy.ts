@@ -20,6 +20,7 @@ export function policyFromDtoBytes(d: PolicyDto): Policy {
       bigActionThresholdUsdE6: BigInt(d.bigActionThresholdUsdE6),
       noOracleCapUsdE6: BigInt(d.noOracleCapUsdE6),
       sessionMaxSlots: BigInt(d.sessionMaxSlots),
+      maxPriceAgeSecs: d.maxPriceAgeSecs,
       allowedOutMints: d.allowedOutMints.map((m) => decodeBase58(m, 32)),
       speculative: d.speculative && { dailyBuyCapUsdE6: BigInt(d.speculative.dailyBuyCapUsdE6),
         maxCostExposureUsdE6: BigInt(d.speculative.maxCostExposureUsdE6),

@@ -14,6 +14,8 @@ export interface RelayerPacket {
    * one pocket. The daily limits on repeats and on sweep rent count by it too.
    */
   exclusive?: string;
+  /** Sweeps: what the owner proof allows, and the token accounts this packet works on. */
+  sweep?: { authorization: string; sources: string[] };
 }
 /**
  * Which limits a request falls under. `owner` is revoking or cancelling on a pocket that already
@@ -75,6 +77,8 @@ interface Entry {
   finalSlot?: number;
   /** Set unless the packet is proven expired. */
   exclusive?: string;
+  /** Set unless the packet is proven expired or failed on chain. */
+  sweep?: RelayerPacket["sweep"];
   /** Where the packet was seen confirmed or finalized. */
   landedSlot?: number;
   /** The last block height at which the packet could land. */
@@ -89,6 +93,7 @@ function entryOf(record: RelayerRecord): Entry {
   const rent = final && state === "failed" ? 0n : BigInt(record.packet.rentLamports);
   return { cost: BigInt(record.packet.feeLamports) + rent, chargedAt: record.chargedAt, work, sweepRent: isOwnerWork(work) ? rent : 0n,
     finalSlot: final ? slot : undefined, exclusive: record.packet.exclusive,
+    sweep: state === "failed" ? undefined : record.packet.sweep,
     landedSlot: confirmationStatus && Number.isSafeInteger(slot) ? slot : undefined, lastHeight: record.packet.lastValidBlockHeight };
 }
 /**
@@ -343,6 +348,17 @@ export class RelayerJournal {
         // Its simulation may have passed only because it did not see the first one's result.
         if (unseen(entry, packet)) throw new HttpError(409, "an equivalent request is still in progress; retry it under its original request ID, or this one later");
         if (inWindow(entry, now)) { repeats++; repeatedRent += entry.sweepRent; }
+      }
+      // The program lets one sweep proof run again until it expires, for example for a second batch of token accounts.
+      // Paying again for accounts it has already swept would only spend the budget.
+      const { sweep } = packet;
+      if (sweep) {
+        const earlier = [...this.#index().values()].filter(entry => entry.sweep?.authorization === sweep.authorization);
+        const served = new Set(earlier.flatMap(entry => entry.sweep!.sources));
+        if (earlier.length && sweep.sources.every(source => served.has(source))) {
+          if (earlier.some(entry => entry.landedSlot === undefined)) throw new HttpError(409, "an equivalent request is still in progress; retry it under its original request ID, or this one later");
+          throw new HttpError(409, "this sweep was already carried out; make a new owner proof to sweep again");
+        }
       }
       const budget = this.inspect(funding.slot, now), owner = record.work === "owner", held = owner ? 0n : budget.ownerHeld;
       if (record.part === "snapshot" && budget.snapshots >= this.limits.dailySnapshots) throw new HttpError(503, "relayer daily snapshot limit reached");

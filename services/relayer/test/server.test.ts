@@ -73,12 +73,12 @@ const opening = () => ({
   registryRootHex: "00".repeat(32), censusRootHex: "00".repeat(32),
   mint: payer.publicKey.toBase58(), threshold: "0", minSlot: "0", claimHoldings: false,
   sessionKeyHex: "03".repeat(33), sessionExpirySlot: "100", home: payer.publicKey.toBase58(),
-  policy: { dailyCapUsdE6: "100", bigActionThresholdUsdE6: "10", noOracleCapUsdE6: "0", sessionMaxSlots: "100",
+  policy: { dailyCapUsdE6: "100", bigActionThresholdUsdE6: "10", noOracleCapUsdE6: "0", sessionMaxSlots: "100", maxPriceAgeSecs: 90,
     maxSlippageBps: 0, allowedOutMints: [], oracleFeeds: [] },
 });
 
 const ownerAction = (action: string, extra: object = {}) => ({ action, pocket: Keypair.generate().publicKey.toBase58(), requestIdHex: randomBytes(32).toString("hex"),
-  proofAHex: "00".repeat(64), proofBHex: "00".repeat(128), proofCHex: "00".repeat(64), registryRootHex: "00".repeat(32), ...extra });
+  proofAHex: "00".repeat(64), proofBHex: "00".repeat(128), proofCHex: "00".repeat(64), registryRootHex: "00".repeat(32), validUntil: "1800001800", ...extra });
 
 /** A pocket, and token accounts it owns, for the reads a sweep makes. */
 function sweepable(connection: ReturnType<typeof rpc>) {
@@ -94,7 +94,8 @@ function sweepable(connection: ReturnType<typeof rpc>) {
     getAccountInfoAndContext: async (address: PublicKey) => ({ context: await context(), value: read(address) }),
     getMultipleAccountsInfoAndContext: async (addresses: PublicKey[]) => ({ context: await context(), value: addresses.map(read) }) });
   connection.getMinimumBalanceForRentExemption.mockResolvedValue(2_039_280);
-  return { home, sweep: (tokenPairs: object[]) => ownerAction("sweep", { pocket: pocket.toBase58(), home: home.toBase58(), tokenPairs }),
+  let validUntil = 1_800_001_800; // Every sweep below has its own owner proof.
+  return { home, sweep: (tokenPairs: object[]) => ownerAction("sweep", { pocket: pocket.toBase58(), home: home.toBase58(), tokenPairs, validUntil: String(validUntil++) }),
     source: (amount = 1n, mint = Keypair.generate().publicKey, homeAccount = false) => {
       const address = Keypair.generate().publicKey; accounts.set(address.toBase58(), token(pocket, mint, amount));
       if (homeAccount) accounts.set(ataAddress(home, mint).toBase58(), token(home, mint, 0n));
@@ -214,9 +215,9 @@ describe("relayer fee and creation boundary", () => {
       const { pocket } = w.sweep([]), attempt = async (body: object) => { const r = await post(base, "owner-action", body); return [r.status, (await r.json()).code]; };
       expect(await attempt(w.sweep([w.source()]))).toEqual([200, undefined]);
       expect(await attempt(w.sweep([w.source()]))).toEqual([429, "rate_limited"]); // No rent left for a second new home account.
-      const repeated = w.sweep([w.source(1n, undefined, true)]);
-      for (const id of [1, 2]) expect(await attempt({ ...repeated, requestIdHex: String(id).repeat(64) })).toEqual([200, undefined]);
-      expect(await attempt({ ...repeated, requestIdHex: "3".repeat(64) })).toEqual([429, "rate_limited"]);
+      const source = w.source(1n, undefined, true); // Its home account exists, so each sweep with a new proof costs only the fee.
+      for (let i = 0; i < 2; i++) expect(await attempt(w.sweep([source]))).toEqual([200, undefined]);
+      expect(await attempt(w.sweep([source]))).toEqual([429, "rate_limited"]);
       for (const action of ["revoke", "cancel"]) expect(await attempt(ownerAction(action, { pocket })), action).toEqual([200, undefined]);
       expect(await (await fetch(`${base}/health`)).json()).toMatchObject({ pocketSweepRentLamports: "2100000", pocketActionsPerDay: 3, snapshotsPerDay: 2000 });
     });
@@ -262,6 +263,46 @@ describe("relayer fee and creation boundary", () => {
       expect((await attempt(shared.slice(1))).status).toBe(200);
     });
   });
+  it("sweeps what it can and marks the rest, without a home account for it", async () => {
+    const connection = rpc(), w = sweepable(connection);
+    await withServer({ connection: connection as unknown as Connection }, async base => {
+      const mint = Keypair.generate().publicKey, good = w.source(5n, mint), gone = { source: Keypair.generate().publicKey.toBase58() }, empty = w.source(0n);
+      const response = await post(base, "owner-action", w.sweep([gone, good, empty])), receipt = await response.json();
+      expect(response.status, JSON.stringify(receipt)).toBe(200);
+      expect(receipt.tokenPairs).toEqual([{ ...gone, skipped: "closed" }, { ...good, mint: mint.toBase58(), destination: ataAddress(w.home, mint).toBase58() },
+        { ...empty, mint: expect.any(String), skipped: "empty" }]);
+      const { instructions } = Transaction.from(connection.sendRawTransaction.mock.calls[0]![0] as Uint8Array);
+      expect(instructions).toHaveLength(3); // Compute budget, one home account, the sweep.
+      expect(instructions[2]!.keys.slice(6).map(k => k.pubkey.toBase58())).toEqual([good.source, ataAddress(w.home, mint).toBase58()]);
+      // An owner proof is only good until a time, and the instruction carries it.
+      expect(instructions[2]!.data.readBigInt64LE(8 + 1 + 288)).toBe(1_800_001_800n);
+      expect((await (await fetch(`${base}/submissions/${receipt.requestIdHex}`)).json()).tokenPairs).toEqual(receipt.tokenPairs);
+      for (const validUntil of [undefined, 1_800_001_800, "-1", "1.5", String(1n << 63n)]) {
+        expect((await post(base, "owner-action", { ...w.sweep([good]), validUntil })).status, String(validUntil)).toBe(400);
+      }
+    });
+  });
+  it("recognizes a sweep proof it has already served and pays only for accounts that are new", async () => {
+    const connection = rpc(), w = sweepable(connection);
+    await withServer({ connection: connection as unknown as Connection }, async (base, server) => {
+      const a = w.source(1n, undefined, true), b = w.source(1n, undefined, true), first = w.sweep([a]);
+      const again = (tokenPairs: object[], extra: object = {}) => ({ ...first, requestIdHex: randomBytes(32).toString("hex"), tokenPairs, ...extra });
+      const attempt = async (body: object) => { const r = await post(base, "owner-action", body); return [r.status, (await r.json()).code]; };
+      expect(await attempt(first)).toEqual([200, undefined]);
+      expect(await spent(base, server)).toBe("10000");
+      expect(await attempt(first)).toEqual([200, undefined]); // Its own ID: the saved receipt.
+      expect(await attempt(again([a]))).toEqual([409, "already_served"]);
+      expect(await attempt(again([]))).toEqual([409, "already_served"]);
+      expect(await attempt(again([{ ...a, mint: undefined, destination: undefined }, { source: Keypair.generate().publicKey.toBase58() }]))).toEqual([409, "already_served"]);
+      // The same permission in other proof bytes is still the same permission.
+      expect(await attempt(again([a], { proofAHex: "05".repeat(64) }))).toEqual([409, "already_served"]);
+      expect(await spent(base, server)).toBe("10000");
+      expect(await attempt(again([a, b]))).toEqual([200, undefined]); // A second batch under one proof.
+      expect(await attempt(again([a], { validUntil: "1800001860" }))).toEqual([200, undefined]); // A new proof.
+      expect(await spent(base, server)).toBe("30000");
+      expect(connection.sendRawTransaction).toHaveBeenCalledTimes(3);
+    });
+  });
   it("caps rent for new home accounts per day and leaves revoke and existing home accounts working", async () => {
     const connection = rpc(), w = sweepable(connection);
     await withServer({ connection: connection as unknown as Connection, dailyBudgetLamports: 100_000_000n,
@@ -269,7 +310,7 @@ describe("relayer fee and creation boundary", () => {
       const attempt = async (pairs: object[]) => { const r = await post(base, "owner-action", w.sweep(pairs)); return [r.status, (await r.json()).code]; };
       expect(await attempt([w.source(), w.source()])).toEqual([200, undefined]); // 4,078,560 lamports of rent.
       expect(await attempt([w.source()])).toEqual([503, "budget_exhausted"]);
-      expect(await attempt([w.source(0n)])).toEqual([400, "bad_request"]); // Empty: refused, whatever is left.
+      expect(await attempt([w.source(0n)])).toEqual([200, undefined]); // Empty: left out, so no rent.
       expect(await attempt([w.source(1n, undefined, true)])).toEqual([200, undefined]);
       expect((await post(base, "owner-action", ownerAction("revoke"))).status).toBe(200);
     });
@@ -520,7 +561,7 @@ describe("relayer fee and creation boundary", () => {
     expect(() => new PublicKey(long)).toThrow();
     const decoding = performance.now() - started;
     const key = payer.publicKey.toBase58(), hex = (bytes: number) => "00".repeat(bytes);
-    const proof = { proofAHex: hex(64), proofBHex: hex(128), proofCHex: hex(64), registryRootHex: hex(32) };
+    const proof = { proofAHex: hex(64), proofBHex: hex(128), proofCHex: hex(64), registryRootHex: hex(32), validUntil: "1800001800" };
     const sweep = { ...proof, action: "sweep", pocket: key, home: key };
     await withServer({}, async base => {
       const cases: [string, unknown][] = [
@@ -530,6 +571,7 @@ describe("relayer fee and creation boundary", () => {
         ["open-session", { ...opening(), policy: { ...opening().policy, oracleFeeds: [{ mint: long, feedIdHex: hex(32), decimals: 6 }] } }],
         ["open-session", { ...opening(), policy: { ...opening().policy, speculative: { dailyBuyCapUsdE6: "1", maxCostExposureUsdE6: "1", maxPositions: 1, baseMints: [long] } } }],
         ["open-session", { ...opening(), threshold: "9".repeat(50_000) }],
+        ["owner-action", { ...sweep, validUntil: "9".repeat(50_000) }],
         ["owner-action", { ...sweep, pocket: long }], ["owner-action", { ...sweep, home: long }],
         ["owner-action", { ...sweep, tokenPairs: [{ source: long }] }], ["owner-action", { ...sweep, tokenPairs: [{ source: key, destination: long }] }],
         ["owner-action", { ...sweep, tokenPairs: [{ source: key, mint: long }] }],

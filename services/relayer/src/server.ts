@@ -34,7 +34,9 @@ import {
 } from "@solana/web3.js";
 import bs58 from "bs58";
 import {
+  bytesToHex,
   hexToBytes,
+  ownerSweepDigest,
   type OpenSessionRequest,
   type OwnerActionRequest,
   type RegisterRequest,
@@ -66,8 +68,8 @@ import {
   sweepHomeIx,
 } from "@ghostlink/service-kit";
 import { policyFromDtoBytes } from "./policy.js";
-import { MAX_TOKEN_PAIRS, MAX_TRANSACTION_BYTES, prepareRecoverySweep, signedSize } from "./recovery.js";
-import { RelayerJournal, type RelayerWork } from "./journal.js";
+import { MAX_TOKEN_PAIRS, MAX_TRANSACTION_BYTES, prepareRecoverySweep, receiptPair, signedSize } from "./recovery.js";
+import { RelayerJournal, type RelayerPacket, type RelayerWork } from "./journal.js";
 import { RelayerSubmission, requestIdentity } from "./submission.js";
 import { RelayerOperations, type OperationsOptions } from "./operations.js";
 
@@ -109,6 +111,7 @@ const ERROR_CODES: Readonly<Record<string, string>> = {
   "this relayer only creates pockets for its partner apps": "partner_only",
   "request ID is bound to different content": "request_conflict",
   "an equivalent request is still in progress; retry it under its original request ID, or this one later": "duplicate_request",
+  "this sweep was already carried out; make a new owner proof to sweep again": "already_served",
   "submission not found": "not_found",
   "transaction failed simulation; nothing was reserved or broadcast": "simulation_failed",
   "relayer is draining": "draining",
@@ -187,6 +190,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
     creates?: PublicKey;
     /** The pocket and action, of which only one request at a time may be paid for, however it is written or proved. */
     exclusive?: string;
+    sweep?: RelayerPacket["sweep"];
     /**
      * Charges the wallet's or holding's own quota. It runs only once the transaction has simulated
      * cleanly, so nobody can use up another person's quota with requests that would never land.
@@ -228,7 +232,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
               !Number.isSafeInteger(fee.value) || fee.value === null || fee.value < 0 || fee.value > 20_000) throw new HttpError(503, "transaction fee unavailable or excessive");
             return { rawBase64: bytes.toString("base64"), signature: bs58.encode(tx.signature!), blockhash: latest.value.blockhash,
               lastValidBlockHeight: latest.value.lastValidBlockHeight, minContextSlot: latest.context.slot,
-              feeLamports: fee.value.toString(), rentLamports: plan.rent.toString(), tokenPairs: plan.tokenPairs,
+              feeLamports: fee.value.toString(), rentLamports: plan.rent.toString(), tokenPairs: plan.tokenPairs, sweep: plan.sweep,
               ...(exclusive === undefined ? {} : { exclusive }) };
         }, work, () => admit?.());
         return { status: receipt.state === "failed" ? 502 : ["confirmed", "finalized"].includes(receipt.state) ? 200 : 202, json: receipt };
@@ -342,11 +346,13 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
       proofB: hex(req.proofBHex, 128, "proofBHex"),
       proofC: hex(req.proofCHex, 64, "proofCHex"),
       registryRoot: hex(req.registryRootHex, 32, "registryRootHex"),
+      validUntil: unixTime(req.validUntil, "validUntil"),
     };
     const instructions: TransactionInstruction[] = [computeBudget(400_000)];
     let cost = 0n;
     let extraSigners: Keypair[] = [];
     let tokenPairs: RelayerReceipt["tokenPairs"];
+    let sweep: RelayerPacket["sweep"];
     switch (req.action) {
       case "sweep": {
         const home = pubkey(req.home, "home");
@@ -364,11 +370,14 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
         });
         const prepared = await prepareRecoverySweep(connection,payer.publicKey,pocket,home,parsed);
         cost=prepared.rent;extraSigners=prepared.signers;
-        tokenPairs=prepared.pairs.map(p=>({source:p.source.toBase58(),destination:p.destination.toBase58(),mint:p.mint.toBase58(),
-          ...(p.frozen ? { frozen: true as const } : {})}));
+        tokenPairs=prepared.pairs.map(receiptPair);
+        // The program accepts a sweep proof again until it expires. The digest names what a proof allows;
+        // its bytes do not, because the same permission can be proven with other bytes.
+        sweep = { authorization: bytesToHex(ownerSweepDigest(pocket.toBytes(), home.toBytes(), proof.validUntil)),
+          sources: prepared.pairs.flatMap(p => p.destination ? [`${p.source.toBase58()}${p.skipped ? ":" + p.skipped : ""}`] : []) };
         const sweepOf = (count: number) => [
           ...prepared.instructions.slice(0, prepared.ends[count - 1] ?? 0),
-          sweepHomeIx({ payer: payer.publicKey, pocket, home, auth: proof, tokenPairs: prepared.pairs.slice(0, count) }),
+          sweepHomeIx({ payer: payer.publicKey, pocket, home, auth: proof, tokenPairs: prepared.pairs.slice(0, count).flatMap(p => p.destination ? [p] : []) }),
         ];
         const fits = (count: number) => signedSize(payer.publicKey, [...instructions, ...sweepOf(count)]) <= MAX_TRANSACTION_BYTES;
         if (!fits(parsed.length)) {
@@ -404,7 +413,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
       default:
         throw badRequest("unknown action");
     }
-    return { instructions, rent: cost, signers: extraSigners, tokenPairs, exclusive: `${req.action}:${pocket.toBase58()}` };
+    return { instructions, rent: cost, signers: extraSigners, tokenPairs, sweep, exclusive: `${req.action}:${pocket.toBase58()}` };
   });
 
   // Convenience: derive a pocket address for an app id (read-only).
@@ -456,6 +465,13 @@ function u64(value: unknown, field: string): bigint {
   if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(value)) throw badRequest(`${field} must be a u64 decimal string`);
   const v = BigInt(value);
   if (v > 0xffffffffffffffffn) throw badRequest(`${field} exceeds u64`);
+  return v;
+}
+
+/** Unix seconds that fit the program's i64. */
+function unixTime(value: unknown, field: string): bigint {
+  const v = u64(value, field);
+  if (v >= 1n << 63n) throw badRequest(`${field} must be unix seconds`);
   return v;
 }
 

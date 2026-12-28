@@ -7,6 +7,7 @@ import {
   TransactionInstruction,
   type AccountInfo,
 } from "@solana/web3.js";
+import type { SkippedSource, SweepReceiptPair } from "@ghostlink/common";
 import {
   POCKET_ACCOUNT_SIZE,
   TOKEN,
@@ -22,6 +23,14 @@ export interface SweepPair {
   destination?: PublicKey;
   mint?: PublicKey;
 }
+/**
+ * One requested token account. With a `destination` it goes into the sweep
+ * instruction, a frozen one too: the program writes off its position. The
+ * others are left out, and nothing is read, created or paid for them.
+ */
+export type PreparedPair =
+  | { source: PublicKey; destination: PublicKey; mint: PublicKey; skipped?: "frozen" }
+  | { source: PublicKey; destination?: undefined; mint?: PublicKey; skipped: Exclude<SkippedSource, "frozen"> };
 type Info = AccountInfo<Buffer> | null;
 /** One byte more than the account should hold: a caller may name any account, so a larger one is noticed, not downloaded. */
 const POCKET_SLICE = { offset: 0, length: POCKET_ACCOUNT_SIZE + 1 },
@@ -82,11 +91,30 @@ const absent = (info: Info) =>
   (!info.executable &&
     info.owner.equals(SystemProgram.programId) &&
     info.data.length === 0);
+/** Whether the pocket can still be swept out of this account, and which mint it holds. */
+function readSource(info: Info, pocket: PublicKey, named?: PublicKey):
+  | { mint: PublicKey; frozen: boolean; holdsValue: boolean }
+  | { mint?: PublicKey; skipped: "closed" | "not_pocket_account" | "other_mint" } {
+  if (absent(info)) return { mint: named, skipped: "closed" };
+  const mint = info!.data.length === 165 ? new PublicKey(info!.data.subarray(0, 32)) : undefined;
+  if (!mint || !token(info, pocket, mint, false)) return { mint: named, skipped: "not_pocket_account" };
+  if (named && !named.equals(mint)) return { mint: named, skipped: "other_mint" };
+  const frozen = info!.data[108] === FROZEN;
+  return { mint, frozen, holdsValue: !frozen && info!.data.readBigUInt64LE(64) > 0n };
+}
+/** What the caller is told about a pair: where it was sent, or why it was not. */
+export function receiptPair(pair: PreparedPair): SweepReceiptPair {
+  const source = pair.source.toBase58(), mint = pair.mint?.toBase58();
+  return pair.skipped ? { source, ...(mint ? { mint } : {}), skipped: pair.skipped }
+    : { source, destination: pair.destination.toBase58(), mint: mint! };
+}
 
 /**
  * Omitted destination explicitly asks for a safe home account, including a fresh auxiliary account if needed.
  * Rent is paid only for an account that will receive tokens: closing an empty source returns its own
  * rent to the home, so paying for a new home account as well would hand out the relayer's money.
+ * A source that is gone, was replaced or cannot be swept is marked and left out; it never stops the
+ * sweep of the others, because whoever holds the session key can close or empty an account at any time.
  * `ends[i]` is how many of `instructions` the first i + 1 pairs need.
  */
 export async function prepareRecoverySweep(
@@ -123,12 +151,7 @@ export async function prepareRecoverySweep(
     ends: number[] = [],
     signers: Keypair[] = [],
     created = new Set<string>();
-  const resolved: {
-    source: PublicKey;
-    destination: PublicKey;
-    mint: PublicKey;
-    frozen?: true;
-  }[] = [];
+  const resolved: PreparedPair[] = [];
   let rent = 0n;
   if (!pairs.length) return { instructions, ends, signers, rent, pairs: resolved };
   const sources = await connection.getMultipleAccountsInfoAndContext(
@@ -138,25 +161,24 @@ export async function prepareRecoverySweep(
   accept(sources.context.slot);
   if (sources.value.length !== pairs.length)
     throw new Error("incomplete recovery sources");
-  const mints = pairs.map((p, i) => {
-    const info = sources.value[i];
-    if (!info || info.data.length !== 165)
-      throw badRequest("invalid recovery source");
-    const mint = p.mint ?? new PublicKey(info.data.subarray(0, 32));
-    if (!token(info, pocket, mint, false))
-      throw badRequest("invalid recovery source or mint");
-    return mint;
+  const read = pairs.map((p, i) => readSource(sources.value[i]!, pocket, p.mint));
+  const destinations = pairs.map((p, i) => {
+    const source = read[i]!;
+    return "skipped" in source ? undefined : p.destination ?? ataAddress(home, source.mint);
   });
-  const destinations = pairs.map(
-    (p, i) => p.destination ?? ataAddress(home, mints[i]!),
-  );
-  const accounts = await connection.getMultipleAccountsInfoAndContext(
-    destinations,
-    { commitment: "confirmed", minContextSlot: floor, dataSlice: TOKEN_SLICE },
-  );
-  accept(accounts.context.slot);
-  if (accounts.value.length !== pairs.length)
-    throw new Error("incomplete recovery destinations");
+  // Only what a transfer could use: the program never reads a skipped source's destination.
+  const wanted = read.flatMap((source, i) => ("skipped" in source || source.frozen ? [] : [destinations[i]!]));
+  const infos = new Map<string, Info>();
+  if (wanted.length) {
+    const accounts = await connection.getMultipleAccountsInfoAndContext(
+      wanted,
+      { commitment: "confirmed", minContextSlot: floor, dataSlice: TOKEN_SLICE },
+    );
+    accept(accounts.context.slot);
+    if (accounts.value.length !== wanted.length)
+      throw new Error("incomplete recovery destinations");
+    wanted.forEach((d, i) => infos.set(d.toBase58(), accounts.value[i]!));
+  }
   let accountRent: number | undefined;
   const cost = async () => {
     accountRent ??= await connection.getMinimumBalanceForRentExemption(
@@ -168,38 +190,37 @@ export async function prepareRecoverySweep(
     return accountRent;
   };
   const automatic = new Map<string, PublicKey>();
-  const holdsValue = sources.value.map(
-    (info) => info!.data[108] !== FROZEN && info!.data.readBigUInt64LE(64) > 0n,
-  );
-  const receiving = new Set(
-    destinations.filter((_, i) => holdsValue[i]).map((d) => d.toBase58()),
-  );
+  const receiving = new Set<string>();
+  read.forEach((source, i) => {
+    if (!("skipped" in source) && source.holdsValue) receiving.add(destinations[i]!.toBase58());
+  });
   for (let i = 0; i < pairs.length; i++) {
     const pair = pairs[i]!,
-      mint = mints[i]!,
-      info = accounts.value[i]!,
-      canonical = ataAddress(home, mint);
-    if (sources.value[i]!.data[108] === FROZEN) {
-      // Nothing can leave a frozen account: the program skips this pair and
-      // never reads its destination, so nothing is created or paid for.
-      resolved.push({
-        source: pair.source,
-        destination: destinations[i]!,
-        mint,
-        frozen: true,
-      });
+      source = read[i]!;
+    if ("skipped" in source) {
+      resolved.push({ source: pair.source, mint: source.mint, skipped: source.skipped });
       ends.push(instructions.length);
       continue;
     }
+    const { mint } = source,
+      canonical = ataAddress(home, mint);
     let destination = destinations[i]!;
+    if (source.frozen) {
+      // Nothing can leave a frozen account: the program skips this pair and
+      // never reads its destination, so nothing is created or paid for.
+      resolved.push({ source: pair.source, destination, mint, skipped: "frozen" });
+      ends.push(instructions.length);
+      continue;
+    }
+    const info = infos.get(destination.toBase58()) ?? null;
     if (!pair.destination && automatic.has(mint.toBase58()))
       destination = automatic.get(mint.toBase58())!;
     else if (token(info, home, mint, true)) {
       /* Use an existing exclusively home-controlled account. */
-    } else if (!holdsValue[i] && !receiving.has(destination.toBase58())) {
-      throw badRequest(
-        `token source ${pair.source.toBase58()} is empty and the home has no account for it; leave it out`,
-      );
+    } else if (!source.holdsValue && !receiving.has(destination.toBase58())) {
+      resolved.push({ source: pair.source, mint, skipped: "empty" });
+      ends.push(instructions.length);
+      continue;
     } else if (absent(info) && destination.equals(canonical)) {
       if (!created.has(destination.toBase58())) {
         rent += BigInt(await cost());
