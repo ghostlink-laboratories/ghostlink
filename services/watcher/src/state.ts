@@ -11,11 +11,13 @@ export interface Alert { subject: string; body: Record<string, unknown> }
 /** One processed observation: the pending changes after it and the alerts it raises. */
 export interface Step { observation: Observation; pending: [string, string][]; alerts: Alert[] }
 /** An alert waiting for the receiver. Its body, including `eventId`, never changes while it waits. */
-export interface QueuedAlert extends Alert { sequence: number; queuedAt: number }
-/** `open` names every undelivered outbox row, so a removed or restored row is noticed. */
-interface Progress extends WatchSnapshot { outbox: { next: number; open: number[] } }
-/** Ingestion waits at this many undelivered alerts; none is ever dropped. */
+export interface QueuedAlert extends Alert { sequence: number; queuedAt: number; /** When the receiver first refused it. */ refusedSince?: number }
+/** `open` names every undelivered outbox row, so a removed or restored row is noticed. `givenUp` counts abandoned alerts. */
+interface Progress extends WatchSnapshot { outbox: { next: number; open: number[]; givenUp?: number } }
+/** Ingestion waits at this many undelivered alerts, unless the oldest can be given up. */
 export const OUTBOX_CAPACITY = 10_000;
+/** How long an alert must have been refused before a full outbox may give it up. */
+export const GIVE_UP_AFTER_MS = 24 * 60 * 60 * 1000;
 const slot = (value: number) => { if (!Number.isSafeInteger(value) || value < 0) throw new Error("invalid watcher slot"); };
 
 export class WatcherState {
@@ -134,12 +136,17 @@ export class WatcherState {
   snapshot(): WatchSnapshot { const { outbox: _, ...snapshot } = this.#progress(); return snapshot; }
   scan(): WatchScan | undefined { this.assertOwned(); return this.#get<WatchScan>("scan"); }
   undelivered(): number { return this.#progress().outbox.open.length; }
+  /** Alerts given up since this state was created. */
+  givenUp(): number { return this.#progress().outbox.givenUp ?? 0; }
   /** Undelivered alerts, oldest first. */
   outbox(): QueuedAlert[] {
     const { open } = this.#progress().outbox;
     const rows = this.#storage.db.prepare("SELECT sequence,data FROM outbox ORDER BY sequence").all();
     if (rows.length !== open.length || rows.some((row, n) => row.sequence !== open[n])) throw new Error("watcher outbox rows are missing or changed");
-    return rows.map(row => ({ sequence: Number(row.sequence), ...this.#decode<Alert & { queuedAt: number }>(row.data as Uint8Array, `outbox:${row.sequence}`) }));
+    return rows.map(row => this.#alert(row));
+  }
+  #alert(row: Record<string, unknown>): QueuedAlert {
+    return { sequence: Number(row.sequence), ...this.#decode<Omit<QueuedAlert, "sequence">>(row.data as Uint8Array, `outbox:${row.sequence}`) };
   }
   count(): number { this.assertOwned(); return Number(this.#storage.db.prepare("SELECT COUNT(*) AS n FROM observations").get()!.n); }
   through(): number {
@@ -223,12 +230,32 @@ export class WatcherState {
     });
   }
   /** Forgets one alert after the receiver accepted it. */
-  acknowledge(alert: QueuedAlert): void {
+  acknowledge(alert: QueuedAlert): void { this.#remove(alert.sequence, false); }
+  /** Notes that the receiver refused an alert and returns for how long it has done so. */
+  refuse(alert: QueuedAlert): number {
+    const now = this.clock();
+    if (alert.refusedSince === undefined) this.#storage.transaction(() => {
+      if (!this.#progress().outbox.open.includes(alert.sequence)) throw new Error("watcher acknowledgment changed");
+      const { sequence, ...saved } = { ...alert, refusedSince: now };
+      if (this.#storage.db.prepare("UPDATE outbox SET data=? WHERE sequence=?").run(this.#encode(saved, `outbox:${sequence}`), sequence).changes !== 1) throw new Error("watcher outbox rows are missing or changed");
+    });
+    return now - (alert.refusedSince ?? now);
+  }
+  /** Removes an alert the receiver has refused for GIVE_UP_AFTER_MS. `report` gets it first: this is its last trace. */
+  giveUp(sequence: number, report: (alert: QueuedAlert) => void): void {
+    this.assertOwned(); const row = this.#storage.db.prepare("SELECT sequence,data FROM outbox WHERE sequence=?").get(sequence);
+    if (!row) throw new Error("watcher outbox rows are missing or changed");
+    const alert = this.#alert(row);
+    if (alert.refusedSince === undefined || this.clock() - alert.refusedSince < GIVE_UP_AFTER_MS) throw new Error("watcher alert is too young to be given up");
+    report(alert); this.#remove(sequence, true);
+  }
+  #remove(sequence: number, givenUp: boolean): void {
     this.#storage.transaction(() => {
-      const progress = this.#progress(), index = progress.outbox.open.indexOf(alert.sequence);
+      const progress = this.#progress(), index = progress.outbox.open.indexOf(sequence);
       if (index < 0) throw new Error("watcher acknowledgment changed");
-      progress.outbox.open.splice(index, 1); this.#put("progress", progress);
-      if (this.#storage.db.prepare("DELETE FROM outbox WHERE sequence=?").run(alert.sequence).changes !== 1) throw new Error("watcher outbox rows are missing or changed");
+      progress.outbox.open.splice(index, 1); if (givenUp) progress.outbox.givenUp = (progress.outbox.givenUp ?? 0) + 1;
+      this.#put("progress", progress);
+      if (this.#storage.db.prepare("DELETE FROM outbox WHERE sequence=?").run(sequence).changes !== 1) throw new Error("watcher outbox rows are missing or changed");
     });
   }
   finish(): boolean {

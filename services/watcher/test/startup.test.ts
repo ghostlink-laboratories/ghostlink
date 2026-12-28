@@ -159,7 +159,8 @@ it.each(["observer", "funded"])("explicitly provisions %s state once and starts 
   const config = { WATCHER_STATE_PATH: join(directory, files.state), WATCHER_STATE_KEY_PATH: join(directory, files.stateKey), WATCHER_STATE_ID: deployment.stateId,
     GHOSTLINK_WATCHER_KEYPAIR: mode === "funded" ? join(directory, files.payer) : "",
     ...(mode === "funded" ? { WATCHER_JOURNAL_PATH: join(directory, files.journal), WATCHER_JOURNAL_KEY_PATH: join(directory, files.journalKey), WATCHER_JOURNAL_ID: deployment.journalId } : {}) };
-  const started = await w.start(config); expect(started.started, started.output).toBe(true); await started.stop();
+  const started = await w.start(config); expect(started.started, started.output).toBe(true);
+  expect(await (await fetch(`http://127.0.0.1:${w.env.WATCHER_PORT}/health`)).json()).toMatchObject({ undeliveredAlerts: 0, oldestUndeliveredAt: null, alertsGivenUp: 0 }); await started.stop();
   const publicTarget = join(w.dir, "public-chain");
   expect(init(publicTarget, "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d").status).toBe(1); expect(existsSync(publicTarget)).toBe(false);
   expect(w.sends()).toBe(0);

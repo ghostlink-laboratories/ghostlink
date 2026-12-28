@@ -1,10 +1,10 @@
-/** Alerts for different pockets are independent, are retried with growing delays and are never lost or altered. */
+/** Alerts are independent of each other, are retried with growing delays, and are given up only by a full outbox after a day of refusals. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { Keypair, type PublicKey } from "@solana/web3.js";
 import { EncryptedSqlite } from "@ghostlink/service-kit/storage";
 import { POCKET, eventDisc, executeChangeIx, frameAsProgramLogs } from "@ghostlink/service-kit";
-import { OUTBOX_CAPACITY, WatcherState } from "../src/state.js";
+import { GIVE_UP_AFTER_MS, OUTBOX_CAPACITY, WatcherState } from "../src/state.js";
 import { info, stateWorld } from "./state-fixture.js";
 import { world } from "./fixture.js";
 import { confirmed, payer } from "./transaction-fixture.js";
@@ -26,7 +26,7 @@ function history(w: ReturnType<typeof stateWorld>, pockets: PublicKey[]) {
 }
 
 describe("undeliverable alerts", () => {
-  it("does not hold back other pockets, and retries with a growing delay in the pocket's own order", async () => {
+  it("does not hold back other alerts, and retries each with a growing delay", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const w = setup(), db = w.open(), tries: string[] = [], bodies = new Map<string, string>(); let accept = false; history(w, [refused, other, refused, other]);
     const watcher = w.watcher(db, { notify: async (subject, body) => {
@@ -34,12 +34,12 @@ describe("undeliverable alerts", () => {
       expect(bodies.get(signature) ?? text).toBe(text); bodies.set(signature, text);
       if (body.pocket === refused.toBase58() && !accept) throw new Error("refused");
     } });
-    await expect(watcher.tick()).rejects.toThrow(/delivery failed for 1 alert/);
-    expect([...tries].sort()).toEqual(["T1", "T2", "T4"]); expect(db.snapshot().cursor).toBe("T4");
+    await expect(watcher.tick()).rejects.toThrow(/delivery failed for 2 alerts/);
+    expect([...tries].sort()).toEqual(["T1", "T2", "T3", "T4"]); expect(db.snapshot().cursor).toBe("T4");
     expect(watcher.status).toMatchObject({ catchingUp: false, lastError: null, undeliveredAlerts: 2 }); expect(watcher.ready()).toBe(true);
     for (const delay of [5, 10, 20, 40, 80, 160, 300, 300]) {
       tries.length = 0; vi.advanceTimersByTime(delay * 1000 - 1); await watcher.tick(); expect(tries, `before ${delay} s`).toEqual([]);
-      vi.advanceTimersByTime(1); await expect(watcher.tick()).rejects.toThrow(/delivery failed/); expect(tries, `after ${delay} s`).toEqual(["T1"]);
+      vi.advanceTimersByTime(1); await expect(watcher.tick()).rejects.toThrow(/delivery failed/); expect(tries, `after ${delay} s`).toEqual(["T1", "T3"]);
     }
     expect(db.undelivered()).toBe(2); accept = true; tries.length = 0; vi.advanceTimersByTime(300_000); await watcher.tick();
     expect(tries).toEqual(["T1", "T3"]); expect(db.undelivered()).toBe(0); expect(watcher.status.oldestUndeliveredAt).toBeNull();
@@ -66,7 +66,56 @@ describe("undeliverable alerts", () => {
     await expect(watcher.tick()).rejects.toThrow(/delivery failed/); expect(db.snapshot().cursor).toBe("T40"); expect(watcher.status.lastError).toMatch(/capacity/); expect(watcher.ready()).toBe(false);
     accept = true; const resumed = w.watcher(db, { notify: async () => {} }, { maximumDeliveries: 5 }); await resumed.tick(); expect(db.snapshot().cursor).toBe("T40");
     await resumed.tick(); expect(db.snapshot().cursor).toBe("T41"); expect(resumed.status.lastError).toBeNull();
+  }, 30_000);
+  /** An outbox filled by the first 40 of 60 transactions, all for one pocket. The rest raise one alert each for another. */
+  async function full(w: ReturnType<typeof stateWorld>, db: WatcherState, spare = 0) {
+    history(w, Array.from({ length: 60 }, () => other)); db.begin(60); db.page(undefined, await w.chain.getSignaturesForAddress(undefined, { limit: 1000 }), 1000);
+    const alerts = (n: number) => Array.from({ length: OUTBOX_CAPACITY / 40 - (n ? 0 : spare) }, (_, i) => ({ subject: "x\ny", body: { pocket: refused.toBase58(), n, i } }));
+    db.record(db.next(40).map((observation, n) => ({ observation, pending: [], alerts: alerts(n) }))); expect(db.undelivered()).toBe(OUTBOX_CAPACITY - spare);
+  }
+  /** The clock jumps; the running service would have renewed its lease meanwhile. */
+  const elapse = (w: ReturnType<typeof stateWorld>, db: WatcherState, ms: number) => { vi.spyOn(db, "assertOwned").mockImplementation(() => {}); w.advance(ms); vi.setSystemTime(Date.now() + ms); };
+  it("gives up the oldest alert refused for a day when the outbox is full, writes it down in full, and reads on", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); const w = setup(), db = w.open(), log = vi.spyOn(console, "error").mockImplementation(() => {}); await full(w, db);
+    const seen: string[] = [], notify = async (_: string, body: Record<string, unknown>) => { if (body.pocket !== other.toBase58()) throw new Error("refused"); seen.push(String(body.signature)); };
+    const watcher = w.watcher(db, { notify }), first = db.outbox()[0]!, tick = () => watcher.tick().catch(() => {}), since = new Date().toISOString();
+    await tick(); expect(db.outbox().filter(alert => alert.refusedSince !== undefined)).toHaveLength(256); // One pass over a single pocket's alerts.
+    elapse(w, db, GIVE_UP_AFTER_MS - 1); await tick(); await tick(); // Refused again, a moment short of a day after the first time.
+    expect(db.undelivered()).toBe(OUTBOX_CAPACITY); expect(db.snapshot().cursor).toBe("T40"); expect(log).not.toHaveBeenCalled(); expect(watcher.status).toMatchObject({ alertsGivenUp: 0, lastError: expect.stringMatching(/capacity/) });
+    elapse(w, db, 1); await tick(); expect(log).not.toHaveBeenCalled(); // Their last attempt.
+    w.chain.getTransaction.mockClear(); await tick(); expect(db.snapshot().cursor).toBe("T60"); expect(seen).toEqual(Array.from({ length: 20 }, (_, n) => `T${41 + n}`)); expect(w.chain.getTransaction).toHaveBeenCalledTimes(20);
+    // Exactly as many as there were alerts to come, oldest first, and no other.
+    expect(log).toHaveBeenCalledTimes(20); const lines = log.mock.calls.map(call => String(call[0])); for (const line of lines) expect(line).not.toContain("\n");
+    expect(JSON.parse(lines[0]!)).toEqual({ event: "watcher_alert_given_up", subject: first.subject, body: first.body, queuedAt: since, refusedSince: since });
+    expect(lines.map(line => JSON.parse(line).body.i)).toEqual(Array.from({ length: 20 }, (_, i) => i)); expect(db.outbox()[0]!.sequence).toBe(20);
+    expect(watcher.status).toMatchObject({ alertsGivenUp: 20, undeliveredAlerts: OUTBOX_CAPACITY - 20, lastError: null });
+    watcher.close(); expect(w.watcher(w.open(), { notify }).status.alertsGivenUp).toBe(20); // The count survives a restart.
+  }, 30_000);
+  it("makes room again after one transaction with several alerts overfilled the outbox", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); const w = setup(), db = w.open(), log = vi.spyOn(console, "error").mockImplementation(() => {}); vi.spyOn(console, "warn").mockImplementation(() => {}); await full(w, db, 1);
+    const three = Array.from({ length: 3 }, () => ({ kind: "ChangeExecuted" as const, pocket: other.toBase58() })), watcher = w.watcher(db, { notify: async () => { throw new Error("down"); } }, { logOverrides: new Map([["T41", three]]) }), tick = () => watcher.tick().catch(() => {});
+    await tick(); expect(db.undelivered()).toBe(OUTBOX_CAPACITY + 2); expect(db.snapshot().cursor).toBe("T41"); expect(watcher.status.lastError).toMatch(/capacity/);
+    elapse(w, db, GIVE_UP_AFTER_MS); await tick(); await tick(); expect(watcher.status.lastError).toBeNull(); expect(db.snapshot().cursor).toBe("T60");
+    expect(log).toHaveBeenCalledTimes(21); expect(db.undelivered()).toBe(OUTBOX_CAPACITY); // Three for T42, one for each after it.
+  }, 30_000);
+  it("gives up nothing younger, nor anything the receiver was not asked about again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); const w = setup(), db = w.open(), log = vi.spyOn(console, "error").mockImplementation(() => {}); await full(w, db);
+    elapse(w, db, 3 * GIVE_UP_AFTER_MS); let up = false; const notify = async () => { if (!up) throw new Error("down"); }, tick = (watcher: ReturnType<typeof w.watcher>) => watcher.tick().catch(() => {});
+    const watcher = w.watcher(db, { notify }); for (let i = 0; i < 3; i++) await tick(watcher); expect(db.undelivered()).toBe(OUTBOX_CAPACITY); expect(db.snapshot().cursor).toBe("T40"); // Old, but refused only now.
+    expect(() => db.giveUp(0, () => {})).toThrow(/young/); expect(() => db.giveUp(9999, () => {})).toThrow(/young/);
+    // After a restart the receiver gets another chance, however long ago it first refused.
+    elapse(w, db, 2 * GIVE_UP_AFTER_MS); watcher.close(); const again = w.open(); up = true; await w.watcher(again, { notify }).tick();
+    expect(again.undelivered()).toBe(OUTBOX_CAPACITY - 256); expect(again.givenUp()).toBe(0); expect(log).not.toHaveBeenCalled();
+  }, 30_000);
+  it("gives up nothing while there is room, however long it has been refused", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); const w = setup(), db = w.open(); history(w, [refused, other]); const watcher = w.watcher(db, { notify: async () => { throw new Error("down"); } });
+    for (let i = 0; i < 4; i++) { await expect(watcher.tick()).rejects.toThrow(/delivery failed/); elapse(w, db, GIVE_UP_AFTER_MS); }
+    expect(db.undelivered()).toBe(2); expect(watcher.status.alertsGivenUp).toBe(0);
   });
+  it("saves the transactions that still fit when a batch would overfill the outbox", async () => {
+    const w = setup(), db = w.open(); await full(w, db, 3); const watcher = w.watcher(db, { notify: async () => { throw new Error("down"); } });
+    await expect(watcher.tick()).rejects.toThrow(/delivery failed/); expect(db.snapshot().cursor).toBe("T43"); expect(db.undelivered()).toBe(OUTBOX_CAPACITY); expect(watcher.status.lastError).toMatch(/capacity/);
+  }, 30_000);
   it("does not execute a change whose alert was not delivered", async () => {
     const w = world(); clean.push(w.cleanup); let up = false;
     const watcher = w.watcher(); (watcher as any).notifier = { notify: async () => { if (!up) throw new Error("down"); } };

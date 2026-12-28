@@ -45,7 +45,7 @@ import {
 } from "@ghostlink/service-kit/startup";
 import { CrankJournal } from "./journal.js";
 import { DurableCranker } from "./crank.js";
-import { OUTBOX_CAPACITY, WatcherState, type QueuedAlert, type Step } from "./state.js";
+import { GIVE_UP_AFTER_MS, OUTBOX_CAPACITY, WatcherState, type QueuedAlert, type Step } from "./state.js";
 import { observeTransaction, type PocketObservation } from "./logs.js";
 export { CrankJournal, DurableCranker, WatcherState };
 
@@ -212,9 +212,9 @@ export class Watcher {
   readonly state: WatcherState;
   readonly status = { lastSuccessAt: null as string | null, lastHeadAdvancedAt: null as string | null,
     lastError: null as string | null, catchingUp: true, pendingTransactions: 0, appliedThroughSlot: 0,
-    undeliveredAlerts: 0, oldestUndeliveredAt: null as string | null };
-  /** Failed attempts per `eventId`. Kept in memory only, so a restart tries every saved alert at once. */
-  private readonly retries = new Map<string, { failures: number; at: number }>();
+    undeliveredAlerts: 0, oldestUndeliveredAt: null as string | null, alertsGivenUp: 0 };
+  /** Failed attempts per alert, by sequence. Kept in memory only, so a restart tries every saved alert again soon. */
+  private readonly retries = new Map<number, { failures: number; at: number; refusedFor: number }>();
   private readonly pace: RequestPace;
   private readonly reader: TransactionReader;
   private readonly limits: Required<WatcherLimits>;
@@ -280,14 +280,15 @@ export class Watcher {
       }
       let full = false;
       for (let processed = 0; processed < this.limits.maximumTransactions && available();) {
-        if ((full = this.state.undelivered() >= OUTBOX_CAPACITY)) break;
+        if (!this.state.count()) break;
+        if ((full = !this.makeRoom())) break;
         const count = await this.process(Math.min(this.limits.fetchConcurrency, this.limits.maximumTransactions - processed), available); if (!count) break;
         processed += count;
       }
       const complete = this.state.finish();
       this.status.catchingUp = !complete; this.status.pendingTransactions = this.state.count(); this.status.appliedThroughSlot = this.state.through();
       if (complete) this.status.lastSuccessAt = new Date().toISOString();
-      this.status.lastError = full ? "undelivered alerts reached capacity; reading continues once the receiver accepts them" : null;
+      this.status.lastError = full ? "undelivered alerts reached capacity; reading continues once the receiver accepts one or has refused one for 24 hours" : null;
       return complete;
     } catch (error) {
       this.status.catchingUp = true;
@@ -298,43 +299,64 @@ export class Watcher {
   }
   /** Reads the next transactions in parallel and saves, in order, those before the first one that failed or was not read. */
   private async process(limit: number, available: () => boolean): Promise<number> {
-    const observations = this.state.next(limit); if (!observations.length) return 0;
+    let room = OUTBOX_CAPACITY - this.state.undelivered(); // One read for each free place: most raise one alert or none.
+    const observations = this.state.next(Math.min(limit, room)); if (!observations.length) return 0;
     const reads = await Promise.allSettled(observations.map(async observation =>
       observation.failed ? [] : await this.pace.turn(available) ? this.read(observation) : undefined));
     const steps: Step[] = [], candidate = new PendingChanges(); candidate.restore(this.state.snapshot().pending);
     let failure: PromiseRejectedResult | undefined;
     for (const [n, read] of reads.entries()) {
       if (read.status === "rejected") { failure = read; break; }
-      if (!read.value) break; // The tick ended before its turn came.
-      candidate.observe(read.value);
-      steps.push({ observation: observations[n]!, pending: candidate.snapshot(), alerts: eventsToNotifications(read.value, this.largeFillUsdE6) });
+      if (!read.value || room <= 0) break; // Its turn never came, or the alerts before it filled the outbox: read it later.
+      candidate.observe(read.value); const alerts = eventsToNotifications(read.value, this.largeFillUsdE6); room -= alerts.length;
+      steps.push({ observation: observations[n]!, pending: candidate.snapshot(), alerts });
     }
     this.state.renew(); this.state.record(steps); this.pending.restore(this.state.snapshot().pending);
     if (failure) throw failure.reason;
     return steps.length;
   }
   /**
-   * One pass over the saved alerts. Alerts of one pocket go out in order; different pockets do not wait
-   * for each other. Every attempt repeats the exact saved body and `eventId`. Returns the failed attempts.
+   * True if the outbox has room. A full one gets it by abandoning the oldest alerts the receiver has refused
+   * for a day, after writing each to the log in full. False if that is not enough: a younger one is never given up.
+   */
+  private makeRoom(): boolean {
+    while (this.state.undelivered() >= OUTBOX_CAPACITY) { // One transaction with several alerts can overfill it.
+      const hopeless = [...this.retries].filter(([, retry]) => retry.refusedFor >= GIVE_UP_AFTER_MS).map(([sequence]) => sequence);
+      if (!hopeless.length) return false;
+      const oldest = Math.min(...hopeless);
+      this.state.giveUp(oldest, ({ subject, body, queuedAt, refusedSince }) => console.error(JSON.stringify({ event: "watcher_alert_given_up", subject, body,
+        queuedAt: new Date(queuedAt).toISOString(), refusedSince: new Date(refusedSince!).toISOString() })));
+      this.retries.delete(oldest);
+    }
+    return true;
+  }
+  /**
+   * One pass over the saved alerts that are due. Alerts of one pocket go out one after the other, in order;
+   * pockets take turns. Every attempt repeats the exact saved body and `eventId`. Returns the failed attempts.
    */
   private async deliver(available: () => boolean): Promise<number> {
-    const queues = new Map<string, QueuedAlert[]>(), id = (alert: QueuedAlert) => String(alert.body.eventId), now = Date.now();
-    const alerts = this.state.outbox(), waiting = new Set(alerts.map(id));
-    for (const alert of alerts) { const pocket = String(alert.body.pocket); queues.set(pocket, [...queues.get(pocket) ?? [], alert]); }
-    for (const eventId of this.retries.keys()) if (!waiting.has(eventId)) this.retries.delete(eventId);
-    const retryAt = (queue: QueuedAlert[]) => this.retries.get(id(queue[0]!))?.at ?? 0;
-    const due = [...queues.values()].filter(queue => retryAt(queue) <= now).sort((a, b) => retryAt(a) - retryAt(b) || a[0]!.sequence - b[0]!.sequence);
-    let attempts = 0, failed = 0;
+    const queues = new Map<string, QueuedAlert[]>(), now = Date.now(), alerts = this.state.outbox(), waiting = new Set(alerts.map(alert => alert.sequence));
+    for (const sequence of this.retries.keys()) if (!waiting.has(sequence)) this.retries.delete(sequence);
+    // In a full outbox, alerts refused for a day get their last attempt first: it decides whether they are given up.
+    const last = new Set((alerts.length < OUTBOX_CAPACITY ? [] : alerts).filter(alert => alert.refusedSince !== undefined && now - alert.refusedSince >= GIVE_UP_AFTER_MS &&
+      (this.retries.get(alert.sequence)?.refusedFor ?? 0) < GIVE_UP_AFTER_MS).slice(0, Math.ceil(this.limits.maximumDeliveries / 2)).map(alert => alert.sequence));
+    // Then come first attempts, so that refused alerts never crowd out a new one, and then retries.
+    const rank = (alert: QueuedAlert) => last.has(alert.sequence) ? -1 : this.retries.get(alert.sequence)?.at ?? 0;
+    for (const alert of alerts.filter(alert => rank(alert) <= now).sort((a, b) => rank(a) - rank(b) || a.sequence - b.sequence)) {
+      const pocket = String(alert.body.pocket), queue = queues.get(pocket); if (queue) queue.push(alert); else queues.set(pocket, [alert]);
+    }
+    const due = [...queues.values()]; let attempts = 0, failed = 0;
     const worker = async () => {
-      for (let queue = due.shift(); queue; queue = due.shift()) for (const alert of queue) {
+      for (let queue = due.shift(); queue; queue = due.shift()) {
         if (attempts >= this.limits.maximumDeliveries || !available()) return;
-        attempts++; this.state.renew();
-        try { await this.notifier.notify(alert.subject, structuredClone(alert.body)); }
-        catch {
-          const failures = (this.retries.get(id(alert))?.failures ?? 0) + 1;
-          this.retries.set(id(alert), { failures, at: Date.now() + retryDelay(failures) }); failed++; break;
+        const alert = queue.shift()!; attempts++; this.state.renew();
+        let accepted = true; try { await this.notifier.notify(alert.subject, structuredClone(alert.body)); } catch { accepted = false; }
+        if (accepted) { this.state.acknowledge(alert); this.retries.delete(alert.sequence); }
+        else {
+          const failures = (this.retries.get(alert.sequence)?.failures ?? 0) + 1;
+          this.retries.set(alert.sequence, { failures, at: Date.now() + retryDelay(failures), refusedFor: this.state.refuse(alert) }); failed++;
         }
-        this.state.acknowledge(alert); this.retries.delete(id(alert));
+        if (queue.length) due.push(queue);
       }
     };
     const results = await Promise.allSettled(Array.from({ length: DELIVERY_WORKERS }, worker));
@@ -343,7 +365,7 @@ export class Watcher {
     return failed;
   }
   private reportOutbox(): void {
-    const alerts = this.state.outbox(); this.status.undeliveredAlerts = alerts.length;
+    const alerts = this.state.outbox(); this.status.undeliveredAlerts = alerts.length; this.status.alertsGivenUp = this.state.givenUp();
     this.status.oldestUndeliveredAt = alerts.length ? new Date(Math.min(...alerts.map(alert => alert.queuedAt))).toISOString() : null;
   }
   private async read(listed: { signature: string; slot: number }): Promise<PocketObservation[]> {
@@ -358,7 +380,7 @@ export class Watcher {
     this.state.renew(); this.pending.restore(this.state.snapshot().pending);
     const slot = BigInt(await this.ask(() => this.connection.getSlot("confirmed")));
     const pockets = new Set([...this.journal!.outstanding(), ...this.pending.due(slot)]);
-    // Never help execute a change whose alert has not reached the receiver.
+    // Never help execute a change whose alert still waits for the receiver.
     for (const alert of this.state.outbox()) pockets.delete(String(alert.body.pocket));
     let admitted = 0;
     for (const pocket of pockets) {
@@ -451,7 +473,8 @@ async function main() {
     server.on("request", (req, res) => {
       const route = req.method === "GET" && (req.url === "/ready" || req.url === "/health");
       const ready = watcher.ready(); res.writeHead(route ? (req.url === "/ready" && !ready ? 503 : 200) : 404, { "content-type": "application/json" });
-      res.end(JSON.stringify(route ? { ready, undeliveredAlerts: watcher.status.undeliveredAlerts, oldestUndeliveredAt: watcher.status.oldestUndeliveredAt } : { error: "not found" }));
+      res.end(JSON.stringify(route ? { ready, undeliveredAlerts: watcher.status.undeliveredAlerts, oldestUndeliveredAt: watcher.status.oldestUndeliveredAt,
+        alertsGivenUp: watcher.status.alertsGivenUp } : { error: "not found" }));
     });
     await listen(server, port, portName);
     const polling = watcher.start(interval);
