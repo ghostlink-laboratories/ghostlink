@@ -1,0 +1,41 @@
+{
+  "name": "GhostLink",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".."
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/node:2": {
+      "version": "22",
+      "pnpmVersion": "10.33.2"
+    },
+    "ghcr.io/devcontainers/features/rust:1": {
+      "version": "1.97.1",
+      "profile": "minimal",
+      "components": "rustfmt,clippy,rust-src,rust-analyzer"
+    }
+  },
+  "hostRequirements": {
+    "cpus": 2,
+    "memory": "8gb",
+    "storage": "32gb"
+  },
+  "remoteUser": "vscode",
+  "remoteEnv": {
+    "PATH": "/home/vscode/.local/share/ghostlink-tools/solana-release/bin:/home/vscode/.local/share/ghostlink-tools/bin:${containerEnv:PATH}"
+  },
+  "postCreateCommand": "pnpm install --frozen-lockfile && pnpm -r build",
+  "forwardPorts": [8899, 8787, 8788, 8789, 8790],
+  "portsAttributes": {
+    "8899": { "label": "Local validator" },
+    "8787": { "label": "Indexer" },
+    "8788": { "label": "Relayer" },
+    "8789": { "label": "Solver" },
+    "8790": { "label": "Actions" }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["rust-lang.rust-analyzer", "tamasfe.even-better-toml"]
+    }
+  }
+}
