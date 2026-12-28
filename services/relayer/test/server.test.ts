@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { RelayerJournal } from "../src/journal.js";
+import { RelayerJournal, type RelayerLimits } from "../src/journal.js";
 import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, type VersionedTransaction } from "@solana/web3.js";
@@ -41,9 +41,10 @@ function rpc(balance = 1_000_000_000, initialSnapshotFee = 0n) {
     confirmTransaction: vi.fn(async () => ({ value: { err: null } })),
   };
 }
-async function withServer(deps: Partial<RelayerDeps> & { dailyBudgetLamports?: bigint }, run: (base: string, server: ReturnType<typeof buildServer>) => Promise<void>) {
+async function withServer(deps: Partial<RelayerDeps> & { dailyBudgetLamports?: bigint; limits?: RelayerLimits }, run: (base: string, server: ReturnType<typeof buildServer>) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "relayer-http-"));
-  const journal = new RelayerJournal(join(dir, "journal.db"), randomBytes(32), { genesisHash, payer: payer.publicKey.toBase58(), pocket: POCKET.toBase58(), registry: REGISTRY.toBase58(), census: CENSUS.toBase58() }, deps.dailyBudgetLamports);
+  const journal = new RelayerJournal(join(dir, "journal.db"), randomBytes(32), { genesisHash, payer: payer.publicKey.toBase58(), pocket: POCKET.toBase58(), registry: REGISTRY.toBase58(), census: CENSUS.toBase58() }, deps.dailyBudgetLamports,
+    undefined, undefined, undefined, undefined, deps.limits);
   const server = buildServer({ connection: rpc() as unknown as Connection, payer, journal, ...deps });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -70,7 +71,29 @@ const opening = () => ({
     maxSlippageBps: 0, allowedOutMints: [], oracleFeeds: [] },
 });
 
+const ownerAction = (action: string, extra: object = {}) => ({ action, pocket: Keypair.generate().publicKey.toBase58(), requestIdHex: randomBytes(32).toString("hex"),
+  proofAHex: "00".repeat(64), proofBHex: "00".repeat(128), proofCHex: "00".repeat(64), registryRootHex: "00".repeat(32), ...extra });
+
 describe("relayer fee and creation boundary", () => {
+  it("still pays for revoke and cancel after new pockets have used everything they may use", async () => {
+    const connection = rpc();
+    // One pocket creation (rent plus fee) fits beside the reserve; nothing else does.
+    await withServer({ connection: connection as unknown as Connection, dailyBudgetLamports: 70_010_000n, limits: { ownerReserve: 40_000_000n } }, async (base, server) => {
+      expect((await post(base, "open-session", opening())).status).toBe(200);
+      await server.operations.refresh();
+      const ready = await fetch(`${base}/ready`);
+      expect([ready.status, (await ready.json()).ownerActionsOnly]).toEqual([200, true]); // A proxy must keep routing owner actions here.
+      for (const [path, body] of [["open-session", { ...opening(), appIdHex: "04".repeat(32) }], ["snapshot", snapshot()],
+        ["owner-action", ownerAction("propose", { changeHex: "00".repeat(33) })]] as const) {
+        const refused = await post(base, path, body);
+        expect([refused.status, (await refused.json()).code], path).toEqual([503, "budget_exhausted"]);
+      }
+      for (const action of ["revoke", "cancel"]) expect((await post(base, "owner-action", ownerAction(action))).status, action).toBe(200);
+      expect(await spent(base, server)).toBe("30030000");
+      const metrics = await (await fetch(`${base}/health`)).json();
+      expect(metrics.ownerReserveLamports).toBe("40000000");
+    });
+  });
   it("checks actual quoted costs atomically even while cached readiness is still healthy", async () => {
     const connection = rpc(50_010_000);
     await withServer({ connection: connection as unknown as Connection }, async (base, server) => {

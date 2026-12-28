@@ -294,6 +294,39 @@ describe("durable relayer submissions", () => {
     expect(j.inspect(51)).toMatchObject({ records: 41, spent: 414_100n, unsettled: 404_000n });
     expect(j.inspect(51)).toEqual(other.inspect(51)); expect(w.open(w.path, 10_000_000n).inspect(51)).toEqual(j.inspect(51));
   });
+  it("holds part of the budget, balance and record limit for owner actions, across restarts", async () => {
+    const w = world(), limits = { ownerReserve: 20_200n, ownerRecords: 2, sweepRentBudget: 150n };
+    const open = (records: number) => { const j = new RelayerJournal(w.path, w.key, w.scope, 60_600n, Date.now, records, "active", false, limits); cleanup.push(() => j.close()); return j; };
+    const next = (n: number) => n.toString(16).padStart(64, "0"), submit = (j: RelayerJournal, n: number, work: "general" | "owner") => w.submit(j).submit(next(n), digest, w.make, work);
+    let j = open(6);
+    for (const n of [1, 2, 3, 4]) await submit(j, n, "general"); // 40,400 of 60,600: the rest is the reserve.
+    await expect(submit(j, 5, "general")).rejects.toThrow("relayer journal capacity exhausted"); // Two of six records are held too.
+    j.close(); j = open(100);
+    await expect(submit(j, 5, "general")).rejects.toThrow("relayer daily budget exhausted");
+    expect(j.inspect(50)).toMatchObject({ spent: 40_400n, ownerHeld: 20_200n, ownerRecordsHeld: 2, sweepRent: 0n });
+    await submit(j, 6, "owner");
+    expect(j.inspect(50)).toMatchObject({ spent: 50_500n, ownerHeld: 10_100n, ownerRecordsHeld: 1, sweepRent: 100n });
+    await expect(submit(j, 5, "general")).rejects.toThrow("relayer daily budget exhausted"); // What is left stays reserved.
+    // Rent for new home accounts has its own cap, so it cannot use up the reserve either.
+    await expect(submit(j, 7, "owner")).rejects.toThrow("relayer daily sweep rent budget exhausted");
+    w.make.mockImplementationOnce(async () => ({ ...await w.make(), rentLamports: "0" }));
+    await submit(j, 7, "owner"); expect(j.spent()).toBe(60_500n);
+    await expect(submit(j, 8, "owner")).rejects.toThrow("relayer daily budget exhausted"); // The whole budget still binds everyone.
+  });
+  it("keeps the payer balance the reserve needs out of reach of general work", async () => {
+    const w = world(), j = new RelayerJournal(w.path, w.key, w.scope, 1_000_000n, Date.now, 100, "active", false, { ownerReserve: 100_000n });
+    cleanup.push(() => j.close());
+    const funded = (value: number) => w.chain.getBalanceAndContext.mockResolvedValueOnce({ context: { slot: 50 }, value });
+    funded(50_110_099); await expect(w.submit(j).submit(id, digest, w.make)).rejects.toThrow("relayer funding reserve unavailable");
+    funded(50_110_099); await w.submit(j).submit(id, digest, w.make, "owner");
+    expect(j.inspect(50)).toMatchObject({ records: 1, spent: 10_100n });
+  });
+  it("refuses limits that would leave no room for owner actions", () => {
+    const w = world(), open = (limits: object) => () => new RelayerJournal(w.path, w.key, w.scope, 100n, Date.now, 10, "active", false, limits).close();
+    for (const limits of [{ ownerReserve: 101n }, { ownerReserve: -1n }, { ownerRecords: 11 }, { ownerRecords: 0.5 }, { sweepRentBudget: -1n },
+      { ownerReserve: 10n, sweepRentBudget: 10n }]) expect(open(limits), JSON.stringify(limits, (_, v) => typeof v === "bigint" ? v.toString() : v)).toThrow(/limits/);
+    expect(open({ ownerReserve: 100n, ownerRecords: 10, sweepRentBudget: 99n })).not.toThrow();
+  });
   it("checks every retained record when it opens and refuses a damaged one", async () => {
     const w = world(), j = w.open(); await w.submit(j).submit(id, digest, w.make); await w.submit(j).submit("03".repeat(32), digest, w.make);
     j.close();

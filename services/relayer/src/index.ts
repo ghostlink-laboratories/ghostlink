@@ -25,6 +25,11 @@ async function main() {
   const operationsPort = portVariable(env, "OPERATIONS_PORT", 18788);
   distinctPorts({ PORT: port, OPERATIONS_PORT: operationsPort });
   const dailyBudget = lamportsVariable(env, "RELAYER_DAILY_BUDGET_LAMPORTS", "2000000000");
+  // Revoke, cancel and sweep keep a share of the budget and records that new pockets cannot use.
+  const ownerReserve = lamportsVariable(env, "RELAYER_OWNER_RESERVE_LAMPORTS", (dailyBudget / 10n).toString());
+  if (ownerReserve > dailyBudget) throw new StartupError("RELAYER_OWNER_RESERVE_LAMPORTS is part of RELAYER_DAILY_BUDGET_LAMPORTS and cannot be larger");
+  const sweepRentBudget = lamportsVariable(env, "RELAYER_SWEEP_RENT_BUDGET_LAMPORTS", ((ownerReserve || dailyBudget) / 2n).toString());
+  if (ownerReserve && sweepRentBudget >= ownerReserve) throw new StartupError("RELAYER_SWEEP_RENT_BUDGET_LAMPORTS must be smaller than RELAYER_OWNER_RESERVE_LAMPORTS");
   const maxSnapshotFeeLamports = lamportsVariable(env, "RELAYER_MAX_SNAPSHOT_FEE_LAMPORTS", "1000000");
   const payer = readKeypair("GHOSTLINK_RELAYER_KEYPAIR", keypairPath);
   const rpc = openRpc(env, genesisHash);
@@ -37,7 +42,8 @@ async function main() {
       journal = openState("RELAYER_JOURNAL_PATH", journalPath,
         "check RELAYER_JOURNAL_KEY_PATH, RELAYER_JOURNAL_ID, GHOSTLINK_RELAYER_KEYPAIR, RELAYER_GENESIS_HASH and GHOSTLINK_DEPLOYMENT against its deployment.json",
         () => RelayerJournal.openExisting(journalPath, key, { genesisHash, payer: payer.publicKey.toBase58(),
-          pocket: POCKET.toBase58(), registry: REGISTRY.toBase58(), census: CENSUS.toBase58() }, journalId, dailyBudget));
+          pocket: POCKET.toBase58(), registry: REGISTRY.toBase58(), census: CENSUS.toBase58() }, journalId, dailyBudget,
+          { ownerReserve, ownerRecords: 1000, sweepRentBudget }));
     } finally { key.fill(0); }
     const origins = env.RELAYER_ALLOWED_ORIGINS?.split(",").map(s => s.trim()).filter(Boolean);
     server = buildServer({ connection: rpc.connection, payer, journal,

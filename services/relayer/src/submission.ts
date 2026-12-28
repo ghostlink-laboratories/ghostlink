@@ -3,7 +3,7 @@ import { relayerRequestDigest, type RelayerRoute } from "@ghostlink/common";
 import { assertDeploymentGenesis } from "@ghostlink/common";
 import { DEPLOYMENT, HttpError, POCKET, REGISTRY, CENSUS } from "@ghostlink/service-kit";
 import bs58 from "bs58";
-import { RelayerJournal, type RelayerPacket, type RelayerReceipt, type RelayerRecord } from "./journal.js";
+import { RelayerJournal, type RelayerPacket, type RelayerReceipt, type RelayerRecord, type RelayerWork } from "./journal.js";
 
 /** Bound to exact JSON content, independent of object-key ordering. Proof regeneration is a new request. */
 export function requestIdentity(route: string, request: Record<string, unknown>) {
@@ -28,7 +28,7 @@ export function validateRelayerPacket(packet: RelayerPacket, payer: string): Tra
 
 export class RelayerSubmission {
   constructor(private readonly chain: Connection, readonly journal: RelayerJournal,
-    private readonly minimumReserveLamports = 50_000_000n, private readonly preparationGuard: () => void = () => {}) {
+    private readonly minimumReserveLamports = 50_000_000n, private readonly preparationGuard: (work: RelayerWork) => void = () => {}) {
     if (minimumReserveLamports < 0n) throw new Error("invalid relayer reserve");
     if (journal.scope.pocket !== POCKET.toBase58() || journal.scope.registry !== REGISTRY.toBase58() || journal.scope.census !== CENSUS.toBase58()) throw new Error("relayer journal program mismatch");
     assertDeploymentGenesis(DEPLOYMENT, journal.scope.genesisHash);
@@ -87,18 +87,18 @@ export class RelayerSubmission {
       return this.journal.observe(id, receipt, slot);
     } catch { return { ...base, state: "unknown", reason: "rpc_or_journal_evidence_unavailable" }; }
   }
-  async submit(id: string, digest: string, prepare: () => Promise<RelayerPacket>): Promise<RelayerReceipt> {
+  async submit(id: string, digest: string, prepare: () => Promise<RelayerPacket>, work: RelayerWork = "general"): Promise<RelayerReceipt> {
     this.journal.assertSubmissionAllowed();
     await this.#genesis(); this.journal.checkWritable();
-    const claim = this.journal.claim(id, digest); let record: RelayerRecord = claim.record;
+    const claim = this.journal.claim(id, digest, work); let record: RelayerRecord = claim.record;
     if (claim.token) {
       try {
-        this.preparationGuard(); const packet = await prepare();
+        this.preparationGuard(work); const packet = await prepare();
         await this.#simulate(packet, this.#validate(packet)); // Refusal releases the claim below: no reservation, no record.
         const balance = await this.chain.getBalanceAndContext(new PublicKey(this.journal.scope.payer), { commitment: "confirmed", minContextSlot: packet.minContextSlot });
         context(balance.context.slot, packet.minContextSlot);
         if (!Number.isSafeInteger(balance.value) || balance.value < 0) throw new Error("invalid relayer payer balance");
-        this.preparationGuard();
+        this.preparationGuard(work);
         record = this.journal.prepare(id, claim.token, packet, { balanceLamports: BigInt(balance.value), slot: balance.context.slot, minimumReserveLamports: this.minimumReserveLamports });
       }
       catch (e) { this.journal.release(id, claim.token); throw e; }

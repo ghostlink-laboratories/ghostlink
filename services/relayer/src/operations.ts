@@ -2,8 +2,10 @@ import { performance } from "node:perf_hooks";
 import type { Connection, PublicKey } from "@solana/web3.js";
 import { Router, HttpError } from "@ghostlink/service-kit";
 import type { createRpcPool } from "@ghostlink/service-kit/rpc";
+import type { RelayerWork } from "./journal.js";
 
 type Chain = Pick<Connection, "getGenesisHash" | "getBalanceAndContext">;
+/** Counters treat owner work as new work: both prepare a transaction. */
 type Kind = "new" | "reconcile";
 export interface OperationsOptions {
   connection: Chain;
@@ -41,6 +43,8 @@ export class RelayerOperations {
   #balance = false;
   #budget = false;
   #recordCapacity = false;
+  /** Set while the full limits have room but general work has reached its share: why it is refused. */
+  #generalLimit?: string;
   #lastReconciled?: string;
   #spent: string | null = null;
   #unsettled: string | null = null;
@@ -75,9 +79,12 @@ export class RelayerOperations {
   drain(): void { this.#draining = true; clearInterval(this.#timer); }
   get idle(): boolean { return this.#active === 0 && !this.#probing; }
   get minimumSlot(): number { return this.#slot ?? 0; }
-  assertPreparationReady(): void {
+  /** Why general work is refused although owner work still runs; undefined when both run. */
+  get generalLimit(): string | undefined { return this.#generalLimit; }
+  assertPreparationReady(work: RelayerWork = "general"): void {
     const { accepting: _, ...checks } = this.#checks();
     if (this.#stopped || !Object.values(checks).every(Boolean)) throw new HttpError(503, "relayer not ready; retain the original request");
+    if (work === "general" && this.#generalLimit) throw new HttpError(503, this.#generalLimit);
   }
   stop(): void { this.drain(); this.#stopped = true; clearInterval(this.#timer); }
 
@@ -125,8 +132,13 @@ export class RelayerOperations {
         // Retention uses this same covered balance slot; settled records carry no spend or liquidity.
         const records = budget.records - (budget.prunable.length ? this.#options.journal.prune(budget.prunable, slot) : 0);
         this.#spent = budget.spent.toString(); this.#unsettled = budget.unsettled.toString(); this.#records = records;
-        this.#budget = budget.spent < this.#options.journal.dailyBudget; this.#recordCapacity = records < budget.maximumRecords;
-        this.#balance = BigInt(lamports) >= BigInt(this.#options.minimumBalanceLamports) + budget.unsettled;
+        const { dailyBudget } = this.#options.journal, floor = BigInt(this.#options.minimumBalanceLamports) + budget.unsettled;
+        this.#budget = budget.spent < dailyBudget; this.#recordCapacity = records < budget.maximumRecords;
+        this.#balance = BigInt(lamports) >= floor;
+        // The same totals with the unused owner reserve held back, which is all that general work may use.
+        this.#generalLimit = budget.spent + budget.ownerHeld >= dailyBudget ? "relayer daily budget exhausted"
+          : records + budget.ownerRecordsHeld >= budget.maximumRecords ? "relayer journal capacity exhausted"
+          : BigInt(lamports) < floor + budget.ownerHeld ? "relayer funding reserve unavailable" : undefined;
       } catch { this.#storage = false; this.#balance = false; }
     } catch {
       if (!this.#stopped) { this.#rpc = false; this.#balance = false; this.#sampleAt = this.#clock(); }
@@ -142,14 +154,16 @@ export class RelayerOperations {
   }
   snapshot() {
     const checks = { ...this.#checks(), capacity: this.#active < this.#maximum && this.#activeNew < this.#maximum - 1 };
-    return { ready: Object.values(checks).every(Boolean), checks, active: this.#active, maximum: this.#maximum,
+    const ready = Object.values(checks).every(Boolean);
+    return { ready, ownerActionsOnly: ready && this.#generalLimit !== undefined, checks, active: this.#active, maximum: this.#maximum,
       spentLamports24h: this.#spent, unsettledLamports: this.#unsettled, retainedRecords: this.#records,
       probing: this.#probing, accepted: { ...this.#accepted }, rejected: { ...this.#rejected }, completed: { ...this.#completed } };
   }
 
   /** Status reads remain available during dependency failure/drain if capacity remains. */
-  acquire(kind: Kind): (() => void) | undefined {
-    if (this.#stopped || this.#active >= this.#maximum || (kind === "new" && !this.snapshot().ready)) {
+  acquire(kind: Kind, work: RelayerWork = "general"): (() => void) | undefined {
+    const { ready, ownerActionsOnly } = this.snapshot();
+    if (this.#stopped || this.#active >= this.#maximum || (kind === "new" && (!ready || (ownerActionsOnly && work === "general")))) {
       this.#rejected[kind] = count(this.#rejected[kind]); return;
     }
     this.#active++; if (kind === "new") this.#activeNew++; this.#accepted[kind] = count(this.#accepted[kind]);
@@ -166,7 +180,7 @@ export function operatorServer(operations: RelayerOperations, rpcStatus?: Return
   const router = new Router({ exposeErrors: false, maxInFlight: 8, maxConnections: 32 });
   router.get("/metrics", async () => {
     const state = operations.snapshot();
-    const lines = [`ghostlink_relayer_ready ${Number(state.ready)}`, `ghostlink_relayer_active ${state.active}`,
+    const lines = [`ghostlink_relayer_ready ${Number(state.ready)}`, `ghostlink_relayer_owner_actions_only ${Number(state.ownerActionsOnly)}`, `ghostlink_relayer_active ${state.active}`,
       `ghostlink_relayer_capacity ${state.maximum}`, `ghostlink_relayer_probe_in_flight ${Number(state.probing)}`,
       `ghostlink_relayer_retained_records ${state.retainedRecords}`];
     if (state.spentLamports24h !== null) lines.push(`ghostlink_relayer_reserved_lamports_24h ${state.spentLamports24h}`);

@@ -11,7 +11,8 @@
  * pockets it will create. What the programs cannot stop is a registered
  * identity asking for many successful but useless transactions (one
  * pocket per invented origin, each costing rent): the budget and the
- * origin allowlist bound that.
+ * origin allowlist bound that, and a part of the budget that only
+ * revoke, cancel and sweep may use keeps those available meanwhile.
  *
  * Every error response is `{ error, code }`: `error` is a message for
  * people, `code` a stable machine-readable reason clients branch on
@@ -64,7 +65,7 @@ import {
 } from "@ghostlink/service-kit";
 import { policyFromDtoBytes } from "./policy.js";
 import { prepareRecoverySweep } from "./recovery.js";
-import { RelayerJournal } from "./journal.js";
+import { RelayerJournal, type RelayerWork } from "./journal.js";
 import { RelayerSubmission, requestIdentity } from "./submission.js";
 import { RelayerOperations, type OperationsOptions } from "./operations.js";
 
@@ -89,6 +90,8 @@ export interface RelayerDeps {
 }
 
 const MAX_TOKEN_PAIRS = 16;
+/** Owner actions that end or leave a pocket. Proposing a new home is ordinary work. */
+const RESERVED_ACTIONS: readonly unknown[] = ["revoke", "cancel", "sweep"];
 
 /**
  * Stable codes for the fixed messages this relayer answers with, including
@@ -107,6 +110,7 @@ const ERROR_CODES: Readonly<Record<string, string>> = {
   "relayer not ready; retain the original request": "not_ready",
   "relayer busy; retain the original request": "not_ready",
   "relayer daily budget exhausted": "budget_exhausted",
+  "relayer daily sweep rent budget exhausted": "budget_exhausted",
   "relayer funding reserve unavailable": "reserve_unavailable",
   "relayer journal capacity exhausted": "journal_full",
   "transaction simulation unavailable; nothing was reserved; retry the same request": "simulation_unavailable",
@@ -144,7 +148,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
   const minimumBalanceLamports = deps.minimumBalanceLamports ?? 50_000_000;
   if (!Number.isSafeInteger(minimumBalanceLamports) || minimumBalanceLamports < 20_000) throw new Error("relayer reserve must cover its maximum network fee");
   let operations: RelayerOperations;
-  const submissions = new RelayerSubmission(connection, deps.journal, BigInt(minimumBalanceLamports), () => operations.assertPreparationReady());
+  const submissions = new RelayerSubmission(connection, deps.journal, BigInt(minimumBalanceLamports), work => operations.assertPreparationReady(work));
   operations = new RelayerOperations({ connection, payer: payer.publicKey, genesisHash: deps.journal.scope.genesisHash, journal: deps.journal,
     minimumBalanceLamports, maxInFlight: deps.maxInFlight, ...deps.probe,
     reconcile: async ids => { await Promise.allSettled(ids.map(id => submissions.status(id))); } });
@@ -181,8 +185,12 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
         try { identity = requestIdentity(path, body); } catch { throw badRequest("valid requestIdHex required; snapshot retries must reuse their original ID"); }
         const prior = deps.journal.get(identity.id);
         if (prior && prior.digest !== identity.digest) throw new HttpError(409, "request ID is bound to different content");
-        release = operations.acquire(prior?.packet ? "reconcile" : "new");
-        if (!release) throw new HttpError(503, "relayer not ready or busy; retain the original request");
+        const work: RelayerWork = path === "/owner-action" && RESERVED_ACTIONS.includes(body.action) ? "owner" : "general";
+        release = operations.acquire(prior?.packet ? "reconcile" : "new", work);
+        if (!release) {
+          const { ownerActionsOnly } = operations.snapshot();
+          throw new HttpError(503, (ownerActionsOnly && operations.generalLimit) || "relayer not ready or busy; retain the original request");
+        }
         const receipt = await submissions.submit(identity.id, identity.digest, async () => {
             const plan = await prepare(request);
             const latest = await connection.getLatestBlockhashAndContext({ commitment: "confirmed", minContextSlot: operations.minimumSlot });
@@ -195,7 +203,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
             return { rawBase64: bytes.toString("base64"), signature: bs58.encode(tx.signature!), blockhash: latest.value.blockhash,
               lastValidBlockHeight: latest.value.lastValidBlockHeight, minContextSlot: latest.context.slot,
               feeLamports: fee.value.toString(), rentLamports: plan.rent.toString(), tokenPairs: plan.tokenPairs };
-        });
+        }, work);
         return { status: receipt.state === "failed" ? 502 : ["confirmed", "finalized"].includes(receipt.state) ? 200 : 202, json: receipt };
       } finally { release?.(); }
     }));
@@ -216,12 +224,14 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
       payer: payer.publicKey.toBase58(),
       spentLamports24h: operations.snapshot().spentLamports24h,
       dailyBudgetLamports: deps.journal.dailyBudget.toString(),
+      ownerReserveLamports: deps.journal.limits.ownerReserve.toString(),
+      sweepRentBudgetLamports: deps.journal.limits.sweepRentBudget.toString(),
       restrictedToPartners: Boolean(deps.allowedDomainHashes),
     },
   }));
   router.get("/ready", async () => {
-    const { ready, checks } = operations.snapshot();
-    return { status: ready ? 200 : 503, json: { ready, checks }, headers: { "cache-control": "no-store", "retry-after": "1" } };
+    const { ready, ownerActionsOnly, checks } = operations.snapshot();
+    return { status: ready ? 200 : 503, json: { ready, ownerActionsOnly, checks }, headers: { "cache-control": "no-store", "retry-after": "1" } };
   });
 
   paid("/register", async ({ body, raw }) => {

@@ -100,6 +100,19 @@ it("pins the existing journal identity, preserves spending, and refuses empty or
   expect(w.sends()).toBe(0);
 }, 30000);
 
+it("reserves part of the budget for owner actions by default and refuses limits that cannot hold", async () => {
+  const w = await fixture(), journal = new RelayerJournal(w.path, w.key, scopeFor(w)), journalId = journal.instanceId!; journal.close();
+  const start = (extra: Record<string, string>) => w.start({ RELAYER_JOURNAL_ID: journalId, ...extra });
+  const running = await start({ RELAYER_DAILY_BUDGET_LAMPORTS: "1000000000" }); expect(running.started, running.output).toBe(true);
+  expect(await (await fetch(`http://127.0.0.1:${w.env.PORT}/health`)).json()).toMatchObject({
+    dailyBudgetLamports: "1000000000", ownerReserveLamports: "100000000", sweepRentBudgetLamports: "50000000" });
+  await running.stop();
+  for (const extra of [{ RELAYER_OWNER_RESERVE_LAMPORTS: "2000000001" }, { RELAYER_OWNER_RESERVE_LAMPORTS: "10", RELAYER_SWEEP_RENT_BUDGET_LAMPORTS: "10" }]) {
+    const refused = await start(extra);
+    expect(refused.code).toBe(1); expect(refused.output).toContain(Object.keys(extra).at(-1)!);
+  }
+}, 30000);
+
 it("keeps journals without an instance marker available for maintenance but closed to hosted paid work", async () => {
   const w = await fixture(), scope = scopeFor(w), created = new RelayerJournal(w.path, w.key, scope);
   const instanceId = created.instanceId!; created.close();
