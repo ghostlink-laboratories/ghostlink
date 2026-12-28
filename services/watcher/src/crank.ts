@@ -18,7 +18,14 @@ function proposalId(account: ReturnType<typeof readPocketAccount>): string | und
   return createHash("sha256").update(JSON.stringify([pending.executableAfterSlot.toString(), change])).digest("hex");
 }
 
-/** Only the recorded signed packet may be retried until finalized expiry is proved. */
+/**
+ * Only the recorded signed packet may be retried until finalized expiry is proved.
+ *
+ * Processed, confirmed and finalized slots run apart (finalized trails by about 32), so each read is
+ * held only to a slot seen at its own level: signature statuses to `observedSlot` (processed), pocket
+ * and blockhash reads to the packet's confirmed `minContextSlot`. Finalized reads start only once the
+ * confirmed height is past the packet's last valid block, about 150 blocks after that slot.
+ */
 export class DurableCranker {
   #busy = new Set<string>();
   constructor(private readonly chain: Connection, private readonly payer: Keypair, readonly journal: CrankJournal) {
@@ -46,8 +53,9 @@ export class DurableCranker {
     }
     context(p.lastValidBlockHeight); context(p.minContextSlot);
   }
-  async #reconcile(record: CrankAttempt): Promise<CrankAttempt> {
-    if (terminalCrankStates.includes(record.state)) return record;
+  /** `live`: the chain has not seen the packet and it can still land, so the same bytes may be sent again. */
+  async #reconcile(record: CrankAttempt): Promise<{ record: CrankAttempt; live: boolean }> {
+    if (terminalCrankStates.includes(record.state)) return { record, live: false };
     const p = record.packet;
     const response = await this.chain.getSignatureStatuses([p.signature], { searchTransactionHistory: true });
     const slot = context(response.context.slot, record.observedSlot);
@@ -58,12 +66,14 @@ export class DurableCranker {
       if (status.slot > slot) throw new Error("invalid crank signature context");
       const state = status.confirmationStatus === "finalized" ? (status.err === null ? "finalized" : "failed") :
         status.confirmationStatus === "confirmed" ? "confirmed" : "pending";
-      return this.journal.observe(record.pocket, p.signature, state, slot);
+      return { record: this.journal.observe(record.pocket, p.signature, state, slot), live: false };
     }
-    const height = context(await this.chain.getBlockHeight({ commitment: "finalized", minContextSlot: slot }));
-    if (height <= p.lastValidBlockHeight) return this.journal.observe(record.pocket, p.signature, "pending", slot);
-    const valid = await this.chain.isBlockhashValid(p.blockhash, { commitment: "finalized", minContextSlot: slot });
-    context(valid.context.slot, slot);
+    const waiting = (live: boolean) => ({ record: this.journal.observe(record.pocket, p.signature, "pending", slot), live });
+    const height = async (commitment: "confirmed" | "finalized") => context(await this.chain.getBlockHeight({ commitment, minContextSlot: p.minContextSlot }));
+    if (await height("confirmed") <= p.lastValidBlockHeight) return waiting(true);
+    if (await height("finalized") <= p.lastValidBlockHeight) return waiting(false); // Too late to land, but not final yet.
+    const valid = await this.chain.isBlockhashValid(p.blockhash, { commitment: "finalized", minContextSlot: p.minContextSlot });
+    context(valid.context.slot, p.minContextSlot);
     if (valid.value !== false) throw new Error("conflicting crank expiry evidence");
     // The packet can never land now. With the same finalized proposal it provably did not execute it
     // (expired; replaceable). A changed or absent proposal (the owner executed or cancelled it first,
@@ -71,7 +81,8 @@ export class DurableCranker {
     // but close the moot attempt with its fee still counted, or it would block this pocket forever and
     // fill every crank admission slot.
     const current = await this.#account(record.pocket, valid.context.slot, "finalized");
-    return this.journal.observe(record.pocket, p.signature, current.proposal === record.proposal ? "expired" : "superseded", current.slot);
+    // Recorded at the processed slot of the absent status: the finalized slots above are older and must not lower that floor.
+    return { record: this.journal.observe(record.pocket, p.signature, current.proposal === record.proposal ? "expired" : "superseded", slot), live: false };
   }
   async execute(pocket: string): Promise<void> {
     if (this.#busy.has(pocket)) return;
@@ -83,16 +94,15 @@ export class DurableCranker {
       if (record) this.#validate(record);
       // Evaluate the current proposal before reconciling an older attempt: that attempt is then either
       // still live (blocks), replaceable (expired) or moot (superseded) and no longer blocks this change.
-      const minimum = context(await this.chain.getSlot("confirmed"), record?.observedSlot ?? 0);
+      const minimum = context(await this.chain.getSlot("confirmed"), record?.packet.minContextSlot ?? 0);
       const current = await this.#account(pocket, minimum);
-      if (record) record = await this.#reconcile(record);
+      let live = true;
+      if (record) ({ record, live } = await this.#reconcile(record));
       if (!current.proposal || current.account.pending!.executableAfterSlot > BigInt(current.slot)) return;
       if (record && record.proposal !== current.proposal && !terminalCrankStates.includes(record.state)) return;
       if (!record || record.proposal !== current.proposal || record.state === "expired" || record.state === "superseded") {
-        // Never older than the evidence reconciliation just recorded: a replacement must not regress it.
-        const floor = Math.max(current.slot, record?.observedSlot ?? 0);
-        const latest = await this.chain.getLatestBlockhashAndContext({ commitment: "confirmed", minContextSlot: floor });
-        context(latest.context.slot, floor); context(latest.value.lastValidBlockHeight);
+        const latest = await this.chain.getLatestBlockhashAndContext({ commitment: "confirmed", minContextSlot: current.slot });
+        context(latest.context.slot, current.slot); context(latest.value.lastValidBlockHeight);
         const tx = new Transaction({ feePayer: this.payer.publicKey, ...latest.value })
           .add(executeChangeIx(this.payer.publicKey, new PublicKey(pocket)));
         tx.sign(this.payer);
@@ -102,11 +112,12 @@ export class DurableCranker {
         record = this.journal.prepare(pocket, current.proposal, { rawBase64: tx.serialize().toString("base64"),
           signature: bs58.encode(tx.signature!), blockhash: latest.value.blockhash,
           lastValidBlockHeight: latest.value.lastValidBlockHeight, minContextSlot: latest.context.slot }, fee.value);
+        live = true;
       }
-      if (record.state !== "pending" || record.proposal !== current.proposal) return;
+      if (!live || record.state !== "pending" || record.proposal !== current.proposal) return;
       this.#validate(record);
       // Recheck both chain state and the durable row after asynchronous preparation; another worker may have progressed.
-      const fresh = await this.#account(pocket, Math.max(current.slot, record.observedSlot, record.packet.minContextSlot));
+      const fresh = await this.#account(pocket, Math.max(current.slot, record.packet.minContextSlot));
       const saved = this.journal.get(pocket);
       if (fresh.proposal !== record.proposal || saved?.packet.signature !== record.packet.signature || saved.state !== "pending") return;
       this.journal.observe(pocket, record.packet.signature, "pending", Math.max(fresh.slot, saved.observedSlot));

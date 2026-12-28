@@ -15,6 +15,7 @@ export interface CrankAttempt {
    * whether it did is unknown, so its fee stays counted. It must not block the pocket's next change.
    */
   state: "pending" | "confirmed" | "finalized" | "failed" | "expired" | "superseded";
+  /** Newest processed slot at which the packet's signature status was read. Not comparable with finalized slots. */
   observedSlot: number;
 }
 export const terminalCrankStates: readonly CrankAttempt["state"][] = ["finalized", "failed", "expired", "superseded"];
@@ -123,7 +124,7 @@ export class CrankJournal {
       if (prior && (!terminal(prior) || (prior.proposal === proposal && !replaceable(prior)))) return prior;
       const attempt = prior?.proposal === proposal ? prior.attempt + 1 : 1;
       if (attempt > this.maximumAttempts) throw new Error("crank attempt limit reached");
-      if (prior && (packet.minContextSlot < prior.observedSlot || packet.signature === prior.packet.signature)) throw new Error("replacement crank packet is stale");
+      if (prior && (packet.minContextSlot < prior.packet.minContextSlot || packet.signature === prior.packet.signature)) throw new Error("replacement crank packet is stale");
       if (!Number.isSafeInteger(fee) || fee < 1 || fee > this.maximumFee || fee > this.totalBudget - this.spent()) {
         throw new Error("crank fee budget exceeded");
       }
