@@ -96,6 +96,8 @@ jobs:
         run: cargo test --workspace --exclude ghostlink-itests
       - name: litesvm flow tests
         run: cargo test -p ghostlink-itests
+      - name: registry for mainnet-beta
+        run: bash scripts/test-mainnet-registry.sh
       - name: executable hashes (verifiable build lands at M3)
         run: |
           for p in registry census pocket; do
