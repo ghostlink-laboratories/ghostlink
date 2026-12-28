@@ -2,6 +2,26 @@
 
 Notable changes to GhostLink. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are 0.x: the protocol, account layouts and package APIs can still change between releases, and nothing here is for real funds.
 
+## Unreleased
+
+### Added
+
+- **A development container** with the toolchain CI uses, so that the programs can be built from Windows and macOS. `scripts/install-solana-tools.sh` installs the same checked Agave release and platform tools on any Linux x86-64 machine.
+- `scripts/deploy-programs.sh --priority-fee`. When a deployment stops halfway, the script now names the buffer account that holds the SOL, resumes from it on the next run, and prints the command that refunds it.
+- `scripts/selfhost.sh run` runs one service in the foreground for systemd, and `rotate-logs` limits the size of the logs. The self-hosting guide has a systemd unit that restarts services and starts them at boot.
+- What a deployment costs in SOL, and what running one costs, in the [deployment guide](docs/DEPLOYMENTS.md#what-it-costs).
+
+### Changed
+
+- **`mainnet-beta` is refused while the checkout holds development verifying keys.** `scripts/deployment.mjs` and the build and deploy scripts stop with a pointer to the [ceremony](docs/CEREMONY.md). Devnet and local deployments are not affected.
+- The example self-hosting configuration sets `SOLVER_MAX_SPREAD_BPS=0`: the solver never gives more value than it receives. Existing configurations are not changed; check yours.
+- Packages are published by a separate job that only sees the archives the build job recorded, and only from `main`. npm trusted publishing is supported ([releasing](RELEASING.md)).
+- The dependency audit runs every day and on lockfile changes, apart from the pull request checks.
+
+### Security
+
+- `scripts/selfhost.sh` no longer puts RPC URLs, webhook secrets or other settings on command lines, where other users of the machine could read them. If other people use your server, stop and start the services with this version and replace the RPC key and webhook secrets.
+
 ## 0.1.0 — 2026-11-10
 
 The first tagged release. The packages are not on npm yet; the release carries installable archives with checksums and the development proving files.
