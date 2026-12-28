@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { request, type ClientRequest } from "node:http";
 import { connect } from "node:net";
 import bs58 from "bs58";
-import { HttpError, RateLimiter, Router, Semaphore, badRequest, clientIp, decodeBase58 } from "../src/index.js";
+import { HttpError, RateLimiter, Router, Semaphore, badRequest, clientIp, decodeBase58, type RouterOptions } from "../src/index.js";
 import type { IncomingMessage } from "node:http";
 
 async function withRouter<T>(router: Router, fn: (base: string) => Promise<T>): Promise<T> {
@@ -118,6 +118,88 @@ describe("router", () => {
       await new Promise(resolve => setTimeout(resolve, 50));
       expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
     } finally { for (const socket of sockets) socket.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
+
+  /** A router with one POST route, and clients that start a body without finishing it. Resolves once the server has the request. */
+  async function crowd(options: RouterOptions) {
+    const router = new Router({ trustProxy: true, ...options }); router.post("/body", async ({ body }) => ({ json: body }));
+    const server = router.server(); server.listen(0, "127.0.0.1"); await once(server, "listening");
+    const { port } = server.address() as { port: number }, open: ClientRequest[] = [];
+    const start = async (client: string) => {
+      const arrived = once(server, "request"), body = JSON.stringify({ from: client });
+      const req = request({ port, host: "127.0.0.1", path: "/body", method: "POST", agent: false, headers: { "content-length": body.length, "x-forwarded-for": client } });
+      req.on("error", () => {}); open.push(req); req.write(body.slice(0, 3)); await arrived;
+      const slow = { client, status: undefined as number | undefined, answered: once(req, "response").then(([res]) => { res.resume(); slow.status = res.statusCode; return res.statusCode as number; }, () => 0),
+        finish: () => { req.end(body.slice(3)); return slow.answered; } };
+      return slow;
+    };
+    const post = async (client: string) => (await fetch(`http://127.0.0.1:${port}/body`, { method: "POST", body: "{}", headers: { "x-forwarded-for": client, connection: "close" } })).status;
+    const stop = async () => { for (const req of open) req.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); };
+    return { start, post, stop };
+  }
+  it("lets honest clients through while others keep every place for unfinished bodies taken", async () => {
+    const { start, post, stop } = await crowd({ maxInFlight: 16, maxBodiesPerClient: 2 }), addresses = Array.from({ length: 8 }, (_, i) => `203.0.113.${i + 1}`);
+    try {
+      const slow: Awaited<ReturnType<typeof start>>[] = []; for (const address of [...addresses, ...addresses]) slow.push(await start(address));
+      let refills = 0, running = true;
+      // Each place lost is taken again at once, by the same address.
+      const refill = async (one: Awaited<ReturnType<typeof start>>): Promise<void> => { await one.answered; if (running) { refills++; await refill(await start(one.client)); } };
+      const attack = slow.map(refill);
+      for (let i = 0; i < 20; i++) expect(await post("198.51.100.1")).toBe(200);
+      // Also one whose body arrives in parts while the attack goes on.
+      const honest = await start("198.51.100.2");
+      for (let i = 0; i < 20; i++) expect(await post("198.51.100.1")).toBe(200);
+      expect(honest.status).toBeUndefined(); expect(await honest.finish()).toBe(200);
+      expect(refills).toBeGreaterThan(0);
+      running = false; await stop(); await Promise.all(attack);
+    } finally { await stop().catch(() => {}); }
+  });
+  it("makes room at the expense of whoever holds the most, oldest first, and never of someone who holds less", async () => {
+    const { start, post, stop } = await crowd({ maxInFlight: 5, maxBodiesPerClient: 3 });
+    try {
+      const small = await start("192.0.2.1"), first = await start("192.0.2.2"), second = await start("192.0.2.2"), third = await start("192.0.2.2"), other = await start("192.0.2.3");
+      const fourth = await start("192.0.2.4"); expect(await first.answered).toBe(503); // Not the oldest of all, which is somebody's only one.
+      await start("192.0.2.1"); expect(await second.answered).toBe(503); // The same client still holds the most.
+      const extra = await start("192.0.2.1"); expect(await extra.answered).toBe(503); // Now this one does, so it is refused.
+      for (const one of [small, third, other, fourth]) { expect(one.status, one.client).toBeUndefined(); expect(await one.finish()).toBe(200); }
+      // Every place was given back exactly once: five fit again, and a sixth takes one.
+      const again = []; for (let i = 0; i < 4; i++) again.push(await start(`192.0.2.${10 + i}`));
+      expect(again.map(one => one.status)).toEqual([undefined, undefined, undefined, undefined]);
+      expect(await post("192.0.2.20")).toBe(200);
+    } finally { await stop(); }
+  });
+  it("counts an IPv6 /48 as one when it makes room", async () => {
+    const { start, post, stop } = await crowd({ maxInFlight: 4, maxBodiesPerClient: 2 });
+    try {
+      const alone = await start("2001:db8:2::1"), block = []; for (const n of [1, 2, 3]) block.push(await start(`2001:db8:1:${n}::1`));
+      const newcomer = await start("192.0.2.1"); expect(await block[0]!.answered).toBe(503);
+      expect(await (await start("2001:db8:1:4::1")).answered).toBe(503); // A new /64 is no new place.
+      expect(await post("192.0.2.2")).toBe(200); expect(await block[1]!.answered).toBe(503);
+      for (const one of [alone, newcomer]) expect(await one.finish()).toBe(200);
+    } finally { await stop(); }
+  });
+  it("keeps places for new connections while a few addresses hold all of them", async () => {
+    let entered!: () => void, release!: () => void; const started = new Promise<void>(resolve => { entered = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+    const router = new Router({ maxConnections: 6, maxConnectionsPerClient: 3 });
+    router.get("/health", async () => ({ json: {} })).get("/hold", async () => { entered(); await held; return { json: {} }; });
+    const server = router.server(), names: string[] = [], sockets: ReturnType<typeof connect>[] = [];
+    // Loopback has one address: give each connection the one the test wants.
+    server.prependListener("connection", socket => { Object.defineProperty(socket, "remoteAddress", { value: names.shift() }); });
+    server.listen(0, "127.0.0.1"); await once(server, "listening"); const { port } = server.address() as { port: number };
+    const open = async (address: string) => { const seen = once(server, "connection"); names.push(address); const socket = connect(port, "127.0.0.1").on("error", () => {}); sockets.push(socket); await seen; return socket; };
+    const get = async (address: string, path: string) => {
+      names.push(address); const req = request({ port, host: "127.0.0.1", path, agent: false });
+      const status = once(req, "response").then(([res]) => { res.resume(); return res.statusCode as number; }, () => 0); req.end(); return status;
+    };
+    try {
+      const working = get("203.0.113.1", "/hold"); await started;
+      for (const address of ["203.0.113.1", "203.0.113.2", "203.0.113.1", "203.0.113.2", "203.0.113.2"]) await open(address);
+      const gone = once(sockets[0]!, "close");
+      expect(await get("198.51.100.1", "/health")).toBe(200);
+      await gone; // The oldest one of the largest that waits for no answer.
+      for (let i = 0; i < 5; i++) { await open("203.0.113.2"); expect(await get("198.51.100.1", "/health"), String(i)).toBe(200); }
+      release(); expect(await working).toBe(200);
+    } finally { release(); for (const socket of sockets) socket.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
   });
 
   const router = new Router({ maxBodyBytes: 1024, exposeErrors: false, onError: () => undefined });

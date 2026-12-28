@@ -5,10 +5,11 @@
  * CORS preflight (browser apps call the relayer and solver directly),
  * 4xx for client mistakes, opaque 5xx for everything else, per-client
  * limits on connections and unfinished bodies, a deadline for each body,
+ * room for newcomers when others hold everything without finishing,
  * and `/health` and `/ready` answers that no other request can hold up.
  */
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
-import { isIPv6 } from "node:net";
+import { isIPv6, type Socket } from "node:net";
 import bs58 from "bs58";
 
 export type Handler = (req: {
@@ -61,10 +62,15 @@ export interface RouterOptions {
   maxBodyBytes?: number;
   /**
    * Handlers running at once, including those whose client disconnected; default 64. As many
-   * request bodies may be arriving at once, counted separately. `/health` and `/ready` are exempt.
+   * request bodies may be arriving at once, counted separately; one more takes the place of the
+   * one that has been arriving longest from whoever holds the most. `/health` and `/ready` are exempt.
    */
   maxInFlight?: number;
-  /** Bound idle/slow connections as well as dispatched requests; default 512. */
+  /**
+   * Bound idle/slow connections as well as dispatched requests; default 512. One more takes the
+   * place of the oldest one that waits for no answer, from whoever holds the most. With
+   * `trustProxy` it is refused instead.
+   */
   maxConnections?: number;
   /** Open connections from one client address; default 64. Not applied with `trustProxy`, where every connection is the proxy's. */
   maxConnectionsPerClient?: number;
@@ -82,26 +88,40 @@ export interface RouterOptions {
   onError?: (error: unknown, req: IncomingMessage) => void;
 }
 
-/** Open things per client, with an overall limit. */
+interface Held { client: string; network: string; drop: () => void; busy: () => boolean }
+/**
+ * Open things per client, with an overall limit. At that limit a newcomer takes the place of the
+ * oldest thing held by the network that holds the most, so that a few clients that open things
+ * and never finish them cannot keep others out. A newcomer whose own network holds as many as
+ * any other is refused: nobody gets a place at the expense of someone who holds less.
+ */
 class ClientSlots {
-  private total = 0;
-  private readonly open = new Map<string, number>();
+  private readonly open = new Set<Held>(); // Oldest first.
 
   constructor(private readonly perClient: number, private readonly overall: number) {}
 
-  /** Takes a slot and returns its release, or says which limit is reached. */
-  take(client: string): (() => void) | "client" | "overall" {
-    const held = this.open.get(client) ?? 0;
-    if (held >= this.perClient) return "client";
-    if (this.total >= this.overall) return "overall";
-    this.total++; this.open.set(client, held + 1);
-    return () => {
-      const left = this.open.get(client)! - 1;
-      this.total--; if (left) this.open.set(client, left); else this.open.delete(client);
-    };
+  /**
+   * Takes a slot and returns its release, or says which limit is reached. `drop` ends the thing to
+   * make room, and is never called while `busy`; its slot is free from then on.
+   */
+  take(client: string, drop: () => void, busy: () => boolean = () => false): (() => void) | "client" | "overall" {
+    const held: Held = { client, network: networkOf(client), drop, busy };
+    let own = 0; for (const one of this.open) if (one.client === client) own++;
+    if (own >= this.perClient) return "client";
+    if (this.open.size >= this.overall && !this.makeRoom(held.network)) return "overall";
+    this.open.add(held);
+    return () => { this.open.delete(held); };
+  }
+  private makeRoom(network: string): boolean {
+    const holds = new Map<string, number>(); for (const one of this.open) holds.set(one.network, (holds.get(one.network) ?? 0) + 1);
+    let most = holds.get(network) ?? 0, oldest: Held | undefined;
+    for (const one of this.open) if (holds.get(one.network)! > most && !one.busy()) { oldest = one; most = holds.get(one.network)!; }
+    if (!oldest) return false;
+    this.open.delete(oldest); oldest.drop();
+    return true;
   }
 }
-interface Load { handling: number; bodies: ClientSlots }
+interface Load { handling: number; bodies: ClientSlots; /** Connections with an answer on its way. */ answering: WeakSet<Socket> }
 
 export class Router {
   private readonly errorProperty: "error" | "message";
@@ -164,7 +184,7 @@ export class Router {
   }
 
   server(): Server {
-    const load: Load = { handling: 0, bodies: new ClientSlots(this.maxBodiesPerClient, this.maxInFlight) };
+    const load: Load = { handling: 0, bodies: new ClientSlots(this.maxBodiesPerClient, this.maxInFlight), answering: new WeakSet() };
     const server = createServer((req, res) => {
       this.dispatch(req, res, load).catch((e) => {
         if (res.destroyed || res.writableEnded) return;
@@ -189,7 +209,7 @@ export class Router {
     if (!this.trustProxy) {
       const connections = new ClientSlots(this.maxConnectionsPerClient, this.maxConnections);
       server.on("connection", (socket) => {
-        const release = connections.take(clientKey(socket.remoteAddress ?? "unknown"));
+        const release = connections.take(clientKey(socket.remoteAddress ?? "unknown"), () => socket.destroy(), () => load.answering.has(socket));
         if (typeof release === "string") socket.destroy(); else socket.once("close", release);
       });
     }
@@ -197,7 +217,7 @@ export class Router {
     server.requestTimeout = 30_000;
     server.headersTimeout = 15_000;
     server.keepAliveTimeout = 5_000;
-    server.maxConnections = this.maxConnections;
+    server.maxConnections = this.trustProxy ? this.maxConnections : this.maxConnections + 1; // One more, to choose which one goes.
     return server;
   }
 
@@ -235,13 +255,15 @@ export class Router {
       checkCapacity();
       let body: unknown;
       if (method === "POST") {
-        const release = load.bodies.take(clientIp(req, this.trustProxy));
+        const crowdedOut = new AbortController(), release = load.bodies.take(clientIp(req, this.trustProxy), () => crowdedOut.abort());
         if (release === "client") throw new HttpError(429, "too many unfinished requests from this address", { "retry-after": "1" });
         if (release === "overall") throw busy();
-        try { body = await this.readJson(req); } finally { release(); }
+        try { body = await this.readJson(req, crowdedOut.signal); } finally { release(); }
         checkCapacity();
       }
       let out: Awaited<ReturnType<Handler>>;
+      const { socket } = req;
+      load.answering.add(socket); res.once("close", () => load.answering.delete(socket));
       if (metered) load.handling++;
       try { out = await route.handler({ params, query: url.searchParams, body, raw: req }); }
       finally { if (metered) load.handling--; }
@@ -262,7 +284,7 @@ export class Router {
     send(res, 404, { [this.errorProperty]: "not found" }, cors);
   }
 
-  private async readJson(req: IncomingMessage): Promise<unknown> {
+  private async readJson(req: IncomingMessage, crowdedOut: AbortSignal): Promise<unknown> {
     const declared = Number(req.headers["content-length"] ?? 0);
     if (declared > this.maxBodyBytes) throw new HttpError(413, "request body too large");
     const text = await new Promise<string>((resolve, reject) => {
@@ -275,9 +297,11 @@ export class Router {
         req.off("end", end);
         req.off("error", fail);
         req.off("aborted", aborted);
+        crowdedOut.removeEventListener("abort", crowded);
       };
       const fail = (error: Error) => { cleanup(); reject(error); };
       const aborted = () => fail(badRequest("request aborted"));
+      const crowded = () => { req.pause(); fail(busy()); };
       const end = () => { cleanup(); resolve(Buffer.concat(chunks).toString("utf8")); };
       const data = (chunk: Buffer) => {
         total += chunk.length;
@@ -287,6 +311,7 @@ export class Router {
         } else chunks.push(chunk);
       };
       req.on("data", data).once("end", end).once("error", fail).once("aborted", aborted);
+      crowdedOut.addEventListener("abort", crowded);
     });
     if (!text) return undefined;
     try {
@@ -362,6 +387,11 @@ function clientKey(address: string): string {
   if (groups[5] === 0xffff && groups.slice(0, 5).every(g => g === 0)) return [groups[6]!, groups[7]!].flatMap(g => [g >> 8, g & 255]).join(".");
   return groups.slice(0, 4).map(g => g.toString(16)).join(":") + "::/64";
 }
+/**
+ * Who a client is counted with when room has to be made: an IPv6 /48, the largest block one site
+ * is usually given, which holds 65,536 clients of its own. An IPv4 address stands alone.
+ */
+const networkOf = (client: string) => client.replace(/:[0-9a-f]+::\/64$/, "::/48");
 
 /**
  * The caller, for rate limiting (`clientKey`). Only honours X-Forwarded-For

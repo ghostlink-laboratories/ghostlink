@@ -83,6 +83,7 @@ Also changed:
 - Very long base58 input could block a service for seconds.
 - Clients that never finish a request body could make a service answer 503 to everyone.
 - `createBotAuthorizationServer` with `trustProxy` still counted unfinished bodies and connections per proxy, so a few slow clients behind it could keep everyone else out.
+- Eight client addresses that never finished their requests could stop every POST, or take every connection, on each service. A new client now takes a place from whoever holds the most.
 - One very large account, or one false slot number from a provider, could make every RPC provider look faulty.
 - An RPC provider with a fast clock could shut out the honest ones for as long as its clock had been wrong. The pool now asks another provider from time to time, which limits this to one or two minutes.
 - The relayer could take a packet that had landed for one that never did, when different providers answered the parts of the proof. One provider must now give all of it.
