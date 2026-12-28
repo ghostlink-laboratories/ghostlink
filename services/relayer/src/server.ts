@@ -50,6 +50,7 @@ import {
   censusConfigPda,
   clientIp,
   computeBudget,
+  decodeBase58,
   ed25519Ix,
   isPocketAccount,
   openSessionIx,
@@ -394,14 +395,14 @@ function hex(value: unknown, length: number | undefined, field: string): Uint8Ar
 function pubkey(value: unknown, field: string): PublicKey {
   if (typeof value !== "string") throw badRequest(`${field} required`);
   try {
-    return new PublicKey(value);
+    return new PublicKey(decodeBase58(value, 32));
   } catch {
     throw badRequest(`${field} must be a base58 public key`);
   }
 }
 
 function u64(value: unknown, field: string): bigint {
-  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) throw badRequest(`${field} must be a decimal string`);
+  if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(value)) throw badRequest(`${field} must be a u64 decimal string`);
   const v = BigInt(value);
   if (v > 0xffffffffffffffffn) throw badRequest(`${field} exceeds u64`);
   return v;

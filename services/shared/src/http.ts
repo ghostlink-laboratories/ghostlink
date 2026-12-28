@@ -7,6 +7,7 @@
  * timeouts so slow clients cannot pin connections.
  */
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import bs58 from "bs58";
 
 export type Handler = (req: {
   params: Record<string, string>;
@@ -27,6 +28,19 @@ export class HttpError extends Error {
 }
 
 export const badRequest = (message: string) => new HttpError(400, message);
+
+/**
+ * Decodes base58 text from a request into exactly `size` bytes. Decoding time grows with the
+ * square of the length, so text longer than `size` bytes can ever need is refused undecoded.
+ */
+export function decodeBase58(value: unknown, size: number): Uint8Array {
+  if (typeof value === "string" && value.length <= Math.ceil((size * 8) / Math.log2(58))) {
+    let bytes: Uint8Array | undefined;
+    try { bytes = bs58.decode(value); } catch { /* Not base58. */ }
+    if (bytes?.length === size) return bytes;
+  }
+  throw new Error("invalid base58 value");
+}
 
 interface Route {
   method: string;

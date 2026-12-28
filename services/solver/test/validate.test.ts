@@ -53,6 +53,21 @@ describe("validateIntent", () => {
     expect(() => validateIntent(req)).toThrow(/does not verify/);
   });
 
+  it("refuses an over-long address in any field without decoding it", () => {
+    // Base58 decoding is quadratic: this is what decoding the same text once costs on this machine.
+    const long = "z".repeat(40_000), started = performance.now();
+    bs58.decode(long);
+    const decoding = performance.now() - started;
+    for (const field of ["pocket", "inMint", "outMint"] as const) {
+      const checked = performance.now();
+      expect(() => validateIntent({ ...fixtureRequest(), [field]: long })).toThrow(`${field} must be a base58 32-byte address`);
+      expect(performance.now() - checked).toBeLessThan(decoding / 2);
+      for (const value of [undefined, 7, "", "0OIl", bs58.encode(new Uint8Array(31).fill(9))]) {
+        expect(() => validateIntent({ ...fixtureRequest(), [field]: value } as IntentRequest)).toThrow(`${field} must be a base58 32-byte address`);
+      }
+    }
+  }, 30_000);
+
   it("refuses ambiguous numeric wire values and unknown session kinds", () => {
     for (const nonce of [7, "07", "7.0", "0x07", "-1", "1".repeat(100)]) {
       expect(() => validateIntent({ ...fixtureRequest(), nonce } as IntentRequest)).toThrow(/decimal string/);

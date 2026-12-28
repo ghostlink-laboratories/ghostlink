@@ -292,6 +292,33 @@ describe("relayer fee and creation boundary", () => {
     });
   });
 
+  it("refuses an over-long key or amount in any field without decoding it", async () => {
+    // Base58 decoding is quadratic: this is what decoding the same text once costs on this machine.
+    const long = "z".repeat(40_000), started = performance.now();
+    expect(() => new PublicKey(long)).toThrow();
+    const decoding = performance.now() - started;
+    const key = payer.publicKey.toBase58(), hex = (bytes: number) => "00".repeat(bytes);
+    const proof = { proofAHex: hex(64), proofBHex: hex(128), proofCHex: hex(64), registryRootHex: hex(32) };
+    const sweep = { ...proof, action: "sweep", pocket: key, home: key };
+    await withServer({}, async base => {
+      const cases: [string, unknown][] = [
+        ["register", { walletPubkey: long }], ["snapshot", { ...snapshot(), wallet: long }], ["snapshot", { ...snapshot(), holding: long }],
+        ["open-session", { ...opening(), mint: long }], ["open-session", { ...opening(), home: long }],
+        ["open-session", { ...opening(), policy: { ...opening().policy, allowedOutMints: [long] } }],
+        ["open-session", { ...opening(), policy: { ...opening().policy, oracleFeeds: [{ mint: long, feedIdHex: hex(32), decimals: 6 }] } }],
+        ["open-session", { ...opening(), policy: { ...opening().policy, speculative: { dailyBuyCapUsdE6: "1", maxCostExposureUsdE6: "1", maxPositions: 1, baseMints: [long] } } }],
+        ["open-session", { ...opening(), threshold: "9".repeat(50_000) }],
+        ["owner-action", { ...sweep, pocket: long }], ["owner-action", { ...sweep, home: long }],
+        ["owner-action", { ...sweep, tokenPairs: [{ source: long }] }], ["owner-action", { ...sweep, tokenPairs: [{ source: key, destination: long }] }],
+        ["owner-action", { ...sweep, tokenPairs: [{ source: key, mint: long }] }],
+      ];
+      for (const [path, body] of cases) {
+        const sent = performance.now(), response = await post(base, path, body), elapsed = performance.now() - sent;
+        expect(response.status, JSON.stringify(await response.json())).toBe(400);
+        expect(elapsed, `${path} ${Object.keys(body as object).join()}`).toBeLessThan(decoding / 2);
+      }
+    });
+  }, 60_000);
   it("answers every refusal with its message and a stable code", async () => {
     const connection = rpc(1_000_000_000, 100_000n);
     await withServer({ connection: connection as unknown as Connection, maxSnapshotFeeLamports: 100_000n, allowedDomainHashes: new Set() },

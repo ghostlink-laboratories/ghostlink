@@ -21,6 +21,7 @@ import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
 import { DeploymentError, assertDeploymentGenesis, type DeploymentManifest } from "@ghostlink/common";
 import { loadDeploymentConfig } from "./deployment-config.js";
+import { decodeBase58 } from "./http.js";
 import { createRpcPool, loadRpcEndpoints } from "./rpc.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -58,7 +59,7 @@ export function requireVariable(env: Env, name: string, meaning: string): string
 }
 
 function isHash(value: string): boolean {
-  try { const bytes = bs58.decode(value); return bytes.length === 32 && bs58.encode(bytes) === value; } catch { return false; }
+  try { return bs58.encode(decodeBase58(value, 32)) === value; } catch { return false; }
 }
 
 /** The operator-approved genesis hash in variable `name`. */

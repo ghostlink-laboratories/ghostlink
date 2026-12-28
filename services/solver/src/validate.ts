@@ -6,8 +6,8 @@
 import { ed25519 } from "@noble/curves/ed25519";
 import { p256 } from "@noble/curves/p256";
 import { sha256 } from "@noble/hashes/sha256";
-import bs58 from "bs58";
 import { hexToBytes, intentHash, type Intent, type IntentRequest } from "@ghostlink/common";
+import { decodeBase58 } from "@ghostlink/service-kit";
 
 export interface ValidatedIntent {
   intent: Intent;
@@ -27,12 +27,15 @@ export function validateIntent(req: IntentRequest): ValidatedIntent {
       throw new Error(`${field} must be a canonical u64 decimal string`);
     }
   }
+  const address = (field: "pocket" | "inMint" | "outMint") => {
+    try { return decodeBase58(req[field], 32); } catch { throw new Error(`${field} must be a base58 32-byte address`); }
+  };
   const intent: Intent = {
-    pocket: bs58.decode(req.pocket),
+    pocket: address("pocket"),
     nonce: BigInt(req.nonce),
-    inMint: bs58.decode(req.inMint),
+    inMint: address("inMint"),
     inMax: BigInt(req.inMax),
-    outMint: bs58.decode(req.outMint),
+    outMint: address("outMint"),
     outMin: BigInt(req.outMin),
     deadlineSlot: BigInt(req.deadlineSlot),
     policyHash: hexToBytes(req.policyHashHex),

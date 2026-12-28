@@ -2,7 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { once } from "node:events";
 import { request } from "node:http";
-import { HttpError, RateLimiter, Router, Semaphore, badRequest, clientIp } from "../src/index.js";
+import bs58 from "bs58";
+import { HttpError, RateLimiter, Router, Semaphore, badRequest, clientIp, decodeBase58 } from "../src/index.js";
 import type { IncomingMessage } from "node:http";
 
 async function withRouter<T>(router: Router, fn: (base: string) => Promise<T>): Promise<T> {
@@ -129,6 +130,24 @@ describe("router", () => {
       });
       expect(status).toBe(413);
     });
+  });
+});
+
+describe("base58 input", () => {
+  it("accepts exactly the wanted number of bytes, and refuses longer text before decoding it", () => {
+    for (const size of [32, 64]) {
+      for (const fill of [0, 1, 255]) {
+        const bytes = new Uint8Array(size).fill(fill);
+        expect(decodeBase58(bs58.encode(bytes), size)).toEqual(bytes);
+      }
+      for (const wrong of [size - 1, size + 1]) expect(() => decodeBase58(bs58.encode(new Uint8Array(wrong).fill(255)), size)).toThrow("invalid base58 value");
+    }
+    for (const value of [undefined, null, 5, {}, "", "0OIl", "z".repeat(44)]) expect(() => decodeBase58(value, 32)).toThrow("invalid base58 value");
+    const decode = vi.spyOn(bs58, "decode");
+    try {
+      for (const [length, size] of [[45, 32], [60_000, 32], [89, 64]] as const) expect(() => decodeBase58("z".repeat(length), size)).toThrow("invalid base58 value");
+      expect(decode).not.toHaveBeenCalled();
+    } finally { decode.mockRestore(); }
   });
 });
 

@@ -1,7 +1,7 @@
 /** Funding must bind the real chain, complete accounts and exact deposit instructions. */
 import { describe, expect, it, vi } from "vitest";
 import { once } from "node:events";
-import { Connection, Keypair, SystemProgram, Transaction } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { POCKET, POCKET_ACCOUNT_SIZE, TOKEN, ataAddress, pocketPda } from "@ghostlink/service-kit";
 import { createHash } from "node:crypto";
 import { buildServer } from "../src/server.js";
@@ -67,6 +67,22 @@ describe("Actions deposit boundary", () => {
       expect((await post(base)).status).toBe(503);
     }, f);
   });
+  it("refuses an over-long account or mint without decoding it", async () => {
+    // Base58 decoding is quadratic: this is what decoding the same text once costs on this machine.
+    const long = "z".repeat(40_000), started = performance.now();
+    expect(() => new PublicKey(long)).toThrow();
+    const decoding = performance.now() - started, f = fixture();
+    await withServer(async base => {
+      const sent = performance.now(), response = await post(base, "amount=1", { account: long });
+      expect(response.status).toBe(400); expect(await response.json()).toEqual({ message: "account must be a base58 public key" });
+      expect(performance.now() - sent).toBeLessThan(decoding / 2);
+      for (const value of [long.slice(0, 12_000), "1".repeat(45), "", "0OIl"]) {
+        const refused = await post(base, `mint=${value}&rawAmount=1`);
+        expect(refused.status).toBe(400); expect(await refused.json()).toEqual({ message: "mint must be a base58 public key" });
+      }
+      expect(f.connection.getMultipleAccountsInfoAndContext).not.toHaveBeenCalled();
+    }, f);
+  }, 30_000);
   it("rejects missing/public deployment identity and untrusted metadata origins before RPC", () => {
     const f = fixture(), deps = { connection: f.connection as unknown as Connection, baseUrl: "https://actions.test", genesisHash };
     for (const genesis of [undefined, "not-a-chain", "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"]) {

@@ -1,12 +1,12 @@
 /** PolicyDto (JSON wire shape) -> the byte-level policy the kit encodes. */
-import bs58 from "bs58";
 import { hexToBytes, type Policy, type PolicyDto } from "@ghostlink/common";
-import { badRequest, BorshWriter, writePolicy } from "@ghostlink/service-kit";
+import { badRequest, BorshWriter, decodeBase58, writePolicy } from "@ghostlink/service-kit";
 
 export function policyFromDtoBytes(d: PolicyDto): Policy {
   try {
     if (!d || !Array.isArray(d.allowedOutMints) || d.allowedOutMints.length > 8 ||
       !Array.isArray(d.oracleFeeds) || d.oracleFeeds.length > 8 ||
+      (d.speculative && (!Array.isArray(d.speculative.baseMints) || d.speculative.baseMints.length > 4)) ||
       !Number.isInteger(d.maxSlippageBps) || d.maxSlippageBps < 0 || d.maxSlippageBps > 10_000) {
       throw new Error("invalid policy limits");
     }
@@ -20,12 +20,12 @@ export function policyFromDtoBytes(d: PolicyDto): Policy {
       bigActionThresholdUsdE6: BigInt(d.bigActionThresholdUsdE6),
       noOracleCapUsdE6: BigInt(d.noOracleCapUsdE6),
       sessionMaxSlots: BigInt(d.sessionMaxSlots),
-      allowedOutMints: d.allowedOutMints.map((m) => bs58.decode(m)),
+      allowedOutMints: d.allowedOutMints.map((m) => decodeBase58(m, 32)),
       speculative: d.speculative && { dailyBuyCapUsdE6: BigInt(d.speculative.dailyBuyCapUsdE6),
         maxCostExposureUsdE6: BigInt(d.speculative.maxCostExposureUsdE6),
-        maxPositions: d.speculative.maxPositions, baseMints: d.speculative.baseMints.map(m => bs58.decode(m)) },
+        maxPositions: d.speculative.maxPositions, baseMints: d.speculative.baseMints.map(m => decodeBase58(m, 32)) },
       oracleFeeds: d.oracleFeeds.map((f) => ({
-        mint: bs58.decode(f.mint),
+        mint: decodeBase58(f.mint, 32),
         feedId: hexToBytes(f.feedIdHex),
         decimals: f.decimals,
       })),

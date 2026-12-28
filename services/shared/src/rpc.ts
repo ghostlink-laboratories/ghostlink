@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync, statSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { Connection, type Commitment, type FetchFn, type TransactionConfirmationStrategy } from "@solana/web3.js";
-import bs58 from "bs58";
+import { decodeBase58 } from "./http.js";
 
 type Level = "processed" | "confirmed" | "finalized";
 type Reason = "transport" | "timeout" | "http" | "malformed" | "genesis" | "stale" | "unhealthy";
@@ -68,9 +68,7 @@ function bounded(value: number | undefined, fallback: number, min: number, max: 
  */
 export function createRpcPool(options: RpcPoolOptions) {
   const approvedGenesis = options.genesisHash;
-  let genesis: Uint8Array;
-  try { genesis = bs58.decode(options.genesisHash); } catch { throw new Error("Invalid approved RPC genesis"); }
-  if (genesis.length !== 32) throw new Error("Invalid approved RPC genesis");
+  try { decodeBase58(options.genesisHash, 32); } catch { throw new Error("Invalid approved RPC genesis"); }
   if (!Array.isArray(options.endpoints) || options.endpoints.length < 1 || options.endpoints.length > 4) throw new Error("RPC pool requires 1..4 endpoints");
   const endpoints = options.endpoints.map(endpoint => {
     let url: URL;
@@ -210,7 +208,7 @@ export function createRpcPool(options: RpcPoolOptions) {
   async function confirm(strategy: TransactionConfirmationStrategy | string, requested?: Commitment) {
     if (typeof strategy !== "string" && (!("lastValidBlockHeight" in strategy) || !slotNumber(strategy.lastValidBlockHeight))) throw new RpcPoolError("unsupported");
     const signature = typeof strategy === "string" ? strategy : strategy.signature;
-    try { if (bs58.decode(signature).length !== 64) throw new Error(); } catch { throw new RpcPoolError("unsupported"); }
+    try { decodeBase58(signature, 64); } catch { throw new RpcPoolError("unsupported"); }
     const desired = level(requested ?? commitment);
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), confirmMs);

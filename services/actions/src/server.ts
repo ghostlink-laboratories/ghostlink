@@ -18,6 +18,7 @@ import {
   HttpError,
   RateLimiter,
   clientIp,
+  decodeBase58,
   badRequest,
   pocketPda,
 } from "@ghostlink/service-kit";
@@ -120,12 +121,12 @@ export function buildServer(deps: ActionsDeps): Server & { operations: ActionsOp
       if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("account required");
       const account = (body as { account?: unknown }).account;
       let user: PublicKey;
-      try { if (typeof account !== "string") throw new Error(); user = new PublicKey(account); }
+      try { user = new PublicKey(decodeBase58(account, 32)); }
       catch { throw badRequest("account must be a base58 public key"); }
       for (const name of ["mint", "rawAmount", "amount"]) if (query.getAll(name).length > 1) throw badRequest("duplicate deposit parameter");
       let mint: PublicKey | undefined;
       if (query.has("mint")) {
-        try { mint = new PublicKey(query.get("mint")!); } catch { throw badRequest("mint must be a base58 public key"); }
+        try { mint = new PublicKey(decodeBase58(query.get("mint"), 32)); } catch { throw badRequest("mint must be a base58 public key"); }
         if (query.has("amount")) throw badRequest("token deposits require rawAmount only");
       } else if (query.has("rawAmount")) throw badRequest("rawAmount requires a mint");
       const amount = mint ? parseRawAmount(query.get("rawAmount")) : parseSolAmount(query.get("amount"));
