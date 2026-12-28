@@ -7,7 +7,7 @@ export const TREE_DEPTH = 26;
 export const ROOT_HISTORY_SIZE = 128;
 
 /**
- * Width of a root-history bucket in slots (about a minute). Each tree keeps
+ * Width of a root-history bucket in slots (about half a minute). Each tree keeps
  * one root per bucket, its last, so the ring spans at least
  * ROOT_HISTORY_SIZE buckets however busy the tree is. Prove against the root
  * of a bucket that has ended: the newest entry can still be overwritten.

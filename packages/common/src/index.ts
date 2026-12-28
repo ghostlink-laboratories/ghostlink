@@ -13,3 +13,4 @@ export * from "./consent.js";
 export * from "./deployment.js";
 export * from "./relayer.js";
 export * from "./claim.js";
+export * from "./time.js";
