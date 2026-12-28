@@ -32,6 +32,28 @@ export class IncrementalTree {
     this._root = this.zeros[depth]!;
   }
 
+  /**
+   * The tree `leaves` would give when appended one by one, with each node hashed once: about one hash
+   * a leaf instead of one a level. `whileWorking` is called now and then, for work that must go on
+   * during a long build.
+   */
+  static fromLeaves(leaves: readonly FieldElement[], depth: number = TREE_DEPTH, whileWorking?: () => void): IncrementalTree {
+    const tree = new IncrementalTree(depth);
+    if (leaves.length > 2 ** depth) throw new Error("tree is full");
+    if (!leaves.length) return tree;
+    let nodes = tree.levels[0] = [...leaves], hashes = 0;
+    for (let level = 0; level < depth; level++) {
+      const above: FieldElement[] = [];
+      for (let i = 0; i < nodes.length; i += 2) {
+        if (hashes++ % 256 === 0) whileWorking?.();
+        above.push(merkleNode(nodes[i]!, nodes[i + 1] ?? tree.zeros[level]!));
+      }
+      nodes = tree.levels[level + 1] = above;
+    }
+    tree._root = nodes[0]!;
+    return tree;
+  }
+
   get root(): FieldElement {
     return this._root;
   }

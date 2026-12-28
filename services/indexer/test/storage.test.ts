@@ -1,5 +1,5 @@
 /** The derived state on disk: added to rather than rewritten, bound to its database, and refused when it is not whole. */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,12 +59,24 @@ describe("incremental state", () => {
     // And it goes on from there.
     apply(again, restored, [{ signature: "F", slot: 900, events: [p.registered(900), p.opened("one", 99n)] }]); expect(restored.registryLeaves).toHaveLength(3); expect(again.snapshot().pockets!.one).toMatchObject({ revoked: false, sessionExpirySlot: "99" });
   });
+  it("serves the same roots and paths after a restart as before it, over more buckets than the program keeps", () => {
+    const store = new IndexerStore(), p = programs(), restored = new IndexerStore(), slots = Array.from({ length: 180 }, (_, n) => 150 * n + n % 150);
+    for (const slot of slots) { store.apply(p.registered(slot)); if (slot % 4 === 0) store.apply(p.snapshot(slot, 1n)); } store.advance(150 * 178);
+    restored.restore(structuredClone(store.snapshot())); restored.advance(150 * 178);
+    const served = (s: IndexerStore) => (["registry", "census"] as const).map(kind => ({ size: s.completedSize(kind), root: s.completedRoot(kind), before: s.completeBeforeSlot(kind), recent: s.recentRoots(kind),
+      through: [0, 149, 5000, 20_000, 150 * 178, 150 * 180].map(slot => s.rootThrough(kind, slot)), paths: [0, 7, 40].map(index => s.completedPath(kind, index)) }));
+    expect(served(restored)).toEqual(served(store)); expect(store.recentRoots("registry")).toHaveLength(127);
+    const next = [p.registered(150 * 180), p.snapshot(150 * 181, 2n)]; for (const s of [store, restored]) { for (const event of next) s.apply(event); s.advance(150 * 183); }
+    expect(served(restored)).toEqual(served(store)); expect(restored.registry).toEqual(store.registry);
+    const wrong = structuredClone(store.snapshot()); wrong.registrySlots![5] = 1; expect(() => new IndexerStore().restore(wrong)).toThrow(/slot regressed/);
+  }, 20_000);
   it("keeps ownership while a long history is read back into the trees", async () => {
     const w = world(), c = chain(); for (let n = 0; n < 128; n++) c.registered(`R${n}`, 1 + Math.floor(n / 2));
     const first = w.open(); await c.start({ database: first }).tick(); c.matches(); first.close();
-    // Every leaf takes a second here, so reading them back takes longer than the 90-second lease.
-    const restored = new IndexerStore(), open = () => new IndexerDatabase(w.path, w.key, w.scope, () => restored.registryLeaves.length * 1000), db = open(); cleanup.push(() => db.close());
-    const poller = c.start({ database: db }, restored); expect(restored.registry.root).toBe(c.registry.root); expect(open).toThrow(/already owned/); await poller.tick(); expect(poller.status).toMatchObject({ catchingUp: false, lastError: null });
+    // Reading back takes longer than the 90-second lease here: a minute passes each time the work looks up.
+    let now = 0; const restored = new IndexerStore(), open = () => new IndexerDatabase(w.path, w.key, w.scope, () => now), db = open(); cleanup.push(() => db.close());
+    const keep = db.keepLease.bind(db); const kept = vi.spyOn(db, "keepLease").mockImplementation(() => { now += 60_000; keep(); });
+    const poller = c.start({ database: db }, restored); expect(kept.mock.calls.length).toBeGreaterThan(1); expect(restored.registry.root).toBe(c.registry.root); expect(open).toThrow(/already owned/); await poller.tick(); expect(poller.status).toMatchObject({ catchingUp: false, lastError: null });
   });
   it("writes only what a transaction adds, however large the state is", () => {
     const w = world(), db = w.open(), store = new IndexerStore(), p = programs();

@@ -140,6 +140,27 @@ describe("merkle tree", () => {
     expect(() => tree.pathAt(3, 3)).toThrow(/no such leaf/);
     expect(() => tree.rootAt(leaves.length + 1)).toThrow(/size/);
   });
+  it("builds the same tree in bulk as leaf by leaf", () => {
+    const one = new IncrementalTree(), leaves = Array.from({ length: 130 }, (_, i) => BigInt(i * i + 7));
+    for (let size = 0; size <= leaves.length; size++) {
+      if (size) one.append(leaves[size - 1]!);
+      if (![0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 130].includes(size)) continue;
+      const bulk = IncrementalTree.fromLeaves(leaves.slice(0, size));
+      expect(bulk, `${size} leaves`).toEqual(one); // Every stored node, not only the root.
+      expect(bulk.root).toBe(one.root); expect(bulk.nextIndex).toBe(size);
+      for (let i = 0; i < size; i++) expect(bulk.path(i)).toEqual(one.path(i));
+      // It takes further leaves and answers for older sizes like the other.
+      expect(bulk.rootAfterAppend(99n)).toBe(one.rootAfterAppend(99n));
+      if (size > 1) expect(bulk.pathAt(0, size - 1)).toEqual(one.pathAt(0, size - 1));
+      bulk.append(99n); expect(bulk.nextIndex).toBe(size + 1);
+    }
+  });
+  it("fills a small tree in bulk, refuses one leaf too many and leaves the caller's array alone", () => {
+    const leaves = [1n, 2n, 3n, 4n], full = IncrementalTree.fromLeaves(leaves, 2), one = new IncrementalTree(2); for (const leaf of leaves) one.append(leaf);
+    expect(full).toEqual(one); expect(() => full.append(5n)).toThrow(/full/); expect(() => IncrementalTree.fromLeaves([...leaves, 5n], 2)).toThrow(/full/);
+    const partial = IncrementalTree.fromLeaves(leaves, 3); partial.append(5n); expect(leaves).toEqual([1n, 2n, 3n, 4n]);
+    let calls = 0; IncrementalTree.fromLeaves(Array.from({ length: 600 }, () => 1n), 10, () => { calls++; }); expect(calls).toBeGreaterThan(1);
+  });
   it("places slots in 150-slot root buckets", () => {
     expect(ROOT_BUCKET_SLOTS).toBe(150);
     expect([0, 149, 150, 299, 300].map(slot => rootBucket(slot))).toEqual([0, 0, 1, 1, 2]);

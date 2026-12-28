@@ -364,7 +364,7 @@ export class IndexerStore {
       cursors: Object.fromEntries(this.cursors), processedTransactions: [...this.processedTransactions] };
   }
 
-  /** Hashes every leaf again, which can take minutes; `whileWorking` is called throughout. */
+  /** Hashes both trees again, which takes seconds for a long history; `whileWorking` is called throughout. */
   restore(snap: Snapshot, whileWorking?: () => void): void {
     // State from before root-history buckets has no leaf slots: rebuild it from chain history.
     if (!Array.isArray(snap.registrySlots) || !Array.isArray(snap.censusSlots) || !snap.completeBefore ||
@@ -372,18 +372,23 @@ export class IndexerStore {
       snap.registrySlots.length !== snap.registryLeaves.length || snap.censusSlots.length !== snap.censusLeaves.length) {
       throw new Error("indexer snapshot lacks root-bucket slots; rebuild it from chain history");
     }
-    this.registry = new IncrementalTree(); this.census = new IncrementalTree(); this.frontiers = {};
-    this.registryLeaves = []; this.censusLeaves = []; this.registrySlots = []; this.censusSlots = [];
+    this.frontiers = {};
+    this.registryLeaves = [...snap.registryLeaves]; this.censusLeaves = [...snap.censusLeaves];
+    this.registrySlots = [...snap.registrySlots]; this.censusSlots = [...snap.censusSlots];
     this.buckets = { registry: [], census: [] }; this.completed = { registry: 0, census: 0 };
     this.completeBefore = { registry: 0, census: 0 };
     for (const kind of ["registry", "census"] as const) {
       const leaves = kind === "registry" ? snap.registryLeaves : snap.censusLeaves;
       const slots = kind === "registry" ? snap.registrySlots : snap.censusSlots;
-      leaves.forEach((leaf, i) => {
-        if (i % 64 === 0) whileWorking?.();
-        if (slotValue(slots[i]!) < (this.lastSlot(kind) ?? 0)) throw new TreeMismatchError(`${kind} leaf slot regressed — refusing to diverge from the chain`);
-        this.recordLeaf(kind, leaf, slots[i]!);
+      const ends: Omit<BucketEnd, "root">[] = [];
+      slots.forEach((slot, i) => {
+        if (slotValue(slot) < (slots[i - 1] ?? 0)) throw new TreeMismatchError(`${kind} leaf slot regressed — refusing to diverge from the chain`);
+        const bucket = rootBucket(slot), last = ends[ends.length - 1];
+        if (last?.bucket === bucket) last.size = i + 1; else ends.push({ bucket, size: i + 1 });
       });
+      const tree = this[kind] = IncrementalTree.fromLeaves(leaves.map(leaf => BigInt(leaf)), undefined, whileWorking);
+      this.buckets[kind] = ends.slice(-ROOT_HISTORY_SIZE).map(end => ({ ...end, root: tree.rootAt(end.size) }));
+      if (!this.withheld && ends.length) this.completeBefore[kind] = ends[ends.length - 1]!.bucket * ROOT_BUCKET_SLOTS; // As recordLeaf does.
       this.completeBefore[kind] = Math.max(this.completeBefore[kind], slotValue(snap.completeBefore[kind]));
     }
     this.bindings = new Map(Object.entries(snap.bindings)); this.latestCensus = new Map(Object.entries(snap.census));
