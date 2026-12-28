@@ -44,6 +44,28 @@ export async function revokePocket(params: OwnerActionParams): Promise<string> {
   return receipt.signature ?? "";
 }
 
+/** What the pocket screen shows after an owner action. */
+export interface OwnerActionResult {
+  message: string;
+  /** The pocket as the chain has it now; null when it could not be read again. */
+  view: PocketView | null;
+}
+
+/**
+ * Runs an owner action, then reads the pocket again. The confirmation comes
+ * back together with the new state, so the screen never replaces one with
+ * the other; and a failed second read does not hide an action that is done.
+ */
+export async function ownerActionThenLook(kind: "revoke" | "sweep", params: OwnerActionParams & { mints: readonly string[] }): Promise<OwnerActionResult> {
+  const signature = kind === "revoke" ? await revokePocket(params) : await sweepPocket(params);
+  const done = `${kind === "revoke" ? "Session ended" : "Funds sent home"}. Confirmed: ${signature}`;
+  try {
+    return { message: done, view: await lookupPocket(params.client, params.identity, params.origin) };
+  } catch {
+    return { message: `${done}. The pocket could not be read again; look it up to see its new state.`, view: null };
+  }
+}
+
 /**
  * Returns the pocket's surplus SOL and the full balance of each named
  * token's pocket account to the home stored on chain. At most two mints

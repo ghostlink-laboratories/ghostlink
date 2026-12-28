@@ -8,10 +8,10 @@ import { useEffect, useState } from "react";
 import { IndexerRequestError, WitnessPendingError, webDomainStore } from "@ghostlink/sdk";
 import { pk, toBase58 } from "@ghostlink/common";
 import { NATIVE_MINT, snapshotFor } from "../lib/approve";
-import { lookupPocket, revokePocket, sweepPocket, type PocketView } from "../lib/owner";
+import { lookupPocket, ownerActionThenLook, type PocketView } from "../lib/owner";
 import { s } from "../lib/styles";
 import { useIdentity } from "./identity";
-import { Button, Frame, WalletPanel } from "./ui";
+import { Button, Frame, PASSKEY_WARNING, WalletPanel } from "./ui";
 
 const VISITED = "identity-app:visited-origins";
 
@@ -32,8 +32,8 @@ export function Home() {
   );
 }
 
-function Registration() {
-  const { client, wallet, identity, run } = useIdentity();
+export function Registration() {
+  const { client, wallet, identity, run, registered, setRegistered, confirmPasskey } = useIdentity();
   const [status, setStatus] = useState<string>("Not checked yet.");
   const check = () => run("Checking the registry…", async () => {
     const gl = await client();
@@ -41,17 +41,22 @@ function Registration() {
       await gl.witness({ identity: identity!, wallet: wallet!.publicKey });
       setStatus("Registered. Sites can ask you to sign in.");
     } catch (e) {
-      if (e instanceof WitnessPendingError) setStatus("Registered. It can be used in about a minute.");
+      if (e instanceof WitnessPendingError) setStatus("Registered. It can be used within a minute.");
       else if (e instanceof IndexerRequestError && e.status === 404) setStatus("Not registered (or registered moments ago and not indexed yet).");
       else throw e;
     }
   });
   // Check once on mount; the button checks again.
   useEffect(() => { void check(); }, []);
-  const register = () => run("Registering: the wallet signs the registration message once; the relayer pays…", async () => {
+  const register = () => run(`Registering: ${identity!.withFactor ? "your passkey is asked once more, then " : ""}the wallet signs the registration message once; the relayer pays…`, async () => {
+    // A registration is for ever, so check first that the passkey can open this identity again.
+    if (identity!.withFactor && !await confirmPasskey()) {
+      throw new Error("The passkey gave another answer than before, so it could not open this identity again. Nothing was registered.");
+    }
     const gl = await client();
     await gl.register({ identity: identity!, wallet: wallet!.publicKey, signMessage: wallet!.signer.signMessage });
-    setStatus("Registered. It can be used in about a minute.");
+    setRegistered(identity!.commitment);
+    setStatus("Registered. It can be used within a minute.");
   });
   return (
     <section style={s.section} aria-labelledby="reg-heading">
@@ -60,6 +65,10 @@ function Registration() {
       <p style={s.muted}>The relayer pays the fee, but registers only wallets that hold a little SOL.
         A wallet can register exactly one identity, once. Registration publishes a commitment to your
         identity next to your wallet address; it reveals nothing about which sites you use.</p>
+      {registered === null && (identity!.withFactor
+        ? <p style={s.note}>{PASSKEY_WARNING}</p>
+        : <p style={s.note}>No passkey protects this identity: whoever gets your wallet to sign the identity message can use it.
+            To choose a passkey, lock the identity above before you register. It cannot be added later.</p>)}
       <div style={s.row}>
         {!status.startsWith("Registered") && <Button onClick={() => void register()}>Register this identity</Button>}
         <Button secondary onClick={() => void check()}>Check again</Button>
@@ -68,7 +77,7 @@ function Registration() {
   );
 }
 
-function Snapshot() {
+export function Snapshot() {
   const { client, wallet, run } = useIdentity();
   const [mint, setMint] = useState(NATIVE_MINT);
   const [done, setDone] = useState<string | null>(null);
@@ -77,13 +86,14 @@ function Snapshot() {
     const mintBytes = pk(mint.trim());
     if (mintBytes.length !== 32) throw new Error("not a mint address");
     await gl.snapshot(snapshotFor(wallet!.publicKey, mintBytes));
-    setDone(`Snapshot of ${mint === NATIVE_MINT ? "SOL" : mint} recorded. Sites can check it in about a minute.`);
+    setDone(`Snapshot of ${mint === NATIVE_MINT ? "SOL" : mint} recorded. It can be proved within a minute.`);
   });
   return (
     <section style={s.section} aria-labelledby="snap-heading">
       <h2 id="snap-heading" style={s.h2}>Holdings snapshots</h2>
       <p style={s.muted}>Some sites ask you to prove you hold a token. A snapshot records your wallet&apos;s balance of
-        one token now; proofs then show &quot;at least this much&quot; without your address or exact balance.</p>
+        one token now; proofs then show &quot;at least this much&quot; without your address or exact balance. The snapshot
+        itself is public: anyone can see that this wallet took one and the balance in it.</p>
       <label style={s.label} htmlFor="mint">Token mint</label>
       <input id="mint" style={s.input} value={mint} onChange={(e) => setMint(e.target.value)} spellCheck={false} autoComplete="off" />
       <p style={s.muted}>{NATIVE_MINT} means native SOL.</p>
@@ -95,7 +105,7 @@ function Snapshot() {
   );
 }
 
-function Pockets() {
+export function Pockets() {
   const { config, client, wallet, identity, run } = useIdentity();
   const [origins, setOrigins] = useState<string[]>([]);
   const [origin, setOrigin] = useState("");
@@ -104,9 +114,9 @@ function Pockets() {
   const [result, setResult] = useState<string | null>(null);
   useEffect(() => { setOrigins(webDomainStore(VISITED).load()); }, []);
 
-  const look = (o = origin) => run("Looking up the pocket…", async () => {
+  const look = () => run("Looking up the pocket…", async () => {
     setResult(null);
-    setView(await lookupPocket(await client(), identity!, o.trim()));
+    setView(await lookupPocket(await client(), identity!, origin.trim()));
   });
   const act = (kind: "revoke" | "sweep") => {
     if (!view) return;
@@ -114,19 +124,21 @@ function Pockets() {
       ? `End the session at ${view.origin} now? Any app or bot using it stops at once.`
       : `Send every balance in this pocket to its recovery home ${view.state ? toBase58(view.state.home) : ""}?`;
     if (!window.confirm(text)) return;
+    setResult(null);
     void run(kind === "revoke" ? "Proving the revoke on this device…" : "Proving the sweep on this device…", async () => {
-      const params = { client: await client(), identity: identity!, wallet: wallet!.publicKey, origin: view.origin };
-      const signature = kind === "revoke" ? await revokePocket(params)
-        : await sweepPocket({ ...params, mints: mints.split(/[\s,]+/).filter(Boolean) });
-      setResult(`Confirmed: ${signature}`);
-      await look(view.origin);
+      const done = await ownerActionThenLook(kind, { client: await client(), identity: identity!, wallet: wallet!.publicKey,
+        origin: view.origin, mints: mints.split(/[\s,]+/).filter(Boolean) });
+      if (done.view) setView(done.view);
+      setResult(done.message);
     });
   };
 
   return (
     <section style={s.section} aria-labelledby="pocket-heading">
       <h2 id="pocket-heading" style={s.h2}>Your pocket at a site</h2>
-      <p style={s.muted}>A site or bot you approved may hold a spending pocket for you. Look it up by the site&apos;s address.</p>
+      <p style={s.muted}>A site or bot you approved may hold a spending pocket for you. Look it up by the site&apos;s address.
+        A pocket&apos;s record is public and shows your ID at that site next to the home address its funds return to, so
+        anyone can connect the two. A home address used for nothing else gives the least away.</p>
       <label style={s.label} htmlFor="origin">Site address</label>
       <input id="origin" style={s.input} list="visited" placeholder="https://app.example.com" value={origin}
         onChange={(e) => setOrigin(e.target.value)} spellCheck={false} autoComplete="off" />

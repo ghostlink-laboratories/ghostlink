@@ -1,0 +1,254 @@
+/** The screens, driven through their buttons: what each one does, shows, and sends to a site. */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ARM_DELAY_MS } from "../lib/arming";
+import { button, find, mount, render, settle, text } from "./hooks";
+import { config, derive, pageContext, secrets, wallet } from "./context";
+
+vi.mock("react", async (original) => (await import("./hooks")).withHooks(await original()));
+
+const { HANDOFF_FAILURE_TEXT, HANDOFF_PROTOCOL, HANDOFF_VERSION, IndexerRequestError, OwnerActionUnconfirmedError } = await import("@ghostlink/sdk");
+const { bytesToHex } = await import("@ghostlink/common");
+const { ed25519 } = await import("@noble/curves/ed25519");
+const { Handoff } = await import("../components/handoff");
+const { Pockets, Registration } = await import("../components/home");
+const { Unlock } = await import("../components/ui");
+
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+const flat = (tree: Parameters<typeof text>[0]) => text(tree).replace(/\s+/g, " ").trim();
+const SITE = "https://app.example.com";
+
+describe("the sign-in window", () => {
+  let sent: { message: Record<string, unknown>; to: string }[];
+  let ask: (claim?: Record<string, string>) => void;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    sent = [];
+    const listeners = new Map<string, Set<(event: unknown) => void>>();
+    const opener = { closed: false, postMessage: (message: Record<string, unknown>, to: string) => { sent.push({ message: structuredClone(message), to }); } };
+    const page = {
+      opener, location: { origin: "https://id.example.com", host: "id.example.com" }, localStorage: { getItem: () => null, setItem: () => undefined },
+      addEventListener: (type: string, f: (event: unknown) => void) => { listeners.set(type, (listeners.get(type) ?? new Set()).add(f)); },
+      removeEventListener: (type: string, f: (event: unknown) => void) => { listeners.get(type)?.delete(f); },
+    };
+    vi.stubGlobal("window", page);
+    vi.stubGlobal("localStorage", page.localStorage);
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => true }));
+    const key = ed25519.getPublicKey(new Uint8Array(32).fill(4));
+    ask = (claim) => {
+      for (const f of [...listeners.get("message") ?? []]) f({ source: opener, origin: SITE, data: { protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION,
+        type: "login-request", id: "ab".repeat(32), request: { sessionKeyHex: bytesToHex(key), sessionSlots: "9000", ...(claim ? { claim } : {}) } } });
+    };
+  });
+
+  /** Opens the window with a request on screen and Approve ready; every lookup the client makes fails with `error`. */
+  async function open(error: unknown, claim?: Record<string, string>) {
+    const client = { config: {}, slotLengthMs: async () => 200, witness: vi.fn(async () => { throw error; }), currentSlot: async () => 1_000n };
+    mount(pageContext({ identity: await derive(), registered: 1n, client: vi.fn(async () => client as never) }));
+    const show = () => render(Handoff);
+    show();
+    ask(claim);
+    show();
+    await settle();
+    show();
+    vi.advanceTimersByTime(ARM_DELAY_MS);
+    return { show, client };
+  }
+
+  it("keeps Approve inactive for a second after the request can be read", async () => {
+    const { show, client } = await open(new Error("unused"));
+    mount(pageContext({ identity: await derive(), registered: 1n, client: vi.fn(async () => client as never) }));
+    show(); ask(); show(); await settle(); show();
+    const approve = () => button(show(), "Approve and sign in to app.example.com");
+    expect(approve().props["aria-disabled"]).toBe(true);
+    approve().props.onClick!();
+    await settle();
+    expect(client.witness).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(ARM_DELAY_MS);
+    expect(approve().props["aria-disabled"]).toBe(false);
+    approve().props.onClick!();
+    await settle();
+    expect(client.witness).toHaveBeenCalledOnce();
+  });
+
+  const failures: [string, unknown, "not_completed" | "unavailable"][] = [
+    ["no registration", new IndexerRequestError(`/registry/binding/${wallet.address}`, 404, `no binding for ${wallet.address}`), "not_completed"],
+    ["a busy indexer", new IndexerRequestError(`/registry/binding/${wallet.address}`, 503, `https://indexer.test is scanning ${wallet.address}`), "unavailable"],
+    ["a lost connection", new TypeError(`fetch failed: https://indexer.test/registry/binding/${wallet.address}`), "unavailable"],
+    ["an unexpected error", new Error(`cannot read https://indexer.test/census/${wallet.address}`), "not_completed"],
+  ];
+  it.each(failures)("tells the site one fixed sentence when the user gives up after %s", async (_name, error, code) => {
+    const { show } = await open(error);
+    button(show(), "Approve and sign in").props.onClick!();
+    await settle();
+    // Nothing goes out by itself: the user may try again.
+    expect(sent.filter(({ message }) => message.type !== "ready")).toEqual([]);
+    expect(find(show(), (p) => p.role === "alert")).toBeDefined();
+    button(show(), "Give up").props.onClick!();
+    const [answer, ...more] = sent.filter(({ message }) => message.type !== "ready");
+    expect(more).toEqual([]);
+    expect(answer).toEqual({ to: SITE, message: { protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, id: "ab".repeat(32),
+      type: "login-error", code, message: HANDOFF_FAILURE_TEXT[code] } });
+    for (const secret of secrets) expect(JSON.stringify(answer!.message)).not.toContain(secret);
+    expect(flat(show())).toContain(code === "unavailable" ? "was told that a service this sign-in needs is not available" : "was told that the sign-in was not completed. It was not told why");
+  });
+
+  it("refuses a request that would single the user out, and shows that it did", async () => {
+    const { show, client } = await open(new Error("unused"), { mint: wallet.address, threshold: "0", maxAgeSlots: "9000" });
+    expect(sent.at(-1)).toMatchObject({ to: SITE, message: { type: "login-error", code: "request_refused" } });
+    expect(flat(show())).toMatch(/https:\/\/app\.example\.com asked for: a balance check.*Nothing about you was sent/);
+    expect(client.witness).not.toHaveBeenCalled();
+  });
+
+  it("answers a decline without asking anyone about the wallet", async () => {
+    const { show, client } = await open(new Error("unused"));
+    button(show(), "Decline").props.onClick!();
+    expect(flat(show())).toContain("was told that you declined");
+    expect(client.witness).not.toHaveBeenCalled();
+    expect(JSON.stringify(sent.at(-1)!.message)).not.toContain(wallet.address);
+  });
+});
+
+describe("the pocket screen", () => {
+  const home = new Uint8Array(32).fill(8), pocketAddress = new Uint8Array(32).fill(6);
+  const state = (expiry: bigint) => ({ home, sessionExpirySlot: expiry, policy: { dailyCapUsdE6: 50_000_000n }, pending: null });
+
+  async function pockets(result: () => Promise<{ signature: string }>, reread: () => Promise<unknown> = async () => state(0n)) {
+    const identity = await derive();
+    let acted = false;
+    const site = { origin: () => SITE, pocketState: vi.fn(async () => acted ? reread() : state(900n)),
+      proveOwnerAction: vi.fn(async ({ action }: { action: string }) => ({ action, pocket: pocketAddress })),
+      submitOwnerAction: vi.fn(async (_a: unknown, _o?: { tokenPairs: { mint: Uint8Array }[] }) => { acted = true; return result(); }) };
+    const client = { deployment: config.deployment, witness: vi.fn(async () => "witness"), forOrigin: vi.fn(() => site) };
+    const page = pageContext({ identity, client: vi.fn(async () => client as never) });
+    const confirm = vi.fn((_text: string) => true);
+    vi.stubGlobal("window", { confirm });
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => undefined });
+    mount(page);
+    const show = () => render(Pockets);
+    const type = (id: string, value: string) => (find(show(), (p) => p.id === id)!.props.onChange as (e: unknown) => void)({ target: { value } });
+    show();
+    type("origin", ` ${SITE} `);
+    const look = button(show(), "Look up");
+    look.props.onClick!();
+    await settle();
+    return { show, type, site, client, confirm, page };
+  }
+
+  it("shows the confirmation and the pocket's new state together after a revoke", async () => {
+    const t = await pockets(async () => ({ signature: "SIG-1" }));
+    expect(flat(t.show())).toContain("expires at slot 900");
+    button(t.show(), "Revoke session").props.onClick!();
+    await settle();
+    expect(t.confirm.mock.calls[0]![0]).toContain(SITE);
+    expect(t.site.proveOwnerAction.mock.calls[0]![0]).toMatchObject({ action: "revoke", witness: "witness" });
+    expect(flat(t.show())).toContain("Session ended. Confirmed: SIG-1");
+    expect(flat(t.show())).toContain("none (revoked or never opened)");
+  });
+
+  it("keeps the confirmation when the pocket cannot be read again", async () => {
+    const t = await pockets(async () => ({ signature: "SIG-2" }), async () => { throw new Error("RPC down"); });
+    button(t.show(), "Sweep funds home").props.onClick!();
+    await settle();
+    expect(flat(t.show())).toMatch(/Funds sent home\. Confirmed: SIG-2\. The pocket could not be read again/);
+    expect(t.page.errors).toEqual([]);
+  });
+
+  it("sweeps the named tokens, two at most, and never says confirmed for an action the chain does not show", async () => {
+    const t = await pockets(async () => { throw new OwnerActionUnconfirmedError("sweep", {} as never); });
+    const mint = (n: number) => wallet.address.slice(0, -1) + n;
+    t.type("mints", `${mint(1)}, ${mint(2)} ${mint(3)}`);
+    button(t.show(), "Sweep funds home").props.onClick!();
+    await settle();
+    expect(t.page.errors).toEqual([expect.stringContaining("at most two token mints")]);
+    expect(t.site.proveOwnerAction).not.toHaveBeenCalled();
+    t.type("mints", "");
+    button(t.show(), "Sweep funds home").props.onClick!();
+    await settle();
+    expect(t.page.errors[1]).toMatch(/chain does not show it/);
+    expect(flat(t.show())).not.toContain("Confirmed");
+  });
+
+  it("does nothing when the user does not confirm, and says that a pocket's record is public", async () => {
+    const t = await pockets(async () => ({ signature: "SIG-3" }));
+    t.confirm.mockReturnValue(false);
+    button(t.show(), "Revoke session").props.onClick!();
+    await settle();
+    expect(t.site.submitOwnerAction).not.toHaveBeenCalled();
+    expect(flat(t.show())).toContain("record is public and shows your ID at that site next to the home address");
+  });
+});
+
+describe("choosing a passkey", () => {
+  const unlock = (over: Parameters<typeof pageContext>[0], register = true) => {
+    const page = pageContext(over);
+    mount(page);
+    return { page, tree: render(() => Unlock({ register })) };
+  };
+  const withPasskeys = () => { vi.stubGlobal("navigator", { credentials: {} }); vi.stubGlobal("PublicKeyCredential", class {}); };
+
+  it("offers one before registration, with what losing it means", () => {
+    withPasskeys();
+    const { page, tree } = unlock({ registered: null });
+    expect(flat(tree)).toMatch(/cannot use your identity: it would need your passkey too/);
+    expect(flat(tree)).toMatch(/If you lose it, you lose this identity/);
+    button(tree, "Protect with a passkey").props.onClick!();
+    expect(page.unlock).toHaveBeenLastCalledWith("new-passkey");
+    button(tree, "Continue without a passkey").props.onClick!();
+    expect(page.unlock).toHaveBeenLastCalledWith("wallet");
+  });
+
+  it("never offers to create one for a registered wallet, or while that is unknown", () => {
+    withPasskeys();
+    for (const savedPasskey of [false, true]) {
+      const { page, tree } = unlock({ registered: 5n, savedPasskey });
+      expect(() => button(tree, "Protect with")).toThrow(/no button/);
+      button(tree, savedPasskey ? "Unlock with your passkey" : "I protected it with a passkey").props.onClick!();
+      expect(page.unlock).toHaveBeenLastCalledWith("passkey");
+    }
+    const { page, tree } = unlock({ registered: undefined });
+    expect(() => button(tree, "Unlock")).toThrow(/no button/);
+    button(tree, "Check again").props.onClick!();
+    expect(page.checkRegistered).toHaveBeenCalledOnce();
+  });
+
+  it("says so where there are no passkeys, and sends unregistered users of the sign-in window to the app first", () => {
+    const { tree } = unlock({ registered: null });
+    expect(flat(tree)).toContain("does not offer passkeys");
+    expect(() => button(tree, "Protect with")).toThrow(/no button/);
+    withPasskeys();
+    const popup = unlock({ registered: null }, false).tree;
+    expect(flat(popup)).toMatch(/has no identity yet\. Open Identity, register one there/);
+    expect(() => button(popup, "Continue without")).toThrow(/no button/);
+  });
+
+  it("checks the passkey once more before it registers, and registers nothing when it answers differently", async () => {
+    const register = vi.fn(async () => undefined);
+    const client = vi.fn(async () => ({ witness: async () => { throw new IndexerRequestError("/registry", 404, ""); }, register }) as never);
+    const start = async (page: ReturnType<typeof pageContext>) => {
+      mount(page); render(Registration); await settle();
+      return button(render(Registration), "Register this identity");
+    };
+    const identity = await derive(new Uint8Array(32).fill(5));
+    const failing = pageContext({ identity, registered: null, client, confirmPasskey: vi.fn(async () => false) });
+    (await start(failing)).props.onClick!();
+    await settle();
+    expect(register).not.toHaveBeenCalled();
+    expect(failing.errors).toEqual([expect.stringContaining("Nothing was registered")]);
+    expect(flat(render(Registration))).toMatch(/If you lose it, you lose this identity/);
+    const good = pageContext({ identity, registered: null, client });
+    (await start(good)).props.onClick!();
+    await settle();
+    expect(register).toHaveBeenCalledOnce();
+    expect(good.setRegistered).toHaveBeenCalledWith(identity.commitment);
+    // Without a passkey there is nothing to check, only a plain warning.
+    const plain = pageContext({ identity: await derive(), registered: null, client });
+    const press = await start(plain);
+    expect(flat(render(Registration))).toMatch(/No passkey protects this identity/);
+    press.props.onClick!();
+    await settle();
+    expect(plain.confirmPasskey).not.toHaveBeenCalled();
+    expect(register).toHaveBeenCalledTimes(2);
+  });
+});
