@@ -40,6 +40,27 @@ export function joinUrl(base: string, path: string): string {
   return `${base.slice(0, end)}${path}`;
 }
 
+/** True for this machine itself: localhost, *.localhost, 127.0.0.0/8 and [::1], as `URL.hostname` spells them. */
+export function isLoopbackHost(hostname: string): boolean {
+  return hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "[::1]" || /^127(\.[0-9]{1,3}){3}$/.test(hostname);
+}
+
+/**
+ * Refuses a service address that would send requests in the clear: over
+ * plain http anyone on the way can read a wallet lookup or answer with
+ * invented roots. https is required; http is accepted only for this machine.
+ * A path such as "/indexer" is accepted too: it is this page's own server.
+ * The error names `what`, not the address, which may hold an access key.
+ */
+export function assertSecureUrl(url: string, what: string): void {
+  if (typeof url === "string" && /^\/(?![/\\])/.test(url)) return;
+  let parsed: URL;
+  try { parsed = new URL(url); }
+  catch { throw new Error(`${what} must be a full https URL`); }
+  if (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))) return;
+  throw new Error(`${what} must use https; plain http is accepted only for localhost`);
+}
+
 function milliseconds(value: number | undefined, fallback: number, name: string, least: number): number {
   const v = value ?? fallback;
   if (typeof v !== "number" || !Number.isFinite(v) || v < least) throw new Error(`${name} must be a number of milliseconds of at least ${least}`);

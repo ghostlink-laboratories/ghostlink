@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RequestTimeoutError, getJson, joinUrl, requestJson, withDeadline } from "../src/index.js";
+import { RequestTimeoutError, assertSecureUrl, getJson, joinUrl, requestJson, withDeadline } from "../src/index.js";
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -20,6 +20,22 @@ describe("joinUrl", () => {
     for (const base of ["https://i.example/api", "https://i.example/api/", "https://i.example/api///"]) {
       expect(joinUrl(base, "/roots/census")).toBe("https://i.example/api/roots/census");
     }
+  });
+});
+
+describe("assertSecureUrl", () => {
+  it("accepts https anywhere, and http only on this machine", () => {
+    for (const url of ["https://i.example", "https://i.example:8443/api/", "http://localhost:8787", "http://site.localhost:3000",
+      "http://127.0.0.1:8787", "http://127.0.0.2", "http://[::1]:8787", "/indexer"]) {
+      expect(() => assertSecureUrl(url, "indexer")).not.toThrow();
+    }
+    for (const url of ["http://i.example", "http://10.0.0.5:8787", "http://indexer:8787", "http://localhost.example", "http://127.0.0.1.example",
+      "ws://localhost", "ftp://i.example", "//i.example", "/\\i.example", "i.example", "", undefined as never]) {
+      expect(() => assertSecureUrl(url, "indexer")).toThrow(/^indexer must/);
+    }
+  });
+  it("does not repeat the address, which may hold an access key", () => {
+    expect(() => assertSecureUrl("http://rpc.example/?api-key=abc123", "RPC")).toThrow(/^(?!.*abc123)/);
   });
 });
 
