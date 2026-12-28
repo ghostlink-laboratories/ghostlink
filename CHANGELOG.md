@@ -14,6 +14,13 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - Rent for home token accounts that sweeps create has its own daily limit, `RELAYER_SWEEP_RENT_BUDGET_LAMPORTS` (default 0.1 SOL).
 - The solver settles and removes finished journal records after 24 hours, once they can no longer lead to a trade.
 - The receipt reason `expired_without_landing`, the error code `duplicate_request` and the reconcile outcome `verified-expired` on the relayer.
+- **The watcher warns when a session is opened** on a pocket, so that an owner sees one they did not open.
+- `INDEXER_LOG_OVERRIDES_PATH` and `WATCHER_LOG_OVERRIDES_PATH` take a file with the complete logs of transactions that no provider returns whole ([indexer](docs/INDEXER-OPERATIONS.md#unreadable-transactions), [watcher](docs/WATCHER-OPERATIONS.md#unreadable-transactions)).
+- `INDEXER_MAX_SNAPSHOT_AGE_MS`, `INDEXER_FETCH_CONCURRENCY` and `WATCHER_FETCH_CONCURRENCY`.
+- `WATCHER_PACE_MS`: the watcher now leaves 120 ms between reads by default, like the indexer.
+- `IncrementalTree.fromLeaves` in `@ghostlink/common` builds a tree from all its leaves at once, with about one hash a leaf instead of 26.
+- The indexer's `/ready` and `/health` say how old the served trees are. The watcher's say how many alerts are undelivered, since when, and how many were given up.
+- Two short benchmarks for the indexer, `services/indexer/bench/throughput.mjs` and `storage.mjs`.
 
 ### Changed
 
@@ -27,29 +34,6 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - Only one unresolved request at a time may create a given pocket or registration, so repeats of one request under new IDs reserve money once.
 - `/health` on the relayer and solver returns 503 when their journal was closed after a failed rollback.
 - Rate limits count an IPv6 `/64` as one client.
-
-### Fixed
-
-- The relayer could save and charge a transaction without sending it when the confirmed chain lagged behind the processed one, which is normal on a public cluster.
-- Very long base58 input could block a service for seconds.
-- Clients that never finish a request body could make a service answer 503 to everyone.
-- One very large account, or one false slot number from a provider, could make every RPC provider look faulty.
-- Requests that would never land could use up another wallet's relayer quota.
-- The relayer decrypted its whole journal on every probe and request.
-
-### Security
-
-- `scripts/selfhost.sh` no longer puts RPC URLs, webhook secrets or other settings on command lines, where other users of the machine could read them. If other people use your server, stop and start the services with this version and replace the RPC key and webhook secrets.
-- **The watcher warns when a session is opened** on a pocket, so that an owner sees one they did not open.
-- `INDEXER_LOG_OVERRIDES_PATH` and `WATCHER_LOG_OVERRIDES_PATH` take a file with the complete logs of transactions that no provider returns whole ([indexer](docs/INDEXER-OPERATIONS.md#unreadable-transactions), [watcher](docs/WATCHER-OPERATIONS.md#unreadable-transactions)).
-- `INDEXER_MAX_SNAPSHOT_AGE_MS`, `INDEXER_FETCH_CONCURRENCY` and `WATCHER_FETCH_CONCURRENCY`.
-- `WATCHER_PACE_MS`: the watcher now leaves 120 ms between reads by default, like the indexer.
-- `IncrementalTree.fromLeaves` in `@ghostlink/common` builds a tree from all its leaves at once, with about one hash a leaf instead of 26.
-- The indexer's `/ready` and `/health` say how old the served trees are. The watcher's say how many alerts are undelivered, since when, and how many were given up.
-- Two short benchmarks for the indexer, `services/indexer/bench/throughput.mjs` and `storage.mjs`.
-
-### Changed
-
 - **Indexer state of an earlier version is not read any more.** Create a new state directory with `initialize.js`; the indexer rebuilds it from chain history ([state](docs/INDEXER-OPERATIONS.md#configuration-and-migration)). Leaves, pockets and activity are now separate encrypted records, so saving a transaction no longer rewrites everything, and the 64 MiB limit is gone.
 - **The indexer keeps answering while it scans.** Reads return 503 only when no scan has matched the chain yet, when the last one that did is older than five minutes by default, or when the chain contradicts it.
 - The indexer and the watcher read transactions in parallel and go on at once while there is history left to read. `INDEXER_PAGES_PER_TICK` now defaults to 20, `INDEXER_TRANSACTIONS_PER_TICK` and `WATCHER_TRANSACTIONS_PER_TICK` to 1,000 and `WATCHER_DELIVERIES_PER_TICK` to 256.
@@ -59,9 +43,19 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 
 ### Fixed
 
+- The relayer could save and charge a transaction without sending it when the confirmed chain lagged behind the processed one, which is normal on a public cluster.
+- Very long base58 input could block a service for seconds.
+- Clients that never finish a request body could make a service answer 503 to everyone.
+- One very large account, or one false slot number from a provider, could make every RPC provider look faulty.
+- Requests that would never land could use up another wallet's relayer quota.
+- The relayer decrypted its whole journal on every probe and request.
 - **A cut transaction log no longer stops the indexer and the watcher for good.** They rebuild what is missing from the transaction and from chain accounts, and the rebuilt trees must still match the chain. Transactions that only mention a GhostLink program are skipped. When something cannot be rebuilt, the message names the transaction and the way out.
 - An alert that the receiver refuses no longer holds back other alerts. It is retried with growing delays. When 10,000 alerts are waiting, the oldest one refused for at least 24 hours is written to the log in full and given up, so that it cannot stop the watcher for every pocket.
 - The watcher sends a dropped timelock transaction again and replaces an expired one. It used to wait for a finalized answer at a slot that was only processed.
+
+### Security
+
+- `scripts/selfhost.sh` no longer puts RPC URLs, webhook secrets or other settings on command lines, where other users of the machine could read them. If other people use your server, stop and start the services with this version and replace the RPC key and webhook secrets.
 
 ## 0.1.0 — 2026-11-10
 
