@@ -201,11 +201,11 @@ fn spam_inside_one_bucket_cannot_evict_an_earlier_root() {
     let before = Ring::read(&h, &tree);
     let proven_root = before.newest();
 
-    // 200 snapshots, ten per transaction, all inside bucket 1,002: far
+    // 200 snapshots, eight per transaction, all inside bucket 1,002: far
     // more than the 128 entries the ring has.
-    for batch in 0..20u64 {
-        set_clock(&mut h, bucket_start(1_002) + batch * 7);
-        let ixs: Vec<Instruction> = (0..10).map(|_| spam_ix(&h)).collect();
+    for batch in 0..25u64 {
+        set_clock(&mut h, bucket_start(1_002) + batch * 5);
+        let ixs: Vec<Instruction> = (0..8).map(|_| spam_ix(&h)).collect();
         h.send(&ixs, &[]).expect("snapshot batch");
     }
 
@@ -217,7 +217,7 @@ fn spam_inside_one_bucket_cannot_evict_an_earlier_root() {
         "and the pocket's raw ring reader finds it"
     );
     assert_eq!(after.cursor, (before.cursor + 1) % ROOT_HISTORY, "the whole burst used one ring entry");
-    assert_eq!(after.slots[after.cursor], bucket_start(1_002) + 19 * 7);
+    assert_eq!(after.slots[after.cursor], bucket_start(1_002) + 24 * 5);
     assert_eq!(after.roots.iter().filter(|r| **r != [0u8; 32]).count(), 3, "init, bucket 1,001, bucket 1,002");
 }
 
@@ -316,6 +316,97 @@ fn registry_root_history_is_bucketed_too() {
     assert_eq!(after.cursor, (before.cursor + 1) % ROOT_HISTORY);
 }
 
+/// The runtime keeps this many bytes of logs per transaction and drops the rest.
+const LOG_LIMIT: usize = 10_000;
+
+#[test]
+fn a_transaction_holds_at_most_eight_snapshots_and_every_event_is_logged() {
+    let mut h = Harness::new();
+    set_clock(&mut h, bucket_start(3_000));
+    initialize_census(&mut h);
+    let tree = census_tree_pda();
+
+    let nine: Vec<Instruction> = (0..9).map(|_| spam_ix(&h)).collect();
+    assert_custom(&h.send_expect_err(&nine, &[]), 6010, "TooManySnapshots");
+    assert_eq!(Ring::read(&h, &tree).next_index, 0, "nothing was recorded");
+
+    // Token accounts read more than native balances; the compute-budget
+    // instructions a relayer adds are logged too.
+    let payer = h.payer.pubkey();
+    let mut tx = vec![compute_budget(1_400_000)];
+    for _ in 0..8 {
+        let (wallet, holding) = (Pubkey::new_unique(), Pubkey::new_unique());
+        h.svm.set_account(holding, token_account(&label("usdc mint"), &wallet, u64::MAX)).unwrap();
+        tx.push(census_snapshot_ix(&payer, &wallet, &holding));
+    }
+    let logs = h.send_with_logs(&tx, &[]).expect("eight snapshots");
+    assert_eq!(Ring::read(&h, &tree).next_index, 8);
+    assert_eq!(logs.iter().filter(|line| line.starts_with("Program data: ")).count(), 8, "one event each");
+    assert!(!logs.iter().any(|line| line.contains("Log truncated")));
+    let bytes: usize = logs.iter().map(String::len).sum();
+    assert!(bytes < LOG_LIMIT * 3 / 4, "{bytes} bytes of logs leave a margin");
+}
+
+#[test]
+fn a_native_snapshot_needs_a_wallet_the_system_program_owns() {
+    let mut h = Harness::new();
+    set_clock(&mut h, bucket_start(3_100));
+    initialize_census(&mut h);
+    let tree = census_tree_pda();
+
+    // Lamports inside a program's account are not a wallet's balance.
+    let vault = Pubkey::new_unique();
+    h.svm.set_account(vault, token_account(&label("usdc mint"), &Pubkey::new_unique(), 5)).unwrap();
+    assert_custom(&snapshot_native(&mut h, &vault).unwrap_err(), 6009, "NotASystemWallet");
+    let census_vault = census_fee_vault_pda();
+    assert_custom(&snapshot_native(&mut h, &census_vault).unwrap_err(), 6009, "NotASystemWallet");
+    assert_eq!(Ring::read(&h, &tree).next_index, 0, "nothing was recorded");
+
+    let wallet = funded_keypair(&mut h);
+    snapshot_native(&mut h, &wallet.pubkey()).expect("a funded wallet");
+    snapshot_native(&mut h, &Pubkey::new_unique()).expect("an empty wallet");
+    assert_eq!(Ring::read(&h, &tree).next_index, 2);
+}
+
+#[test]
+fn token_snapshots_need_the_wallets_own_account_from_either_token_program() {
+    const TOKEN_2022_ID: &str = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+    let mut h = Harness::new();
+    set_clock(&mut h, bucket_start(3_200));
+    initialize_census(&mut h);
+    let tree = census_tree_pda();
+    let payer = h.payer.pubkey();
+    let (wallet, holding, mint) = (Pubkey::new_unique(), Pubkey::new_unique(), label("usdc mint"));
+
+    h.svm.set_account(holding, token_account(&mint, &Pubkey::new_unique(), 5)).unwrap();
+    let err = h.send_expect_err(&[census_snapshot_ix(&payer, &wallet, &holding)], &[]);
+    assert_custom(&err, 6001, "WrongOwner");
+
+    // Token-2022: the plain 165-byte layout, and an extended account, whose
+    // type byte after the base layout says "account" and not "mint".
+    let mut account = token_account(&mint, &wallet, 7_000);
+    account.owner = pk(TOKEN_2022_ID);
+    h.svm.set_account(holding, account.clone()).unwrap();
+    let expected = |leaf_index: u64| ghostlink_verifier::merkle::Frontier {
+        next_index: &mut { leaf_index },
+        frontier: &mut [[0u8; 32]; 26],
+    }
+    .append(ghostlink_verifier::poseidon::census_leaf(&wallet.to_bytes(), &mint, 7_000, bucket_start(3_200)).unwrap())
+    .unwrap();
+    h.send(&[census_snapshot_ix(&payer, &wallet, &holding)], &[]).expect("Token-2022 snapshot");
+    assert_eq!(Ring::read(&h, &tree).newest(), expected(0), "the recorded balance");
+
+    account.data.resize(170, 0);
+    account.data[165] = 1;
+    h.svm.set_account(holding, account.clone()).unwrap();
+    let err = h.send_expect_err(&[census_snapshot_ix(&payer, &wallet, &holding)], &[]);
+    assert_custom(&err, 6000, "NotATokenAccount");
+    account.data[165] = 2;
+    h.svm.set_account(holding, account).unwrap();
+    h.send(&[census_snapshot_ix(&payer, &wallet, &holding)], &[]).expect("extended Token-2022 snapshot");
+    assert_eq!(Ring::read(&h, &tree).next_index, 2);
+}
+
 /// The registration, snapshot and open of the committed fixtures, with a
 /// burst of 200 snapshots in between: the proof's census root comes from
 /// the bucket before the burst and is still accepted.
@@ -368,8 +459,8 @@ fn fixture_proof_survives_snapshot_spam() {
     // The burst lands in the next bucket.
     let next_bucket = bucket_start(SNAPSHOT_SLOT / ROOT_BUCKET_SLOTS + 1);
     set_clock(&mut h, next_bucket);
-    for _ in 0..20 {
-        let ixs: Vec<Instruction> = (0..10).map(|_| spam_ix(&h)).collect();
+    for _ in 0..25 {
+        let ixs: Vec<Instruction> = (0..8).map(|_| spam_ix(&h)).collect();
         h.send(&ixs, &[]).expect("spam batch");
     }
     assert_eq!(Ring::read(&h, &census_tree).next_index, 201);

@@ -245,17 +245,6 @@ fn refused_without_movement(w: &mut World, tx: &[Instruction], code: &str, watch
     assert!(before == after, "a refused transaction changed state");
 }
 
-/// Like `Harness::send`, but returns the logs of the successful transaction.
-fn send_with_logs(h: &mut Harness, instructions: &[Instruction], signers: &[&Keypair]) -> Vec<String> {
-    h.svm.expire_blockhash();
-    let payer = h.payer.clone();
-    let mut all: Vec<&Keypair> = vec![&payer];
-    all.extend_from_slice(signers);
-    let message = solana_message::Message::new(instructions, Some(&payer.pubkey()));
-    let tx = solana_transaction::Transaction::new(&all, message, h.svm.latest_blockhash());
-    h.svm.send_transaction(tx).map(|meta| meta.logs).unwrap_or_else(|failed| panic!("{:?}", failed.err))
-}
-
 /// The `Program data:` log line an Anchor event with these Borsh fields produces.
 fn event_log(name: &str, fields: &[&[u8]]) -> String {
     let mut payload = sha(&[format!("event:{name}").as_bytes()])[..8].to_vec();
@@ -461,7 +450,7 @@ fn owner_writes_off_a_frozen_position_and_unblocks_the_policy_change() {
     w.h.svm.set_account(home_sol, token_account(&sol, &home, 0)).unwrap();
     let sweep = sweep_ix(&w, SessionOrOwner::Owner(owner_proof("sweepAfterAction")),
         &[(token.pocket_account, home_token), (w.pocket_sol, home_sol)]);
-    let logs = send_with_logs(&mut w.h, &[compute_budget(400_000), sweep], &[]);
+    let logs = w.h.send_with_logs(&[compute_budget(400_000), sweep], &[]).expect("owner sweep");
     assert!(positions(&w).is_empty(), "the frozen position was written off");
     let written_off = event_log("PositionWrittenOff", &[w.pocket.as_ref(), token.pocket_account.as_ref(), &token.mint,
         &100u64.to_le_bytes(), &10_000_000u64.to_le_bytes()]);
@@ -494,7 +483,7 @@ fn session_sweeps_skip_a_frozen_account_without_writing_it_off() {
     let sweep = sweep_ix(&w, SessionOrOwner::Session { webauthn: None },
         &[(token.pocket_account, home_token), (w.pocket_sol, home_sol)]);
     let tx = [session_sig(&w, &digest), sweep];
-    let logs = send_with_logs(&mut w.h, &tx, &[]);
+    let logs = w.h.send_with_logs(&tx, &[]).expect("session sweep");
     assert_eq!(w.h.token_balance(&home_sol), Some(160_000_000), "a frozen account does not fail the batch");
     assert_eq!(w.h.token_balance(&token.pocket_account), Some(100));
     assert!(!logs.iter().any(|line| line.starts_with("Program data: ") &&

@@ -13,8 +13,9 @@
 //! - every snapshot pays a fee into the fee vault, so filling the tree's
 //!   2^26 leaves costs far more than network fees;
 //! - a snapshot must be a top-level instruction in a transaction holding
-//!   only compute-budget and snapshot instructions, so nothing in the same
-//!   transaction can lend a balance for the moment it is recorded.
+//!   only compute-budget and at most eight snapshot instructions, so nothing
+//!   in the same transaction can lend a balance for the moment it is
+//!   recorded, and every snapshot's event fits the transaction log.
 //!   Borrowing across transactions remains possible; verifiers bound it
 //!   with fresh `min_slot` windows.
 
@@ -44,6 +45,11 @@ pub const COMPUTE_BUDGET_PROGRAM_ID: Pubkey = pubkey!("ComputeBudget111111111111
 /// about 6,700 SOL in fees alone. The upgrade authority can change it.
 pub const DEFAULT_SNAPSHOT_FEE_LAMPORTS: u64 = 100_000;
 
+/// Most snapshots one transaction may carry. The runtime keeps 10,000 bytes
+/// of logs per transaction and drops the rest; eight snapshots use about
+/// two thirds of that, so an indexer always sees every event.
+pub const MAX_SNAPSHOTS_PER_TRANSACTION: usize = 8;
+
 #[program]
 pub mod ghostlink_census {
     use super::*;
@@ -69,8 +75,10 @@ pub mod ghostlink_census {
     /// - SPL / Token-2022: `holding` is a token account owned by one of
     ///   the token programs with `owner == wallet`; mint and amount are
     ///   read from its bytes.
-    /// - Native SOL: `holding` is the wallet account itself; the amount
-    ///   is its lamports and the mint is recorded as the wSOL mint.
+    /// - Native SOL: `holding` is the wallet account itself, owned by the
+    ///   system program; the amount is its lamports and the mint is
+    ///   recorded as the wSOL mint. Lamports held by a program's account
+    ///   (a vault, a stake or token account) are not a wallet's balance.
     pub fn snapshot(ctx: Context<Snapshot>, max_fee_lamports: u64) -> Result<()> {
         // A program calling in could lend the balance and take it back
         // around this instruction; so could another instruction in the
@@ -103,6 +111,10 @@ pub mod ghostlink_census {
         // Read after the fee: a wallet paying for its own native-SOL
         // snapshot is recorded with what it holds afterwards.
         let (mint, amount) = if holding.key() == wallet {
+            require!(
+                holding.owner == &system_program::ID,
+                CensusError::NotASystemWallet
+            );
             (NATIVE_MINT, holding.lamports())
         } else {
             let owner_program = *holding.owner;
@@ -184,21 +196,32 @@ pub mod ghostlink_census {
 }
 
 /// Every top-level instruction in the transaction must be a compute-budget
-/// instruction or a census snapshot: nothing can lend, move or return a
-/// balance around the moment it is recorded.
+/// instruction or one of at most `MAX_SNAPSHOTS_PER_TRANSACTION` census
+/// snapshots: nothing can lend, move or return a balance around the moment
+/// it is recorded, and no event is lost to the log limit.
 fn require_snapshot_only_transaction(instructions: &AccountInfo) -> Result<()> {
     let count = {
         let data = instructions.try_borrow_data()?;
         require!(data.len() >= 2, CensusError::ForeignInstruction);
         u16::from_le_bytes([data[0], data[1]]) as usize
     };
+    let mut snapshots = 0;
     for index in 0..count {
         let ix = load_instruction_at_checked(index, instructions)?;
-        let allowed = ix.program_id == COMPUTE_BUDGET_PROGRAM_ID
-            || (ix.program_id == crate::ID
-                && ix.data.starts_with(crate::instruction::Snapshot::DISCRIMINATOR));
-        require!(allowed, CensusError::ForeignInstruction);
+        if ix.program_id == COMPUTE_BUDGET_PROGRAM_ID {
+            continue;
+        }
+        require!(
+            ix.program_id == crate::ID
+                && ix.data.starts_with(crate::instruction::Snapshot::DISCRIMINATOR),
+            CensusError::ForeignInstruction
+        );
+        snapshots += 1;
     }
+    require!(
+        snapshots <= MAX_SNAPSHOTS_PER_TRANSACTION,
+        CensusError::TooManySnapshots
+    );
     Ok(())
 }
 
@@ -343,4 +366,8 @@ pub enum CensusError {
     NotAuthority,
     #[msg("fee vault holds less than requested above its rent-exempt minimum")]
     InsufficientFees,
+    #[msg("a native SOL snapshot needs a wallet owned by the system program")]
+    NotASystemWallet,
+    #[msg("a transaction may hold at most eight snapshots")]
+    TooManySnapshots,
 }

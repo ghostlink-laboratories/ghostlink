@@ -524,6 +524,15 @@ impl Harness {
         instructions: &[Instruction],
         signers: &[&Keypair],
     ) -> Result<(), String> {
+        self.send_with_logs(instructions, signers).map(|_| ())
+    }
+
+    /// Like `send`, returning the transaction's log lines.
+    pub fn send_with_logs(
+        &mut self,
+        instructions: &[Instruction],
+        signers: &[&Keypair],
+    ) -> Result<Vec<String>, String> {
         // Fresh blockhash per send: deliberately re-sent byte-identical
         // transactions (nonce-reuse tests etc.) must not be deduped.
         self.svm.expire_blockhash();
@@ -534,7 +543,7 @@ impl Harness {
         let tx = Transaction::new(&all, msg, self.svm.latest_blockhash());
         self.svm
             .send_transaction(tx)
-            .map(|_| ())
+            .map(|meta| meta.logs)
             .map_err(|f| format!("{:?}", f.err))
     }
 
