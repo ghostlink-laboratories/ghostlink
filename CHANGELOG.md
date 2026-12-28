@@ -4,6 +4,62 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 
 ## Unreleased
 
+### Protocol change: the `PocketV4` account
+
+This changes the programs, the pocket account and the shared encodings together ([ADR 0009](docs/adr/0009-cluster-time-and-owner-actions.md)). **It needs new program IDs.** An upgrade in place would lock existing pockets, and `PocketV3` and older pockets are not migrated: their owners sweep them home with the programs and the SDK version that made them. There is no official deployment of it, and it is not independently audited.
+
+What is different on chain:
+
+- The pocket account is `PocketV4` with 3,721 bytes. The program does not read older pocket accounts.
+- The 24-hour timelock and the daily caps are measured in seconds on Solana's clock. They used to count slots, which have become shorter. A staged change also needs 216,000 slots, so that an outage does not use up the time an owner has to cancel it.
+- Each owner action has its own authorization, and owner proofs expire within an hour. Nothing done with a session key can make an owner's sweep, proposal or cancel fail.
+- After a revoke the next session may have any length the policy allows. An executed policy change shortens a live session that is longer than the new limit, and sessions must be authorized again.
+- The policy has a new required field, the oldest price a fill may use (10 to 300 seconds). The policy hash changes for every policy.
+- One fill can no longer move the nonce window by more than 1,048,576 values.
+- A sweep no longer fails because one listed account was closed or replaced before it landed, or because the remaining lamports are too few to open an empty home account. It skips every source that is not a token account of the pocket, a mistyped one included, so check afterwards which accounts were swept.
+- A census snapshot of native SOL needs a wallet that the system program owns and that holds no data, and a transaction holds at most eight snapshots.
+- The registry and census trees can only be created by a top-level instruction, and the all-zero value is never accepted as a root.
+- The programs no longer carry Anchor's own IDL instructions, with which anybody could create a program's IDL account and become its authority.
+
+**If you use the packages**, edit this:
+
+- Set `maxPriceAgeSecs` in every policy you write out in full. `conservativePolicy` uses 90. Store policy hashes again; old ones match nothing.
+- `OwnerActionRequest`, `OwnerAuthorization`, `OwnerProofArgs` and the body of the relayer's `POST /owner-action` have a required `validUntil`: unix seconds on the cluster's clock, after which the proof is worthless. `proveOwnerAction` sets it 30 minutes ahead; `validForSecs` (60 to 3,540) changes that. `ownerActionNonce` is gone. Prove shortly before you submit, and do not keep proofs for later.
+- `sweepDigest`, `revokeDigest`, `changeDigest` and `cancelDigest` in the SDK are replaced by `ownerSweepDigest`, `sessionSweepDigest`, `ownerRevokeDigest`, `sessionRevokeDigest`, `proposeChangeDigest` and `cancelChangeDigest`.
+- A pocket's `pending` has `id`, `executableAt` (unix seconds), `proposedSlot` and `executableFromSlot`. `executableAfterSlot` is gone. Show both waits, and use `timelockPassed` in `@ghostlink/common` with `client.clusterClock()` to check them.
+- Catch `SweepIncompleteError` around `submitOwnerAction`: the sweep is done, but had to leave a named account behind. A sweep of token accounts needs a client with a `chain` reader.
+- The relayer's receipt marks a source it left out with `skipped` (`closed`, `not_pocket_account`, `other_mint`, `frozen` or `empty`) and no destination. This replaces `frozen: true`, so `destination` can now be missing. A repeated sweep can be answered with the code `already_served`.
+- Count intent nonces up from the pocket's `nonce_base`. A random 64-bit nonce is refused.
+
+**If you run the services**, edit this:
+
+- Create new state with each service's `initialize.js` for the new deployment. State is bound to the program IDs, so the old files do not open under the new ones. Keep them and the old services until the old pockets are empty.
+- Use the SDK and the relayer of the same version. The relayer refuses owner actions without `validUntil`.
+- A new pocket locks 26,789,040 lamports instead of 26,594,160. The relayer reads the amount from the chain; only a budget you set to an exact number of pockets needs a change.
+- The indexer's `GET /pockets/<app id>` returns `pendingChange` with `changeId`, `executableAt` and `proposedSlot` instead of `pendingChangeAfterSlot`. `ChangeProposed` activity has the same three values. A value that cannot be known because the transaction's log was cut is missing, so treat each as optional. A `SweptHome` entry can carry `notSwept`, the accounts that still held tokens afterwards ([indexer](docs/INDEXER-OPERATIONS.md)).
+- The watcher's alert for a proposed change has a new subject and `changeId`, `executableAt` and `executableFromSlot` instead of `executableAfterSlot`. Change the receiver if it reads them. A change that is cancelled and proposed again raises a new alert.
+- The watcher logs `{"event":"watcher_crank_given_up","pocket":...,"changeId":...}` once per start for a change it stopped trying to execute. Watch for it if you run the watcher with a payer.
+- The solver quotes no price older than the pocket's policy allows, also when its own limit is longer. Expect more refusals for pockets with a strict policy while a sponsored price is late.
+- Code built on `@ghostlink/service-kit`: `pendingChangeSlot` is replaced by `proposedChange`, `rollingWindowTotal` takes the cluster clock (`readClusterClock`) instead of a slot, `ROLLING_WINDOW_BUCKET_SLOTS` is `ROLLING_WINDOW_BUCKET_SECS`, and `ChangeProposed` has `changeId` and `executableAt`. Code built on `@ghostlink/solver`: `PriceReader.priceFor` takes the policy's price age, and `authorize` returns the policy with the slot.
+
+**If you deploy the programs**, edit this:
+
+- Generate new keypairs and a new manifest ([deployments](docs/DEPLOYMENTS.md#create-a-deployment)). Do not upgrade programs that already have pockets.
+- Have 7 SOL ready instead of 8. The programs are about 160 KB smaller together than with the IDL instructions, so a deployment locks about 6.3 SOL.
+- If you published an IDL with `anchor idl init`, that no longer works. Generate the file with `anchor idl build` and publish it yourself ([the IDL](docs/DEPLOYMENTS.md#the-idl)). A build with your own flags must not turn off default features.
+
+Also fixed with it:
+
+- The relayer refused a whole sweep when one of its sources was empty, closed or replaced. It now leaves that source out, never creates or pays for a destination for it, and sweeps the rest.
+- The SDK reported a sweep as not done when one of its accounts was frozen. It now reads every named account back and names the ones that were not swept, with the reason (`SweepIncompleteError.notSwept`). The sweep of the rest counts as done.
+- The relayer paid again for a sweep proof it had already served.
+- The SDK takes the time from the cluster's clock account, never from the device.
+- The identity app names both waits of a pending change, and says what a sweep left behind.
+- The watcher used up its three attempts on a policy change while the pocket still had an open position, and then never executed it. It now waits, without paying, until the position is closed.
+- Changes that always failed were tried first on every tick of the watcher and could hold up everybody else's. Pockets now take turns.
+- When a proposal's log was cut and the pocket held a later proposal by then, the indexer and the watcher gave the first one the later one's time. They compare the change's id now, and report what they cannot know as missing.
+- An owner's sweep rebuilt from a cut log is marked `logTruncated`, because only the log says whether a position was written off.
+
 ### Added
 
 - **A development container** with the toolchain CI uses, so that the programs can be built from Windows and macOS. `scripts/install-solana-tools.sh` installs the same checked Agave release and platform tools on any Linux x86-64 machine.
@@ -123,34 +179,6 @@ Also changed:
 - The bot's consent server counts requests per Telegram user after sign-in, so requests that never signed in cannot use up anyone's allowance.
 - The Next.js starter signs its challenges instead of storing them, refuses oversized requests before reading them, and answers "busy" instead of failing when its stores are full.
 - The identity app sends a full Content Security Policy with script nonces and a fixed list of hosts it may connect to.
-This changes the programs, the pocket account and the shared encodings together ([ADR 0009](docs/adr/0009-cluster-time-and-owner-actions.md)). Deploy it under new program IDs: an upgrade in place would lock existing pockets. It is not independently audited.
-
-### Changed
-
-- The pocket account is `PocketV4` with 3,721 bytes. The program does not read older pocket accounts.
-- The 24-hour timelock and the daily caps are measured in seconds on Solana's clock. They used to count slots, which have become shorter. A staged change also needs 216,000 slots, so that an outage does not use up the time an owner has to cancel it.
-- Each owner action has its own authorization, and owner proofs expire within an hour. Nothing done with a session key can make an owner's sweep, proposal or cancel fail. `OwnerProofArgs` gains `valid_until`, `ChangeProposed` carries the change's id and the time it becomes executable, and `@ghostlink/common` exports one digest function per action.
-- After a revoke the next session may have any length the policy allows.
-- An executed policy change shortens a live session that is longer than the new limit, and sessions must be authorized again.
-- The policy has a new required field, `maxPriceAgeSecs` (10 to 300 seconds): the oldest price a fill may use. The default policy uses 90. The policy hash changes for every policy.
-- **The SDK, the services' shared code and the relayer read and write `PocketV4`.** Code that uses them needs these edits:
-  - `OwnerActionRequest`, `OwnerAuthorization`, `OwnerProofArgs` and the body of the relayer's `POST /owner-action` have a required `validUntil`: unix seconds on the cluster's clock, after which the proof is worthless. `proveOwnerAction` sets it 30 minutes ahead; `validForSecs` (60 to 3,540) changes that. `ownerActionNonce` is gone.
-  - `sweepDigest`, `revokeDigest`, `changeDigest` and `cancelDigest` in the SDK are replaced by `ownerSweepDigest`, `sessionSweepDigest`, `ownerRevokeDigest`, `sessionRevokeDigest`, `proposeChangeDigest` and `cancelChangeDigest`.
-  - A pocket's `pending` has `id`, `executableAt` (unix seconds), `proposedSlot` and `executableFromSlot`. `executableAfterSlot` is gone: a change waits for a time and for a slot. `timelockPassed` in `@ghostlink/common` checks both.
-  - `submitOwnerAction` throws `SweepIncompleteError` when a sweep is done but had to leave a named account behind (see Fixed), and refuses to sweep token accounts without a `chain` reader.
-  - The relayer's receipt marks a source it left out with `skipped` (`closed`, `not_pocket_account`, `other_mint`, `frozen` or `empty`) and no destination. This replaces `frozen: true`.
-- A census snapshot of native SOL needs a wallet that the system program owns and that holds no data, and a transaction holds at most eight snapshots.
-
-### Fixed
-
-- One fill can no longer move the nonce window by more than 1,048,576 values. Count nonces up from the pocket's `nonce_base`.
-- A sweep no longer fails because one listed account was closed or replaced before it landed, or because the remaining lamports are too few to open an empty home account. It skips every source that is not a token account of the pocket, a mistyped one included, so check afterwards which accounts were swept.
-- The relayer refused a whole sweep when one of its sources was empty, closed or replaced. It now leaves that source out, never creates or pays for a destination for it, and sweeps the rest.
-- The SDK reported a sweep as not done when one of its accounts was frozen. It now reads every named account back and names the ones that were not swept, with the reason (`SweepIncompleteError.notSwept`). The sweep of the rest counts as done.
-- The relayer paid again for a sweep proof it had already served. It now answers `already_served`.
-- The SDK takes the time from the cluster's clock account (`client.clusterClock()`), never from the device.
-- The identity app names both waits of a pending change, and says what a sweep left behind.
-- The registry and census trees can only be created by a top-level instruction, and the all-zero value is never accepted as a root.
 
 ## 0.1.0 — 2026-11-10
 

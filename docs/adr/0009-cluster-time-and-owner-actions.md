@@ -152,6 +152,7 @@ Layout after the discriminator. Everything up to and including the policy's star
 - Compiled-program tests (LiteSVM, `programs/itests`) move slots and cluster time separately. They cover the timelock, a clock that jumps a day within one slot, the daily caps, owner proofs that are expired, not yet usable or sent twice, a holder of the secret and a session key working against the owner, accounts in a sweep that were replaced before it landed, a shorter session after a revoke, a policy change during a live session, a proposal sent again after its cancel, a far-away nonce followed by normal trading, prices exactly at the policy's limit and one second past it, and eight and nine snapshots in one transaction with every event logged.
 - The refusals that had no test before now have one: session opening, registration, intents, signature instructions and passkey assertions.
 - `packages/common` and the pocket program compute every digest, the policy bytes, the pending change and the account size from the same `vectors.json`.
+- `scripts/localnet-e2e.sh` runs the SDK, the services and the compiled programs together on a local validator: a sweep with one frozen account, an owner proof before and after its time, and a policy change that is staged, refused as too early and cancelled. `WATCHER_DRILL=1` executes a change whose two waits are over and leaves two others alone, each with one wait still to come.
 - The fixture proofs were made again where their bound values changed, with the unchanged development keys.
 - Measured in the test VM, the compute cost moved little: `fill_begin` for a priced trade takes about 41,000 units (38,700 before), `fill_end` about 21,000 (20,700 before), a session opening about 160,000 and an owner action about 115,000.
 
@@ -159,4 +160,4 @@ This is local evidence. It is not an independent audit or a public deployment.
 
 ## Remaining gates
 
-An independent audit of these changes, the matching SDK and service releases, and the open items in [MAINNET-READINESS.md](../MAINNET-READINESS.md).
+An independent audit of these changes, a release of the matching packages, a first deployment under new program IDs, and the open items in [MAINNET-READINESS.md](../MAINNET-READINESS.md).

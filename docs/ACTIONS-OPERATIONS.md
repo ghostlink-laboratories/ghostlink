@@ -25,7 +25,7 @@ Before returning a transaction it:
 
 1. Requires cached readiness and verifies the approved chain again.
 2. Fetches the pocket, mint and canonical token accounts in one confirmed contextual snapshot (only the pocket for a native SOL deposit). The request asks for no more bytes than a pocket holds, so naming a very large account as the mint is a plain 400.
-3. Fully decodes the current PocketV3 layout, program owner, app ID and derived address; prefunded system addresses and truncated/unsupported pockets are refused.
+3. Fully decodes the current PocketV4 layout, program owner, app ID and derived address; prefunded system addresses and truncated/unsupported pockets are refused.
 4. For tokens, requires an initialized classic SPL mint and a matching initialized, unfrozen source account with enough units. An existing destination must match the pocket/mint, be unfrozen, have no delegate and have no outside close authority. A missing or empty system-owned canonical destination can be created idempotently. Token-2022 is refused.
 5. Obtains a blockhash at least as recent as the account context and rechecks freshness before returning unsigned bytes. A process-wide context floor prevents concurrent requests from accepting older evidence after newer evidence was observed.
 

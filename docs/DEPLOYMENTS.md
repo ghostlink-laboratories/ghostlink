@@ -4,6 +4,8 @@ A **deployment** is one set of GhostLink programs on one chain: a registry, a ce
 
 There is still **no official public GhostLink V2 deployment**. A deployment you create is yours: you choose its keys, pay for it, hold its upgrade authority and answer for its security. The development proving keys in this repository come from a single-party setup, so whoever ran it could forge proofs; do not hold real funds in a deployment built with them (see [ceremony](CEREMONY.md) and [mainnet readiness](MAINNET-READINESS.md)).
 
+**Every version with a new pocket account needs new program IDs.** This source reads and writes `PocketV4` accounts only ([ADR 0009](adr/0009-cluster-time-and-owner-actions.md)). There is no migration: a `PocketV3` or older pocket stays with the programs that made it. If you run a deployment with such pockets, do not upgrade its programs to this source, which would lock them. Create a second deployment, keep the old programs and services running, and have each owner sweep their old pocket home with the matching earlier SDK.
+
 The design and the alternatives considered are in [ADR 0007](adr/0007-deployment-manifest.md).
 
 ## The deployment manifest
@@ -173,7 +175,7 @@ Test SOL on devnet is free. The figures below are for the programs as they were 
 
 Transaction fees come on top: the programs are written in pieces of about 1,000 bytes, so about 900 transactions at 5,000 lamports, or 0.005 SOL, plus your priority fee. The census program's settings and fee vault add less than 0.01 SOL. **Have 7 SOL ready.** For your own build, add up the sizes with `stat -c '%n %s' "$(node scripts/deployment.mjs artifacts <manifest>)"/*.so`, and ask the cluster for the current deposit with `solana rent <bytes> --url <rpc>`: there are proposals to lower it.
 
-**Upgrading, each time.** The new version is first stored in a buffer as large as the program, so the payer needs the program's deposit again (up to 3 SOL for Pocket) until the upgrade finishes. Then it comes back.
+**Upgrading, each time.** Only for a version that keeps the pocket account; see the top of this page. The new version is first stored in a buffer as large as the program, so the payer needs the program's deposit again (up to 3 SOL for Pocket) until the upgrade finishes. Then it comes back.
 
 **Running it.**
 

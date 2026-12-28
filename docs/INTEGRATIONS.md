@@ -1,6 +1,6 @@
 # Integrating GhostLink with bots and applications
 
-This is an experimental V2 integration contract, tested on local validators. There is no official public V2 deployment; integrations run against a [deployment](DEPLOYMENTS.md) their operator creates and names in a deployment manifest. See [mainnet readiness](MAINNET-READINESS.md) before planning a real-funds launch and [SDK installation](../packages/sdk/README.md) for local archives. There is no claim of compatibility with a named third-party bot until its operator integrates and verifies the flow.
+This is an experimental V2 integration contract, tested on local validators. There is no official public V2 deployment; integrations run against a [deployment](DEPLOYMENTS.md) their operator creates and names in a deployment manifest. The current pocket account is `PocketV4`: it needs its own program IDs, and pockets of an earlier version are not migrated to it ([ADR 0009](adr/0009-cluster-time-and-owner-actions.md#consequences-for-integrators)). See [mainnet readiness](MAINNET-READINESS.md) before planning a real-funds launch and [SDK installation](../packages/sdk/README.md) for local archives. There is no claim of compatibility with a named third-party bot until its operator integrates and verifies the flow.
 
 ## Telegram bot and Mini App flow
 
@@ -11,7 +11,7 @@ This is an experimental V2 integration contract, tested on local validators. The
 5. Submit `openSession`; it waits for confirmation. The bot independently checks the RPC genesis/deployment, program ownership/layout, pocket, session key/expiry and active policy. Atomically mark the one-use request complete for that authenticated user; a replay or another user's callback must fail.
 6. Before trading, obtain a quote and check the supported token programs, on-chain policy, fresh oracle data, output amount, deadline, liquidity and fees. Reserve a nonce durably per pocket. Sign the canonical intent and submit through the reviewed solver.
 7. Reconcile the transaction on chain before reporting success. A transport timeout is an unknown outcome, not permission to create a second trade. Persist the intent hash, nonce, signature if known, and state. Retry/reconcile the same intent; never silently issue a new nonce for an uncertain prior trade.
-8. Stop on session expiry/replacement, policy change, stale data or insufficient budget. Renewal needs fresh owner authorization. Support revoke and sweep-home recovery (`proveOwnerAction` then `submitOwnerAction`, see [owner recovery](OWNER-RECOVERY.md)), and explain the current compromised-session recovery race documented in ADR 0002.
+8. Stop on session expiry/replacement, policy change, stale data or insufficient budget. Renewal needs fresh owner authorization. Support revoke and sweep-home recovery (`proveOwnerAction` then `submitOwnerAction`, see [owner recovery](OWNER-RECOVERY.md)), and say what a stolen session key can still do: trade within the policy until the session ends or is revoked. It cannot stop the owner's sweep or cancel ([ADR 0009](adr/0009-cluster-time-and-owner-actions.md)).
 
 ## SDK calls for each step
 
@@ -66,7 +66,7 @@ For a token gate, require the intended mint, threshold and snapshot freshness: `
 | Trading | Real supported route delivers at least the signed minimum; failed route leaves no partial pocket spend |
 | Assets | Unknown program/extensions/feed bindings refused; decimals, fees and rent accounted for correctly |
 | Retries | Duplicate commands and timeout-after-broadcast do not create a second trade; restart preserves nonce and pending outcomes |
-| Recovery | User can inspect policy, stop new orders and recover funds through the documented owner path; exercise known racing-session limitation |
+| Recovery | User can inspect policy, stop new orders and recover funds through the documented owner path; also while the session key is in use, and with one token account that cannot be swept |
 | Mobile | Real Telegram iOS/Android/Desktop and supported wallet handoffs work; reject/close/account-switch paths recover cleanly |
 
 Record revision, network, wallet/runtime, route and actual confirmed signatures for on-chain tests. Fixture/unit tests are useful but must not be presented as a live Telegram, DEX or mainnet certification.

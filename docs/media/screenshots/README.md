@@ -1,6 +1,6 @@
 # Screenshot provenance
 
-These four captures were taken directly from `https://app.ghostlink.software/` on 17 October 2026. They show the preserved V1 devnet product, not the newer localnet-only V2 authorization / PocketV3 candidate.
+These four captures were taken directly from `https://app.ghostlink.software/` on 17 October 2026. They show the preserved V1 devnet product, not the newer V2 authorization / PocketV4 candidate, which has only been tested on local validators.
 
 The session used a freshly generated, disposable demo wallet. No real user wallet, credentials, balances, private source or editable design assets are included. The images are original browser captures, not generated mockups. No pocket was created or trade executed for this documentation session.
 
