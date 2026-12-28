@@ -8,7 +8,7 @@ import {
 } from "@ghostlink/common";
 import {
   buildLoginInput, createGhostLinkWallet, createPasskeyFactor, deriveIdentity, derivePocket, fundingOptions,
-  GhostLink, normalizeDerToLowS, proveLogin, RelayerClient, softwareSession, sweepDigest, WitnessPendingError,
+  GhostLink, normalizeDerToLowS, proveLogin, RelayerClient, softwareSession, ownerSweepDigest, WitnessPendingError,
 } from "../src/index.js";
 import { loginInputOf } from "./prover.js";
 import { verifyLogin } from "../../verify/src/index.js";
@@ -183,9 +183,11 @@ describe("funding and signatures", () => {
     throw new Error("deterministic search did not find the regression case");
   });
 
-  it("binds owner authorizations to their action nonce", () => {
-    const pocket = hexToBytes(vectors.intent.fields.pocket);
-    expect(sweepDigest(pocket, 0n)).not.toEqual(sweepDigest(pocket, 1n));
-    expect(() => sweepDigest(pocket, -1n)).toThrow(/u64/);
+  it("binds a sweep to its pocket, its home and its expiry", () => {
+    const pocket = hexToBytes(vectors.intent.fields.pocket), home = new Uint8Array(32).fill(1);
+    const digest = ownerSweepDigest(pocket, home, 1_800_001_800n);
+    for (const other of [ownerSweepDigest(home, pocket, 1_800_001_800n), ownerSweepDigest(pocket, new Uint8Array(32).fill(2), 1_800_001_800n),
+      ownerSweepDigest(pocket, home, 1_800_001_801n)]) expect(other).not.toEqual(digest);
+    expect(() => ownerSweepDigest(pocket, home, -1n)).toThrow(/unix seconds/);
   });
 });

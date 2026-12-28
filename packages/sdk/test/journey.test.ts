@@ -9,8 +9,8 @@ import { ed25519 } from "@noble/curves/ed25519";
 import bs58 from "bs58";
 import { describe, expect, it, vi } from "vitest";
 import {
-  LOCALNET_DEPLOYMENT, SLOT_MS_ESTIMATE, bindingPda, bytesToHex, censusConfigPda, censusLeaf, censusTreePda, fieldToBytes32, hexToBytes, pk,
-  pocketAuthorizationContext, proofToBytes, registryLeaf, registryTreePda, relayerRequestDigest, sessionDeployment, toBase58,
+  LOCALNET_DEPLOYMENT, SLOT_MS_ESTIMATE, SYSVAR_CLOCK_ID, bindingPda, bytesToHex, censusConfigPda, censusLeaf, censusTreePda, fieldToBytes32, hexToBytes, pk,
+  pocketAuthorizationContext, proofToBytes, registryLeaf, registryTreePda, relayerRequestDigest, sessionDeployment, timelockPassed, toBase58,
   type Policy,
 } from "@ghostlink/common";
 import {
@@ -44,22 +44,29 @@ const registryWitness = {
 const LOCAL_GENESIS = bs58.encode(new Uint8Array(32).fill(7));
 const POCKET_PROGRAM = pk(LOCALNET_DEPLOYMENT.pocketProgram);
 
-/** A PocketV3 account with the fields owner software reads; everything else zero. */
-function pocketAccount(state: { home?: Uint8Array; policy?: Policy; nonce?: bigint; epoch?: bigint; pending?: PocketChange;
+/** The cluster time the owner proofs in circuits/keys/owner_actions.json were made at. */
+const NOW = 1_800_000_000n;
+const u64le = (v: bigint) => { const b = new Uint8Array(8); for (let i = 0; i < 8; i++) b[i] = Number((v >> BigInt(8 * i)) & 0xffn); return b; };
+/** The clock account: slot, epoch start, epoch, leader schedule epoch, unix time. */
+const clockAccount = (unixTimestamp: bigint, slot = 1_000n): ChainAccount => ({ owner: pk("Sysvar1111111111111111111111111111111111111"), lamports: 1n,
+  data: Uint8Array.from([slot, 0n, 0n, 0n, unixTimestamp].flatMap(v => [...u64le(v)])) });
+
+/** A PocketV4 account with the fields owner software reads; everything else zero. */
+function pocketAccount(state: { home?: Uint8Array; policy?: Policy; sweepNonce?: bigint; changeCount?: bigint; epoch?: bigint; pending?: PocketChange; pendingId?: bigint;
   maxExpiry?: bigint; appIdBytes?: Uint8Array; sessionExpiry?: bigint }): Uint8Array {
   const out = new Uint8Array(POCKET_ACCOUNT_SIZE);
   let off = 0;
   const put = (bytes: Uint8Array) => { out.set(bytes, off); off += bytes.length; };
-  const u64 = (v: bigint) => { const b = new Uint8Array(8); for (let i = 0; i < 8; i++) b[i] = Number((v >> BigInt(8 * i)) & 0xffn); put(b); };
-  put(sha256(new TextEncoder().encode("account:PocketV3")).subarray(0, 8));
+  const u64 = (v: bigint) => put(u64le(v));
+  put(sha256(new TextEncoder().encode("account:PocketV4")).subarray(0, 8));
   put(state.appIdBytes ?? fieldToBytes32(appId));
   put(fieldToBytes32(BigInt(vectors.identity.domainHash)));
   put(state.home ?? home);
   put(new Uint8Array(1 + 33)); u64(state.sessionExpiry ?? 5000n); u64(state.epoch ?? 0n);
   put(pocketChangeBorsh({ policy: state.policy ?? fixturePolicy() }).subarray(1));
-  if (state.pending) { put(new Uint8Array([1])); put(pocketChangeBorsh(state.pending)); u64(999n); } else put(new Uint8Array([0]));
+  if (state.pending) { put(new Uint8Array([1])); put(pocketChangeBorsh(state.pending)); u64(state.pendingId ?? 0n); u64(NOW + 86_400n); u64(999n); } else put(new Uint8Array([0]));
   off += 8 + 25 * 8 + 256 + 1;
-  u64(state.maxExpiry ?? 0n); u64(0n); u64(state.nonce ?? 0n);
+  u64(state.maxExpiry ?? 0n); u64(0n); u64(state.sweepNonce ?? 0n); u64(state.changeCount ?? 0n);
   return out;
 }
 
@@ -67,7 +74,10 @@ function chainOf(accounts: Map<string, ChainAccount>, slot = 1_000n, genesis = L
   return {
     getGenesisHash: vi.fn(async () => genesis),
     getSlot: vi.fn(async () => slot),
-    getAccount: vi.fn(async (address: Uint8Array) => accounts.get(bs58.encode(address)) ?? null),
+    getAccount: vi.fn(async (address: Uint8Array, _minContextSlot?: bigint) => {
+      const name = bs58.encode(address);
+      return accounts.get(name) ?? (name === SYSVAR_CLOCK_ID ? clockAccount(NOW, slot) : null);
+    }),
   } satisfies ChainReader;
 }
 const pocketOwned = (data: Uint8Array): ChainAccount => ({ owner: POCKET_PROGRAM, data, lamports: 10_000_000n });
@@ -105,15 +115,30 @@ describe("chain reads", () => {
 
   it("decodes the pocket fields owner actions bind, including the exact pending change bytes", () => {
     const newHome = new Uint8Array(32).fill(5);
-    const state = decodePocketAccount(pocketAccount({ nonce: 7n, epoch: 3n, maxExpiry: 4321n, pending: { home: newHome } }));
-    expect(state).toMatchObject({ ownerActionNonce: 7n, authorizationEpoch: 3n, maxSessionExpirySlot: 4321n, sessionExpirySlot: 5000n,
-      home, policy: fixturePolicy(), pending: { change: { home: newHome }, executableAfterSlot: 999n } });
+    const state = decodePocketAccount(pocketAccount({ sweepNonce: 7n, changeCount: 5n, epoch: 3n, maxExpiry: 4321n, pending: { home: newHome }, pendingId: 4n }));
+    expect(state).toMatchObject({ sessionSweepNonce: 7n, changeCount: 5n, authorizationEpoch: 3n, maxSessionExpirySlot: 4321n, sessionExpirySlot: 5000n,
+      home, policy: fixturePolicy(), pending: { id: 4n, change: { home: newHome }, executableAt: NOW + 86_400n, proposedSlot: 999n, executableFromSlot: 216_999n } });
+    expect(state.policy.maxPriceAgeSecs).toBe(90);
+    // A change waits for both: the day has passed here, the slots have not.
+    expect(timelockPassed(state.pending!, { unixTimestamp: NOW + 90_000n, slot: 216_998n })).toBe(false);
+    expect(timelockPassed(state.pending!, { unixTimestamp: NOW + 90_000n, slot: 216_999n })).toBe(true);
     expect(state.pending!.borsh).toEqual(pocketChangeBorsh({ home: newHome }));
     const policy = { ...fixturePolicy(), dailyCapUsdE6: 7_000_000n, speculative: undefined };
-    const withPolicy = decodePocketAccount(pocketAccount({ pending: { policy: fixturePolicy() }, policy, nonce: 2n }));
+    const withPolicy = decodePocketAccount(pocketAccount({ pending: { policy: fixturePolicy() }, policy, changeCount: 2n }));
     expect(withPolicy.pending!.change).toEqual({ policy: fixturePolicy() });
-    expect(withPolicy.ownerActionNonce).toBe(2n);
-    expect(() => decodePocketAccount(new Uint8Array(100))).toThrow(/PocketV3/);
+    expect(withPolicy.changeCount).toBe(2n);
+    expect(() => decodePocketAccount(new Uint8Array(100))).toThrow(/PocketV4/);
+    const older = pocketAccount({}); // An account of the previous layout is refused, not misread.
+    older.set(sha256(new TextEncoder().encode("account:PocketV3")).subarray(0, 8));
+    expect(() => decodePocketAccount(older)).toThrow(/not a PocketV4 account/);
+  });
+
+  it("reads the time from the cluster's clock account, and only from there", async () => {
+    const accounts = new Map<string, ChainAccount>([[SYSVAR_CLOCK_ID, clockAccount(NOW + 5n, 77n)]]);
+    const client = await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin, chain: chainOf(accounts) });
+    expect(await client.clusterClock()).toEqual({ unixTimestamp: NOW + 5n, slot: 77n });
+    accounts.set(SYSVAR_CLOCK_ID, { ...clockAccount(NOW), owner: POCKET_PROGRAM });
+    await expect(client.clusterClock()).rejects.toThrow(/did not return the cluster clock/);
   });
 
   it("checks the chain is the deployment's before reading, and refuses accounts of other programs", async () => {
@@ -351,7 +376,7 @@ describe("witnesses", () => {
 });
 
 describe("owner actions", () => {
-  const proved = (name: string) => actions[name] as { ownerActionNonce: string; proof: object; publicSignals: string[] };
+  const proved = (name: string) => actions[name] as { validUntil: string; proof: object; publicSignals: string[] };
   async function ownerClient(state: Parameters<typeof pocketAccount>[0], options: { fetchFn?: typeof fetch; afterProof?: () => void } = {}) {
     const accounts = new Map([[vectors.pdas.pocket.address, pocketOwned(pocketAccount(state))]]);
     const inputs: Record<string, unknown>[] = [];
@@ -368,34 +393,51 @@ describe("owner actions", () => {
     return { client, inputs, accounts };
   }
 
-  it("proves a sweep against the chain's nonce and home, exactly as the program checks it", async () => {
-    const { client, inputs } = await ownerClient({ nonce: 0n });
+  it("proves a sweep for the chain's home and a limited time, exactly as the program checks it", async () => {
+    const { client, inputs } = await ownerClient({});
     const authorization = await client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "sweep" });
     const fixture = proved("sweep");
     expect(inputs[0]).toEqual({ ...owner.private, registry_root: fixture.publicSignals[0], domain_hash: fixture.publicSignals[1],
       app_id: fixture.publicSignals[2], action_hash: fixture.publicSignals[3] });
-    expect(authorization).toMatchObject({ action: "sweep", pocket: pocketAddress, appId, ownerActionNonce: 0n, home,
+    expect(authorization).toMatchObject({ action: "sweep", pocket: pocketAddress, appId, validUntil: NOW + 1_800n, home,
       registryRoot: registryWitness.root, proof: proofToBytes(fixture.proof as never) });
     const request = ownerActionRequest(authorization, { tokenPairs: [{ source: new Uint8Array(32).fill(8), mint }] });
     expect(request).toEqual({ pocket: vectors.pdas.pocket.address, action: "sweep", home: bs58.encode(home),
       tokenPairs: [{ source: bs58.encode(new Uint8Array(32).fill(8)), mint: bs58.encode(mint) }],
       proofAHex: bytesToHex(authorization.proof.a), proofBHex: bytesToHex(authorization.proof.b), proofCHex: bytesToHex(authorization.proof.c),
-      registryRootHex: bytesToHex(fieldToBytes32(registryWitness.root)) });
+      registryRootHex: bytesToHex(fieldToBytes32(registryWitness.root)), validUntil: "1800001800" });
     const [budget, sweep] = client.ownerActionInstructions(authorization, { payer: home, tokenPairs: [{ source: wallet, destination: mint }] });
     expect(bs58.encode(budget!.programId)).toBe("ComputeBudget111111111111111111111111111111");
     expect(bs58.encode(sweep!.programId)).toBe(LOCALNET_DEPLOYMENT.pocketProgram);
     expect(sweep!.data.subarray(8)).toEqual(Uint8Array.from([1, ...authorization.proof.a, ...authorization.proof.b, ...authorization.proof.c,
-      ...fieldToBytes32(registryWitness.root)]));
+      ...fieldToBytes32(registryWitness.root), ...u64le(1_800_001_800n)]));
     expect(sweep!.keys.slice(-2).map(k => k.pubkey)).toEqual([wallet, mint]);
+  });
+
+  it("measures a proof's life on the cluster clock, never on this device's", async () => {
+    vi.useFakeTimers({ now: 0, toFake: ["Date"] }); // A device whose clock is decades behind.
+    try {
+      const { client, inputs, accounts } = await ownerClient({});
+      const prove = (validForSecs?: number) => client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "sweep", validForSecs });
+      accounts.set(SYSVAR_CLOCK_ID, clockAccount(NOW + 86_400n));
+      expect((await prove()).validUntil).toBe(BigInt(proved("sweepNextDay").validUntil));
+      expect(inputs[0]!.action_hash).toBe(proved("sweepNextDay").publicSignals[3]);
+      accounts.set(SYSVAR_CLOCK_ID, clockAccount(NOW + 1_200n));
+      expect((await prove(600)).validUntil).toBe(NOW + 1_800n);
+      for (const bad of [0, 59, 3_541, 90.5, NaN, -1, "600" as never]) await expect(prove(bad)).rejects.toThrow(/validForSecs must be 60 to 3540/);
+      expect(inputs).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
+    const slow = await ownerClient({}, { afterProof: () => { slow.accounts.set(SYSVAR_CLOCK_ID, clockAccount(NOW + 1_801n)); } });
+    await expect(slow.client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "sweep" })).rejects.toThrow(/expired while it was being made/);
   });
 
   it("submits through the relayer with a deterministic request ID, and keeps policy changes off the relayer", async () => {
     // The relayer's transaction lands: the pocket's session closes and its epoch rises.
     const fetchFn = relayer((_path, body) => {
-      accounts.set(vectors.pdas.pocket.address, pocketOwned(pocketAccount({ nonce: 1n, epoch: 1n, sessionExpiry: 0n })));
+      accounts.set(vectors.pdas.pocket.address, pocketOwned(pocketAccount({ epoch: 1n, sessionExpiry: 0n })));
       return confirmed(String(body.requestIdHex));
     });
-    const { client, accounts } = await ownerClient({ nonce: 0n }, { fetchFn });
+    const { client, accounts } = await ownerClient({}, { fetchFn });
     const revoke = await client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "revoke" });
     expect(await client.submitOwnerAction(revoke)).toMatchObject({ state: "confirmed" });
     const body = JSON.parse(String(fetchFn.mock.calls[0]![1]!.body));
@@ -410,7 +452,7 @@ describe("owner actions", () => {
   });
 
   it("does not take the relayer's word for a revoke", async () => {
-    const { client, accounts } = await ownerClient({ nonce: 0n }, { fetchFn: relayer() });
+    const { client, accounts } = await ownerClient({}, { fetchFn: relayer() });
     const revoke = await client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "revoke" });
     expect(revoke.authorizationEpoch).toBe(0n);
     const error = await client.submitOwnerAction(revoke, { timeoutMs: 30, pollMs: 5 }).catch((e: unknown) => e);
@@ -432,9 +474,9 @@ describe("owner actions", () => {
   });
 
   it("does not take the relayer's word for a sweep", async () => {
-    const { client, accounts } = await ownerClient({ nonce: 0n }, { fetchFn: relayer() });
+    const { client, accounts } = await ownerClient({}, { fetchFn: relayer() });
     const sweep = await client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "sweep" });
-    const source = new Uint8Array(32).fill(8), rent = 26_594_160n;
+    const source = new Uint8Array(32).fill(8), rent = 26_789_040n;
     const tokens = (amount: number) => { const data = new Uint8Array(165); data[64] = amount; accounts.set(bs58.encode(source), { owner: mint, data, lamports: 1n }); };
     const lamports = (value: bigint) => accounts.set(vectors.pdas.pocket.address, { ...pocketOwned(pocketAccount({})), lamports: value });
     const submit = () => client.submitOwnerAction(sweep, { timeoutMs: 0, tokenPairs: [{ source, mint }] });
@@ -453,33 +495,48 @@ describe("owner actions", () => {
 
   it("binds the exact change for propose and the chain's pending change for cancel", async () => {
     const newHome = hexToBytes(actions.newHome);
-    const proposing = await ownerClient({ nonce: 1n });
+    const proposing = await ownerClient({});
     const propose = await proposing.client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "propose", change: { home: newHome } });
     expect(proposing.inputs[0]!.action_hash).toBe(proved("proposeHome").publicSignals[3]);
-    expect(ownerActionRequest(propose).changeHex).toBe(bytesToHex(pocketChangeBorsh({ home: newHome })));
-    const cancelling = await ownerClient({ nonce: 2n, pending: { home: newHome } });
+    expect(ownerActionRequest(propose)).toMatchObject({ changeHex: bytesToHex(pocketChangeBorsh({ home: newHome })), validUntil: "1800001800" });
+    expect(propose.changeId).toBe(0n);
+    const cancelling = await ownerClient({ changeCount: 1n, pending: { home: newHome } });
     const cancel = await cancelling.client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "cancel" });
     expect(cancelling.inputs[0]!.action_hash).toBe(proved("cancel").publicSignals[3]);
-    expect(cancel.change).toEqual({ home: newHome });
+    expect(cancel).toMatchObject({ change: { home: newHome }, changeId: 0n });
+    // The same change proposed a second time is another change: it has its own number.
+    const second = await ownerClient({ changeCount: 2n, pending: { home: newHome }, pendingId: 1n });
+    expect((await second.client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "cancel" })).changeId).toBe(1n);
+    expect(second.inputs[0]!.action_hash).toBe(proved("cancelSecond").publicSignals[3]);
     await expect(cancelling.client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "propose", change: { home } }))
       .rejects.toThrow(/already pending/);
     await expect(proposing.client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "cancel" })).rejects.toThrow(/no change is pending/);
   });
 
   it("refuses stale or substituted owner proofs and missing pockets", async () => {
-    const moved = await ownerClient({ nonce: 0n }, { afterProof: () => {
-      moved.accounts.set(vectors.pdas.pocket.address, pocketOwned(pocketAccount({ nonce: 1n })));
-    } });
-    await expect(moved.client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "sweep" })).rejects.toThrow(/nonce moved/);
-    const { client, accounts } = await ownerClient({ nonce: 0n, appIdBytes: new Uint8Array(32).fill(1) });
+    type State = Parameters<typeof pocketAccount>[0];
+    const newHome = hexToBytes(actions.newHome), pending = { home: newHome };
+    const whileProving = async (action: "sweep" | "revoke" | "propose" | "cancel", from: State, to: State) => {
+      const t = await ownerClient(from, { afterProof: () => { t.accounts.set(vectors.pdas.pocket.address, pocketOwned(pocketAccount(to))); } });
+      return t.client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action, ...(action === "propose" ? { change: pending } : {}) });
+    };
+    for (const [action, from, to] of [["sweep", {}, { home: newHome }], ["revoke", {}, { epoch: 1n }], ["propose", {}, { changeCount: 1n }],
+      ["propose", {}, { pending, changeCount: 1n }], ["cancel", { pending, changeCount: 1n }, { changeCount: 1n }],
+      ["cancel", { pending, changeCount: 1n }, { pending, pendingId: 1n, changeCount: 2n }]] as const) {
+      await expect(whileProving(action, from, to), action).rejects.toThrow(/pocket changed while proving/);
+    }
+    // What an action does not depend on may move: a bot's sweep or a new proposal does not cost the owner a proof.
+    await expect(whileProving("sweep", {}, { sweepNonce: 1n, epoch: 1n, pending, changeCount: 1n })).resolves.toBeDefined();
+    await expect(whileProving("revoke", {}, { sweepNonce: 1n, changeCount: 1n })).resolves.toBeDefined();
+    const { client, accounts } = await ownerClient({ appIdBytes: new Uint8Array(32).fill(1) });
     await expect(client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "sweep" })).rejects.toThrow(/does not belong/);
     accounts.clear();
     await expect(client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "sweep" })).rejects.toThrow(/no pocket/);
     await expect(client.proveOwnerAction({ identity: { ...identity, commitment: 1n }, witness: { registry: registryWitness }, action: "sweep" }))
       .rejects.toThrow(/registry witness/);
-    const substituting = await ownerClient({ nonce: 1n });
-    // The nonce-1 sweep fixture exists, so the prover answers with the nonce-0 one: a different action.
-    (substituting.client.config.prover!.prove as ReturnType<typeof vi.fn>).mockResolvedValueOnce(structuredClone(proved("sweep")));
+    const substituting = await ownerClient({});
+    // The prover answers with a sweep proof for the next day: a different action.
+    (substituting.client.config.prover!.prove as ReturnType<typeof vi.fn>).mockResolvedValueOnce(structuredClone(proved("sweepNextDay")));
     await expect(substituting.client.proveOwnerAction({ identity, witness: { registry: registryWitness }, action: "sweep" }))
       .rejects.toThrow(/different owner action/);
   });

@@ -81,9 +81,10 @@ function endpoint(value: unknown, origin: boolean, loopback: boolean): string {
 
 export function canonicalConsentPolicy(raw: unknown): PolicyDto {
   const p = consentObject(raw, ["dailyCapUsdE6", "maxSlippageBps", "bigActionThresholdUsdE6", "noOracleCapUsdE6",
-    "sessionMaxSlots", "allowedOutMints", "oracleFeeds"], ["speculative"]);
+    "sessionMaxSlots", "maxPriceAgeSecs", "allowedOutMints", "oracleFeeds"], ["speculative"]);
   for (const k of ["dailyCapUsdE6", "bigActionThresholdUsdE6", "noOracleCapUsdE6", "sessionMaxSlots"]) consentDecimal(p[k]);
-  if (BigInt(p.sessionMaxSlots) === 0n || !Number.isInteger(p.maxSlippageBps) || p.maxSlippageBps < 0 || p.maxSlippageBps > 10_000) {
+  if (BigInt(p.sessionMaxSlots) === 0n || !Number.isInteger(p.maxSlippageBps) || p.maxSlippageBps < 0 || p.maxSlippageBps > 10_000 ||
+    !Number.isInteger(p.maxPriceAgeSecs)) {
     throw new Error("invalid consent policy limits");
   }
   if (!Array.isArray(p.allowedOutMints) || p.allowedOutMints.length > 8 || !Array.isArray(p.oracleFeeds) || p.oracleFeeds.length > 8) {
@@ -102,7 +103,7 @@ export function canonicalConsentPolicy(raw: unknown): PolicyDto {
     s.baseMints.forEach(consentAddress);
   }
   const policy = policyFromDto(p as PolicyDto);
-  policyHash(policy); // The identical policy encoder used by on-chain authorization.
+  policyHash(policy); // The identical policy encoder used by on-chain authorization. It also checks the range of the price age.
   assertPolicyCanTrade(policy); // An owner should never be asked to approve a pocket nobody can use.
   return JSON.parse(JSON.stringify(policyToDto(policy))) as PolicyDto;
 }

@@ -34,7 +34,7 @@ function key(value: Uint8Array): Uint8Array {
  * one classic SPL transfer. No extra signers, accounts or fee-setting instructions.
  *
  * This is structural validation, not chain/account/fee evidence or permission to
- * trade. The caller must check the RPC genesis, confirmed PocketV3/mint/accounts,
+ * trade. The caller must check the RPC genesis, confirmed PocketV4/mint/accounts,
  * chain header, transaction fee and possible ATA rent, and show them for consent.
  * Sign only the returned bytes; do not append instructions. This function never
  * calls a wallet, signs, sends, or confirms a transaction.

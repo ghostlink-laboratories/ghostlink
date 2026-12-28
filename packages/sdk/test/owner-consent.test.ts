@@ -87,6 +87,8 @@ describe("trusted owner consent", () => {
       (s: any) => { s.consent.home = bs58.encode(new Uint8Array(32).fill(3)); },
       (s: any) => { s.consent.pocket = bs58.encode(new Uint8Array(32).fill(3)); },
       (s: any) => { s.consent.policy.dailyCapUsdE6 = "999999999"; }, (s: any) => { s.consent.policy.sessionMaxSlots = "0216000"; },
+      (s: any) => { s.consent.policy.maxPriceAgeSecs = 91; }, (s: any) => { s.consent.policy.maxPriceAgeSecs = "90"; },
+      (s: any) => { s.consent.policy.maxPriceAgeSecs = 301; }, (s: any) => { delete s.consent.policy.maxPriceAgeSecs; },
       (s: any) => { s.consent.deployment.genesisHash = bs58.encode(new Uint8Array(32).fill(4)); },
       (s: any) => { s.consent.sessionKeyHex = "00".repeat(32); }, (s: any) => { s.consent.sessionExpirySlot = "1"; },
       (s: any) => { s.consent.expiresAt += 901; }, (s: any) => { s.consent.createdAt += 31; },

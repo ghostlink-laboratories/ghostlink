@@ -78,7 +78,7 @@ const account = (pubkey: Uint8Array, isSigner: boolean, isWritable: boolean): In
 function writePolicy(w: Writer, p: Policy): void {
   policyBytes(p); // the canonical validation the program and relayer apply
   w.int(p.dailyCapUsdE6, 8).int(p.maxSlippageBps, 2).int(p.bigActionThresholdUsdE6, 8).int(p.noOracleCapUsdE6, 8)
-    .int(p.sessionMaxSlots, 8)
+    .int(p.sessionMaxSlots, 8).int(p.maxPriceAgeSecs, 2)
     .vec(p.allowedOutMints, (m) => w.fixed(m, 32))
     .vec(p.oracleFeeds, (f) => w.fixed(f.mint, 32).fixed(f.feedId, 32).u8(f.decimals));
   if (!p.speculative) { w.u8(0); return; }
@@ -139,10 +139,13 @@ export function snapshotInstruction(d: ProgramDeployment, payer: Uint8Array, wal
 export interface OwnerProofArgs {
   proof: ProofBytes;
   registryRoot: Uint8Array;
+  /** Unix seconds; the proof's action digest binds the same value. */
+  validUntil: bigint;
 }
 
 function writeOwnerProof(w: Writer, p: OwnerProofArgs): Writer {
-  return w.fixed(p.proof.a, 64).fixed(p.proof.b, 128).fixed(p.proof.c, 64).fixed(p.registryRoot, 32);
+  // The program reads an i64; the digest functions refuse a negative or larger value.
+  return w.fixed(p.proof.a, 64).fixed(p.proof.b, 128).fixed(p.proof.c, 64).fixed(p.registryRoot, 32).int(p.validUntil, 8);
 }
 
 function ownerKeys(d: ProgramDeployment, payer: Uint8Array, pocket: Uint8Array): InstructionAccount[] {
@@ -184,7 +187,7 @@ export function cancelChangeInstruction(d: ProgramDeployment, payer: Uint8Array,
     data: anchorData("cancel_change", writeOwnerProof(new Writer(), proof).out()) };
 }
 
-/** Permissionless: applies a staged change once its timelock has passed. */
+/** Permissionless: applies a staged change once both of its waits are over (`timelockPassed`). */
 export function executeChangeInstruction(d: ProgramDeployment, payer: Uint8Array, pocket: Uint8Array): GhostLinkInstruction {
   return { programId: pk(d.pocketProgram), keys: [account(payer, true, false), account(pocket, false, true)],
     data: anchorData("execute_change") };

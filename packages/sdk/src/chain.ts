@@ -2,20 +2,24 @@
  * Chain reads, without an RPC client in the bundle.
  *
  * The SDK reads the genesis hash (to check it is the deployment's chain),
- * the current slot, single accounts (a pocket's owner action nonce,
- * revocation epoch, home and pending change; the registry and census roots;
- * the census fee) and, optionally, how long slots take. It never sends a
- * transaction. Pass any object with the methods of `ChainReader`: a short
+ * the current slot, single accounts (a pocket's revocation epoch, home and
+ * pending change; the cluster clock; the registry and census roots; the
+ * census fee; the token accounts a sweep names) and, optionally, how long
+ * slots take. It never sends a transaction. Pass any object with the methods of `ChainReader`: a short
  * adapter over your existing RPC client, or `jsonRpcChainReader(url)`, which
  * speaks Solana JSON-RPC over `fetch` and adds no dependency.
  *
- * Treat the reader as trusted: owner proofs bind the nonce it reports. A
- * wrong nonce makes the program reject the proof, so a lying RPC can waste
- * an action, never redirect one.
+ * Treat the reader as trusted: owner proofs bind what it reports. A wrong
+ * home, epoch or change number makes the program reject the proof. A wrong
+ * clock gives a proof that is refused now, or one that becomes valid at a
+ * later time than you meant. So a lying RPC can waste or delay an action,
+ * never redirect one.
  */
 import { sha256 } from "@noble/hashes/sha256";
 import bs58 from "bs58";
-import { ROOT_HISTORY_SIZE, TREE_DEPTH, assertSecureUrl, requestJson, type Policy } from "@ghostlink/common";
+import {
+  POCKET_ACCOUNT_SIZE, ROOT_HISTORY_SIZE, TIMELOCK_MIN_SLOTS, TREE_DEPTH, assertSecureUrl, requestJson, type Policy,
+} from "@ghostlink/common";
 import { unboundFetch } from "./transport.js";
 
 /** One entry of `getRecentPerformanceSamples`: how many slots the cluster produced in how many seconds. */
@@ -119,10 +123,25 @@ export function decodeTreeRoots(data: Uint8Array): Uint8Array[] {
     .filter((root) => root.some((b) => b !== 0));
 }
 
-/** A home or policy change, staged behind the pocket's 24-hour timelock. */
+/** A home or policy change, staged behind the pocket's timelock: 24 hours and 216,000 slots, both. */
 export type PocketChange = { home: Uint8Array } | { policy: Policy };
 
-/** The PocketV3 fields owner software needs. */
+/** A staged change. Pass it to `timelockPassed` with `client.clusterClock()` to see whether it can be executed. */
+export interface PendingChange {
+  /** The change's number in this pocket. A cancel names it, so it can never cancel a later change. */
+  id: bigint;
+  change: PocketChange;
+  /** The change's exact on-chain encoding, which a cancel proof binds. */
+  borsh: Uint8Array;
+  /** Unix seconds on the cluster clock. The change cannot be executed before this time... */
+  executableAt: bigint;
+  /** ...nor before this slot. After an outage the time can pass well before the slots do. */
+  executableFromSlot: bigint;
+  /** The slot it was proposed in. */
+  proposedSlot: bigint;
+}
+
+/** The PocketV4 fields owner software needs. */
 export interface PocketState {
   appId: Uint8Array;
   domainHash: Uint8Array;
@@ -135,32 +154,33 @@ export interface PocketState {
   /** Raised by every revoke; session authorizations bind it. */
   authorizationEpoch: bigint;
   policy: Policy;
-  /** `borsh` is the change's exact on-chain encoding, which a cancel proof binds. */
-  pending?: { change: PocketChange; borsh: Uint8Array; executableAfterSlot: bigint };
+  pending?: PendingChange;
   /** Every new session must expire after this slot (the replay guard). */
   maxSessionExpirySlot: bigint;
-  /** Consumed by every owner action and executed change; owner proofs bind it. */
-  ownerActionNonce: bigint;
+  /** Raised by every sweep a session key signed; the next such signature binds it. */
+  sessionSweepNonce: bigint;
+  /** How many changes were ever proposed. The next one gets this number as its id, and a propose proof binds it. */
+  changeCount: bigint;
 }
 
-/** Discriminator plus PocketV3::INIT_SPACE (programs/pocket). Any other size is a layout this SDK does not know. */
-export const POCKET_ACCOUNT_SIZE = 3693;
-const POCKET_DISCRIMINATOR = sha256(new TextEncoder().encode("account:PocketV3")).subarray(0, 8);
+/** Discriminator plus PocketV4::INIT_SPACE (programs/pocket). Any other size is a layout this SDK does not know. */
+export { POCKET_ACCOUNT_SIZE };
+const POCKET_DISCRIMINATOR = sha256(new TextEncoder().encode("account:PocketV4")).subarray(0, 8);
 /** Spending window (latest bucket + 25 buckets), nonce bitmap, bump. */
 const BEFORE_MAX_EXPIRY = 8 + 25 * 8 + 256 + 1;
 
 /**
- * Decodes a PocketV3 account. Check that the account is owned by the
+ * Decodes a PocketV4 account. Check that the account is owned by the
  * deployment's pocket program first (`GhostLink.pocketState` does).
  */
 export function decodePocketAccount(data: Uint8Array): PocketState {
   if (!(data instanceof Uint8Array) || data.length !== POCKET_ACCOUNT_SIZE ||
     !POCKET_DISCRIMINATOR.every((b, i) => data[i] === b)) {
-    throw new Error(`not a PocketV3 account of ${POCKET_ACCOUNT_SIZE} bytes`);
+    throw new Error(`not a PocketV4 account of ${POCKET_ACCOUNT_SIZE} bytes`);
   }
   let off = 8;
   const take = (size: number) => {
-    if (off + size > data.length) throw new Error("truncated PocketV3 account");
+    if (off + size > data.length) throw new Error("truncated PocketV4 account");
     const bytes = data.slice(off, off + size);
     off += size;
     return bytes;
@@ -174,19 +194,19 @@ export function decodePocketAccount(data: Uint8Array): PocketState {
   const u8 = () => Number(int(1));
   const vec = <T>(read: () => T): T[] => {
     const n = Number(int(4));
-    if (n > 8) throw new Error("invalid PocketV3 vector length");
+    if (n > 8) throw new Error("invalid PocketV4 vector length");
     return Array.from({ length: n }, read);
   };
   const policy = (): Policy => {
     const p: Policy = {
       dailyCapUsdE6: int(8), maxSlippageBps: Number(int(2)), bigActionThresholdUsdE6: int(8), noOracleCapUsdE6: int(8),
-      sessionMaxSlots: int(8), allowedOutMints: vec(() => take(32)),
+      sessionMaxSlots: int(8), maxPriceAgeSecs: Number(int(2)), allowedOutMints: vec(() => take(32)),
       oracleFeeds: vec(() => ({ mint: take(32), feedId: take(32), decimals: u8() })),
     };
     const flag = u8();
     if (flag === 1) {
       p.speculative = { dailyBuyCapUsdE6: int(8), maxCostExposureUsdE6: int(8), maxPositions: u8(), baseMints: vec(() => take(32)) };
-    } else if (flag !== 0) throw new Error("invalid PocketV3 speculative flag");
+    } else if (flag !== 0) throw new Error("invalid PocketV4 speculative flag");
     return p;
   };
   const appId = take(32), domainHash = take(32), home = take(32);
@@ -197,15 +217,16 @@ export function decodePocketAccount(data: Uint8Array): PocketState {
   if (hasPending === 1) {
     const start = off;
     const tag = u8();
-    if (tag !== 0 && tag !== 1) throw new Error("invalid PocketV3 change variant");
+    if (tag !== 0 && tag !== 1) throw new Error("invalid PocketV4 change variant");
     const change: PocketChange = tag === 0 ? { home: take(32) } : { policy: policy() };
     const borsh = data.slice(start, off);
-    pending = { change, borsh, executableAfterSlot: int(8) };
-  } else if (hasPending !== 0) throw new Error("invalid PocketV3 pending flag");
+    const id = int(8), executableAt = BigInt.asIntN(64, int(8)), proposedSlot = int(8);
+    pending = { id, change, borsh, executableAt, executableFromSlot: proposedSlot + TIMELOCK_MIN_SLOTS, proposedSlot };
+  } else if (hasPending !== 0) throw new Error("invalid PocketV4 pending flag");
   take(BEFORE_MAX_EXPIRY);
   const maxSessionExpirySlot = int(8);
   int(8); // nonce base
-  const ownerActionNonce = int(8);
+  const sessionSweepNonce = int(8), changeCount = int(8);
   return { appId, domainHash, home, sessionKind, sessionKey, sessionExpirySlot, authorizationEpoch, policy: current, pending,
-    maxSessionExpirySlot, ownerActionNonce };
+    maxSessionExpirySlot, sessionSweepNonce, changeCount };
 }

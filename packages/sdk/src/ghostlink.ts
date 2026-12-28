@@ -12,7 +12,9 @@ import {
   DeploymentError,
   FIELD_PRIME,
   LOCALNET_DEPLOYMENT,
+  MAX_OWNER_PROOF_SECS,
   SLOT_MS_ESTIMATE,
+  SYSVAR_CLOCK_ID,
   FieldElement,
   IncrementalTree,
   Policy,
@@ -25,9 +27,11 @@ import {
   bindingPda,
   bytes32ToField,
   bytesToHex,
+  cancelChangeDigest,
   censusConfigPda,
   censusLeaf,
   censusTreePda,
+  decodeClockAccount,
   domainHash as deriveDomainHash,
   fieldToBytes32,
   getJson,
@@ -37,11 +41,14 @@ import {
   intentHash,
   joinBytes32,
   joinUrl,
+  ownerRevokeDigest,
+  ownerSweepDigest,
   parseDeployment,
   pocketAuthorizationContext,
   pocketPda,
   policyHash,
   proofToBytes,
+  proposeChangeDigest,
   registryLeaf,
   registryTreePda,
   relayerRequestDigest,
@@ -51,6 +58,7 @@ import {
   toBase58,
   type BindingResponse,
   type CensusLatestResponse,
+  type ClusterClock,
   type DeploymentManifest,
   type IntentRequest,
   type IntentSubmission,
@@ -81,13 +89,9 @@ import {
   SESSION_KIND_ED25519, copySessionPublicKey, sessionCommitmentFor, softwareSession, type SessionPublicKey, type SessionSigner,
 } from "./session.js";
 import {
-  cancelDigest,
-  changeDigest,
   derivePocket,
   fundingOptions,
-  revokeDigest,
   signIntent,
-  sweepDigest,
   type FundingOptions,
   type IntentParams,
   type PocketAddress,
@@ -283,6 +287,11 @@ export interface OwnerActionParams {
   action: OwnerActionKind;
   /** Propose only: the new home or the complete new policy. */
   change?: PocketChange;
+  /**
+   * How long the proof stays valid, in seconds of the cluster clock: 60 to
+   * 3,540, default 1,800. Until then anyone who has the proof can use it.
+   */
+  validForSecs?: number;
 }
 
 /**
@@ -375,6 +384,9 @@ const CENSUS_CONFIG_DISCRIMINATOR = sha256(new TextEncoder().encode("account:Con
 
 /** Rent the pocket account keeps (128 bytes of overhead, 6,960 lamports a byte). */
 const POCKET_RENT_LAMPORTS = BigInt((128 + POCKET_ACCOUNT_SIZE) * 6_960);
+const SYSVAR_PROGRAM_ID = "Sysvar1111111111111111111111111111111111111";
+/** An owner proof's lifetime: the default, and the most, a minute under the program's limit so that a node slightly behind still takes it. */
+const OWNER_PROOF_SECS = 1_800, LONGEST_OWNER_PROOF_SECS = Number(MAX_OWNER_PROOF_SECS) - 60;
 
 /** Proof verification on chain; the compute-budget instruction every owner action and session opening carries. */
 const PROOF_COMPUTE_UNITS = 400_000;
@@ -448,6 +460,17 @@ export class GhostLink {
     if (slot < 0n || slot >= 1n << 64n) throw new Error("chain reader returned an invalid slot");
     if (slot > this.#slot) this.#slot = slot;
     return this.#slot;
+  }
+
+  /**
+   * The cluster's own slot and time, from its clock account. The programs
+   * measure daily caps, the timelock and the expiry of owner proofs with it;
+   * this device's clock plays no part.
+   */
+  async clusterClock(): Promise<ClusterClock> {
+    const account = await (await this.#chain()).getAccount(base58(SYSVAR_CLOCK_ID), this.#slot > 0n ? this.#slot : undefined);
+    if (!account || toBase58(account.owner) !== SYSVAR_PROGRAM_ID) throw new Error("the chain reader did not return the cluster clock");
+    return decodeClockAccount(account.data);
   }
 
   /**
@@ -1051,16 +1074,19 @@ export class GhostLink {
    * Proves one owner action on this identity's pocket for this origin:
    * `sweep` (every balance home), `revoke` (end the session and invalidate
    * every earlier session authorization), `propose` (stage a home or policy
-   * change behind the 24-hour timelock) or `cancel` (drop the staged
-   * change). Reads the pocket's current owner action nonce, home and
-   * pending change from `chain`, proves on this device, and checks the
-   * nonce did not move meanwhile. Submit the result with
-   * `submitOwnerAction` or `ownerActionInstructions`, once.
+   * change behind the timelock: 24 hours and 216,000 slots, both) or `cancel`
+   * (drop the staged change). Reads the pocket and the cluster clock from
+   * `chain`, proves on this device, and checks that what the proof binds did
+   * not change meanwhile. The proof is valid for `validForSecs`; submit it
+   * with `submitOwnerAction` or `ownerActionInstructions` before then.
    */
   async proveOwnerAction(params: OwnerActionParams): Promise<OwnerAuthorization> {
     const prover = this.config.prover;
     if (!prover) throw new Error("no prover configured");
-    const { identity, action } = params;
+    const { identity, action, validForSecs = OWNER_PROOF_SECS } = params;
+    if (!Number.isInteger(validForSecs) || validForSecs < 60 || validForSecs > LONGEST_OWNER_PROOF_SECS) {
+      throw new Error(`validForSecs must be 60 to ${LONGEST_OWNER_PROOF_SECS} seconds`);
+    }
     const registry = params.witness?.registry;
     if (!registry || !(registry.walletPubkey instanceof Uint8Array) || !verifyWitness(registryLeaf(registry.walletPubkey, identity.commitment), registry)) {
       throw new Error("invalid registry witness for this identity");
@@ -1073,24 +1099,36 @@ export class GhostLink {
     if (bytesToHex(state.appId) !== bytesToHex(fieldBytes(appId)) || bytesToHex(state.domainHash) !== bytesToHex(fieldBytes(dHash))) {
       throw new Error("the pocket account does not belong to this identity and origin");
     }
-    const nonce = state.ownerActionNonce;
-    let digest: Uint8Array, change: PocketChange | undefined, changeBorsh: Uint8Array | undefined;
+    const validUntil = (await this.clusterClock()).unixTimestamp + BigInt(validForSecs);
+    let digest: Uint8Array, change: PocketChange | undefined, changeBorsh: Uint8Array | undefined, changeId: bigint | undefined;
+    /** Whether the pocket still is as the proof says it is. */
+    let holds: (now: PocketState) => boolean;
     switch (action) {
-      case "sweep": digest = sweepDigest(pocket, nonce); break;
-      case "revoke": digest = revokeDigest(pocket, nonce); break;
+      case "sweep":
+        digest = ownerSweepDigest(pocket, state.home, validUntil);
+        holds = (now) => bytesToHex(now.home) === bytesToHex(state.home);
+        break;
+      case "revoke":
+        digest = ownerRevokeDigest(pocket, state.authorizationEpoch, validUntil);
+        holds = (now) => now.authorizationEpoch === state.authorizationEpoch;
+        break;
       case "propose":
         if (!params.change) throw new Error("propose needs a change: { home } or { policy }");
         if (state.pending) throw new Error("a change is already pending; cancel it first");
         change = params.change;
         if ("policy" in change) assertPolicyCanTrade(change.policy);
         changeBorsh = pocketChangeBorsh(change);
-        digest = changeDigest(pocket, changeBorsh, nonce);
+        changeId = state.changeCount;
+        digest = proposeChangeDigest(pocket, changeBorsh, changeId, validUntil);
+        holds = (now) => !now.pending && now.changeCount === state.changeCount;
         break;
       case "cancel":
         if (!state.pending) throw new Error("no change is pending");
         change = state.pending.change;
         changeBorsh = state.pending.borsh;
-        digest = cancelDigest(pocket, changeBorsh, nonce);
+        changeId = state.pending.id;
+        digest = cancelChangeDigest(pocket, changeBorsh, changeId, validUntil);
+        holds = (now) => now.pending?.id === changeId;
         break;
       default: throw new Error("unknown owner action");
     }
@@ -1107,12 +1145,13 @@ export class GhostLink {
       throw new Error("prover returned a different owner action");
     }
     const after = await this.pocketState(pocket);
-    if (after?.ownerActionNonce !== nonce) throw new Error("the pocket's owner action nonce moved while proving; prove again from fresh state");
+    if (!after || !holds(after)) throw new Error("the pocket changed while proving; prove again from fresh state");
+    if ((await this.clusterClock()).unixTimestamp > validUntil) throw new Error("the proof expired while it was being made; prove again");
     return {
-      action, pocket, appId, ownerActionNonce: nonce, registryRoot: registry.root, proof: proofToBytes(result.proof as never),
+      action, pocket, appId, validUntil, registryRoot: registry.root, proof: proofToBytes(result.proof as never),
       ...(action === "sweep" ? { home: state.home } : {}),
       ...(action === "revoke" ? { authorizationEpoch: state.authorizationEpoch } : {}),
-      ...(change ? { change, changeBorsh } : {}),
+      ...(change ? { change, changeBorsh, changeId } : {}),
     };
   }
 
@@ -1184,7 +1223,7 @@ export class GhostLink {
     tokenPairs?: readonly { source: Uint8Array; destination: Uint8Array }[];
   }): GhostLinkInstruction[] {
     const a = authorization, d = this.deployment;
-    const proof = { proof: a.proof, registryRoot: fieldBytes(a.registryRoot) };
+    const proof = { proof: a.proof, registryRoot: fieldBytes(a.registryRoot), validUntil: a.validUntil };
     let ix: GhostLinkInstruction;
     switch (a.action) {
       case "sweep":
@@ -1204,10 +1243,12 @@ export class GhostLink {
   }
 
   /**
-   * Applies a staged change once `pocketState(...).pending.executableAfterSlot`
-   * has passed. Anyone may send it and no proof is needed: the owner
-   * authorized the change when proposing it. The watcher service sends it
-   * automatically when it runs.
+   * Applies a staged change once both of its waits are over: the 24 hours
+   * (`pending.executableAt`) and the 216,000 slots (`pending.executableFromSlot`).
+   * `timelockPassed(state.pending, await client.clusterClock())` checks both.
+   * Anyone may send it and no proof is needed: the owner authorized the
+   * change when proposing it. The watcher service sends it automatically
+   * when it runs.
    */
   executeChangeInstructions(pocket: Uint8Array, payer: Uint8Array): GhostLinkInstruction[] {
     return [executeChangeInstruction(this.deployment, payer, pocket)];
@@ -1290,6 +1331,7 @@ export function policyToDto(p: Policy): PolicyDto {
     bigActionThresholdUsdE6: p.bigActionThresholdUsdE6.toString(),
     noOracleCapUsdE6: p.noOracleCapUsdE6.toString(),
     sessionMaxSlots: p.sessionMaxSlots.toString(),
+    maxPriceAgeSecs: p.maxPriceAgeSecs,
     allowedOutMints: p.allowedOutMints.map(toBase58),
     speculative: p.speculative && { dailyBuyCapUsdE6: p.speculative.dailyBuyCapUsdE6.toString(),
       maxCostExposureUsdE6: p.speculative.maxCostExposureUsdE6.toString(),
@@ -1310,6 +1352,7 @@ export function policyFromDto(d: PolicyDto): Policy {
     bigActionThresholdUsdE6: BigInt(d.bigActionThresholdUsdE6),
     noOracleCapUsdE6: BigInt(d.noOracleCapUsdE6),
     sessionMaxSlots: BigInt(d.sessionMaxSlots),
+    maxPriceAgeSecs: d.maxPriceAgeSecs,
     allowedOutMints: d.allowedOutMints.map(bs58decode),
     speculative: d.speculative && { dailyBuyCapUsdE6: BigInt(d.speculative.dailyBuyCapUsdE6),
       maxCostExposureUsdE6: BigInt(d.speculative.maxCostExposureUsdE6),

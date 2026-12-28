@@ -3,10 +3,11 @@
  *
  * Every action is authorized by an owner proof made on the owner's device
  * from the identity secret and the registry witness. The proof binds the
- * pocket, the action, the pocket's current `owner_action_nonce` and, for a
- * change, the exact change, so it is good for exactly one action. Making
- * one is `GhostLink.proveOwnerAction`; this module holds the plain data
- * types and the wire request.
+ * pocket, the action, the time it is valid until and what the action works
+ * on: a sweep the home, a revoke the revocation epoch, a proposal the change
+ * and its number, a cancel the pending change and its id. Making one is
+ * `GhostLink.proveOwnerAction`; this module holds the plain data types and
+ * the wire request.
  */
 import {
   bytesToHex, fieldToBytes32, toBase58,
@@ -18,19 +19,23 @@ export type OwnerActionKind = "sweep" | "revoke" | "propose" | "cancel";
 
 /**
  * One proved owner action. Public data: it can authorize only this action
- * on this pocket at this nonce, and anyone may submit it. Submit it once;
- * after a lost reply check the chain (the nonce moved or not) instead of
- * proving again.
+ * on this pocket, and anyone may submit it until `validUntil`. A revoke, a
+ * proposal and a cancel work once. A sweep can run again until it expires,
+ * which lets one proof cover several batches of token accounts, and always
+ * pays the same home. After a lost reply submit the same authorization again
+ * instead of proving a new one.
  */
 export interface OwnerAuthorization {
   action: OwnerActionKind;
   /** The pocket address (32 bytes). */
   pocket: Uint8Array;
   appId: FieldElement;
-  /** The nonce the proof binds; the action consumes it. */
-  ownerActionNonce: bigint;
+  /** Unix seconds on the cluster clock: the program refuses the proof after this, and earlier than an hour before it. */
+  validUntil: bigint;
   /** Revoke only: the pocket's revocation epoch when the proof was made; the revoke raises it. */
   authorizationEpoch?: bigint;
+  /** Propose: the number the change will get. Cancel: the id of the pending change. The proof binds it. */
+  changeId?: bigint;
   /** Sweep only: the pocket's recovery home read from the chain. Funds go only there. */
   home?: Uint8Array;
   /** Propose and cancel: the change, and its Borsh encoding the proof binds. */
@@ -64,6 +69,7 @@ export function ownerActionRequest(authorization: OwnerAuthorization, options: {
     proofBHex: bytesToHex(a.proof.b),
     proofCHex: bytesToHex(a.proof.c),
     registryRootHex: bytesToHex(fieldToBytes32(a.registryRoot)),
+    validUntil: a.validUntil.toString(),
   };
   if (a.action === "sweep") {
     if (!(a.home instanceof Uint8Array) || a.home.length !== 32) throw new Error("a sweep authorization carries the pocket's home");

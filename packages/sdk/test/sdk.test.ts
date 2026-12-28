@@ -26,10 +26,10 @@ import {
   deriveIdentity,
   derivePocket,
   changeHomeBorsh,
-  changeDigest,
   signIntent,
   softwareSession,
-  sweepDigest,
+  ownerSweepDigest,
+  proposeChangeDigest,
   normalizeDerToLowS,
 } from "../src/index.js";
 
@@ -242,9 +242,10 @@ describe("action digests", () => {
       return (n % FIELD_P).toString();
     };
     const pocket = bs58.decode(vectors.pdas.pocket.address);
-    expect(toField(sweepDigest(pocket, BigInt(actions.sweep.ownerActionNonce)))).toBe(actions.sweep.publicSignals[3]);
+    const home = hexToBytes(vectors.identity.homeAddress);
+    expect(toField(ownerSweepDigest(pocket, home, BigInt(actions.sweep.validUntil)))).toBe(actions.sweep.publicSignals[3]);
     const change = changeHomeBorsh(hexToBytes(actions.newHome));
-    expect(toField(changeDigest(pocket, change, BigInt(actions.proposeHome.ownerActionNonce)))).toBe(actions.proposeHome.publicSignals[3]);
+    expect(toField(proposeChangeDigest(pocket, change, 0n, BigInt(actions.proposeHome.validUntil)))).toBe(actions.proposeHome.publicSignals[3]);
   });
 });
 

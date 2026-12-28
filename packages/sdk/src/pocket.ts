@@ -6,7 +6,6 @@
  * bytes itself. Policy enforcement, including passkey requirements for
  * big/no-oracle actions, lives in the on-chain program.
  */
-import { sha256 } from "@noble/hashes/sha256";
 import {
   FieldElement,
   Intent,
@@ -20,7 +19,6 @@ import {
   policyHash,
   pocketPda,
   toBase58,
-  u64le,
   type DeploymentManifest,
 } from "@ghostlink/common";
 import type { SessionSigner, SessionSignature } from "./session.js";
@@ -110,22 +108,10 @@ export async function signIntent(
   return { intent, hash, signature };
 }
 
-/** Owner/session action digests bind the current on-chain owner action nonce. */
-export function sweepDigest(pocketAddress: Uint8Array, ownerActionNonce: bigint): Uint8Array {
-  return actionDigest("ghostlink:sweep:v1", pocketAddress, u64le(ownerActionNonce));
-}
-
-export function revokeDigest(pocketAddress: Uint8Array, ownerActionNonce: bigint): Uint8Array {
-  return actionDigest("ghostlink:revoke:v1", pocketAddress, u64le(ownerActionNonce));
-}
-
-export function changeDigest(pocketAddress: Uint8Array, changeBorsh: Uint8Array, ownerActionNonce: bigint): Uint8Array {
-  return actionDigest("ghostlink:change:v1", pocketAddress, sha256(changeBorsh), u64le(ownerActionNonce));
-}
-
-export function cancelDigest(pocketAddress: Uint8Array, changeBorsh: Uint8Array, ownerActionNonce: bigint): Uint8Array {
-  return actionDigest("ghostlink:cancel:v1", pocketAddress, sha256(changeBorsh), u64le(ownerActionNonce));
-}
+/** What an owner proof or a session signature authorizes, one digest per action. */
+export {
+  cancelChangeDigest, ownerRevokeDigest, ownerSweepDigest, proposeChangeDigest, sessionRevokeDigest, sessionSweepDigest,
+} from "@ghostlink/common";
 
 /** borsh(Change::Home(newHome)) — enum tag 0 then the 32-byte key. */
 export function changeHomeBorsh(newHome: Uint8Array): Uint8Array {
@@ -134,17 +120,4 @@ export function changeHomeBorsh(newHome: Uint8Array): Uint8Array {
   out[0] = 0;
   out.set(newHome, 1);
   return out;
-}
-
-function actionDigest(tag: string, ...parts: Uint8Array[]): Uint8Array {
-  const tagBytes = new TextEncoder().encode(tag);
-  const total = tagBytes.length + parts.reduce((n, p) => n + p.length, 0);
-  const buf = new Uint8Array(total);
-  buf.set(tagBytes, 0);
-  let off = tagBytes.length;
-  for (const p of parts) {
-    buf.set(p, off);
-    off += p.length;
-  }
-  return sha256(buf);
 }
