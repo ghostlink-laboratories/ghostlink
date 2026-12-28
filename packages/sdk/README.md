@@ -432,6 +432,7 @@ Relayer error codes. Every relayer error response is `{ error, code }`: branch o
 | `partner_only` | 403 | This relayer creates pockets only for its partner apps' domains. |
 | `not_found` | 404 | No submission with that request ID. |
 | `request_conflict` | 409 | The request ID is already bound to different content. Never reuse an ID for another request. |
+| `duplicate_request` | 409 | Another request for the same pocket, registration or owner action is not settled yet. Continue that one under its own request ID, or retry this one later. |
 | `body_too_large` | 413 | The request body exceeds the relayer's limit. |
 | `simulation_failed` | 422 | The transaction would fail on chain (a stale proof or nonce, an existing registration). Nothing was reserved. |
 | `rate_limited` | 429 | Too many requests from this address or wallet. Retry the same operation later. |

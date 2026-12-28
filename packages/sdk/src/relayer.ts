@@ -24,13 +24,13 @@ export function prepareRelayerOperation<R extends RelayerRoute>(route: R, reques
  * `rate_limited`, 500 `internal`, 503 `unavailable`, anything else `unknown`.
  */
 export type RelayerErrorCode =
-  | "bad_request" | "partner_only" | "not_found" | "request_conflict" | "body_too_large" | "simulation_failed"
+  | "bad_request" | "partner_only" | "not_found" | "request_conflict" | "duplicate_request" | "body_too_large" | "simulation_failed"
   | "rate_limited" | "snapshot_cooldown" | "internal"
   | "draining" | "not_ready" | "budget_exhausted" | "reserve_unavailable" | "journal_full" | "simulation_unavailable"
   | "chain_unavailable" | "census_fee_unavailable" | "snapshot_fee_too_high" | "unavailable" | "unknown";
 
 const RELAYER_ERROR_CODES: ReadonlySet<string> = new Set<RelayerErrorCode>([
-  "bad_request", "partner_only", "not_found", "request_conflict", "body_too_large", "simulation_failed", "rate_limited",
+  "bad_request", "partner_only", "not_found", "request_conflict", "duplicate_request", "body_too_large", "simulation_failed", "rate_limited",
   "snapshot_cooldown", "internal", "draining", "not_ready", "budget_exhausted", "reserve_unavailable", "journal_full",
   "simulation_unavailable", "chain_unavailable", "census_fee_unavailable", "snapshot_fee_too_high", "unavailable", "unknown",
 ]);
@@ -52,7 +52,8 @@ function httpFailure(answer: JsonAnswer): RelayerHttpFailure {
 /**
  * The relayer refused the request (HTTP 4xx): nothing was reserved or
  * sent. `code` says why. `rate_limited` and `snapshot_cooldown` succeed
- * later with the same operation; `simulation_failed` means the chain would
+ * later with the same operation, as does `duplicate_request`, once the other
+ * request for the same thing is settled; `simulation_failed` means the chain would
  * reject it (a stale proof or nonce, a spent registration); the others mean
  * the request itself must change. `settle` throws it only for the first
  * send: once something may have been sent, a refusal proves nothing. From
