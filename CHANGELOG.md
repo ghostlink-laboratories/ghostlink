@@ -127,18 +127,18 @@ This changes the programs, the pocket account and the shared encodings together 
 
 ### Changed
 
-- The pocket account is `PocketV4` with 3,713 bytes. The program does not read older pocket accounts.
-- The 24-hour timelock and the daily caps are measured in seconds on Solana's clock. They used to count slots, which have become shorter.
+- The pocket account is `PocketV4` with 3,721 bytes. The program does not read older pocket accounts.
+- The 24-hour timelock and the daily caps are measured in seconds on Solana's clock. They used to count slots, which have become shorter. A staged change also needs 216,000 slots, so that an outage does not use up the time an owner has to cancel it.
 - Each owner action has its own authorization, and owner proofs expire within an hour. Nothing done with a session key can make an owner's sweep, proposal or cancel fail. `OwnerProofArgs` gains `valid_until`, `ChangeProposed` carries the change's id and the time it becomes executable, and `@ghostlink/common` exports one digest function per action.
 - After a revoke the next session may have any length the policy allows.
 - An executed policy change shortens a live session that is longer than the new limit, and sessions must be authorized again.
 - The policy has a new required field, `maxPriceAgeSecs` (10 to 300 seconds): the oldest price a fill may use. The default policy uses 90. The policy hash changes for every policy.
-- A census snapshot of native SOL needs a wallet that the system program owns, and a transaction holds at most eight snapshots.
+- A census snapshot of native SOL needs a wallet that the system program owns and that holds no data, and a transaction holds at most eight snapshots.
 
 ### Fixed
 
 - One fill can no longer move the nonce window by more than 1,048,576 values. Count nonces up from the pocket's `nonce_base`.
-- A sweep no longer fails because one listed account is already closed, or because the remaining lamports are too few to open an empty home account.
+- A sweep no longer fails because one listed account was closed or replaced before it landed, or because the remaining lamports are too few to open an empty home account. It skips every source that is not a token account of the pocket, a mistyped one included, so check afterwards which accounts were swept.
 - The registry and census trees can only be created by a top-level instruction, and the all-zero value is never accepted as a root.
 
 ## 0.1.0 — 2026-11-10
