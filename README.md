@@ -2,7 +2,7 @@
 
 <p align="center"><strong>Prove what an app needs. Give it only the spending authority you approve.</strong></p>
 
-<p align="center">Zero-knowledge login and policy-bounded spending accounts for Solana apps and trading bots.<br>No wallet address in the login proof. No private key handed to the bot.</p>
+<p align="center">Private sign-in for token holders, and spending accounts with rules you set, for Solana apps and bots.<br>No wallet address in the login proof. No private key handed to the bot.</p>
 
 <p align="center">
   <a href="https://github.com/Ghostlink-Labs/ghostlink/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Ghostlink-Labs/ghostlink/actions/workflows/ci.yml/badge.svg"></a>
@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="#quickstart">Quickstart</a> ·
-  <a href="#how-it-works">How it works</a> ·
+  <a href="#words-you-will-meet">Concepts</a> ·
   <a href="#packages">Packages</a> ·
   <a href="#documentation">Docs</a> ·
   <a href="https://app.ghostlink.software">Devnet app</a> ·
@@ -24,24 +24,26 @@
 
 ---
 
-Trading bots ask for your private key. "Connect wallet" logins tie your on-chain history to every site you use. One leaked key or one careless approval can empty a wallet.
+GhostLink lets people sign in to a site by proving something about their Solana wallet, such as "I hold at least 100 of this token", without sending the site their wallet address. It can also give an app or a bot a separate on-chain account with a spending limit, so nobody has to hand over a wallet key.
 
-**GhostLink separates proving who you are from giving an app permission to spend.**
+## What you can build with it today
 
-| | |
-| --- | --- |
-| **Private login** | Prove you are a registered user, or that you held at least N of a token, with a zero-knowledge proof. The proof does not contain your wallet address, and every site sees its own stable user ID that cannot be linked to your ID on any other site. |
-| **Pockets** | Each app gets its own on-chain account with rules you approve: a daily USD cap, a slippage limit, allowed tokens and a maximum session length. Money leaves a pocket only through a trade that settles inside those rules, or back to your home wallet. |
-| **Session keys** | A bot gets a temporary key that signs exact swap intents for one pocket. It cannot withdraw anywhere but your home wallet, raise its own limits or change where recovery goes. Revoke it at any time. |
+**1. Private sign-in for token holders.** Your site shows a "Continue with GhostLink" button. The user approves in a separate window, their device makes a zero-knowledge proof, and your server checks it. Your server learns a user ID that is the same on every visit and different on every other site. It can also learn that the user holds enough of a token, without receiving the wallet address or the exact balance. [Build it](#add-private-sign-in-to-a-site).
 
-Proofs are Groth16 over BN254, generated on the user's device and verified **on-chain** by the Solana programs, or by your server for off-chain login.
+**2. App pockets with spending rules.** A pocket is an on-chain account for one user at one app. The owner sets a daily limit, a slippage limit, the tokens allowed and how long a session lasts. A bot signs trades with a temporary key: it cannot withdraw, raise its own limits or change where the money returns. Money leaves only through a trade inside those rules, or back to the owner's home address. The owner can stop the bot at any time. [Build it](#give-a-bot-a-budget-not-your-keys).
 
 > [!WARNING]
-> **Experimental. Not for real funds.** The code on `main` runs on a local validator out of the box. There is no official public devnet or mainnet deployment; you can [create your own](docs/DEPLOYMENTS.md) with your own program keys, and the SDK and services refuse public clusters without such a deployment manifest. The proving keys come from a single-party development setup, and the code has not had an external security audit. See [project status](#project-status).
+> **Experimental. Not for real funds.**
+>
+> - **No external security audit** has been done of the circuits, the programs or the SDK.
+> - **Development proving keys.** They come from a single-party setup, so whoever ran it could forge proofs.
+> - **Local and test networks only.** The code on `main` runs on a local validator out of the box. There is no official public devnet or mainnet deployment. You can [create your own](docs/DEPLOYMENTS.md) with your own program keys; the SDK and the services refuse public clusters without such a deployment manifest.
+>
+> See [project status](#project-status) for what is tested and what is missing.
 
 ## Quickstart
 
-Verify a real zero-knowledge login proof in under a minute. You need Node 22.16 or newer (or Node 24) and pnpm 10; `corepack enable` installs the pinned version. On Windows, if `corepack enable` fails with `EPERM`, run it once in an administrator terminal, or install pnpm with `npm install -g pnpm@10.33.2`.
+Check a real zero-knowledge login proof in about a minute. You need Node 22.16 or newer (or Node 24) and pnpm 10; `corepack enable` installs the pinned version. On Windows, if `corepack enable` fails with `EPERM`, run it once in an administrator terminal, or install pnpm with `npm install -g pnpm@10.33.2`.
 
 ```bash
 git clone https://github.com/Ghostlink-Labs/ghostlink.git
@@ -55,139 +57,160 @@ pnpm --filter @ghostlink/example-verify-login start
 ```text
 GhostLink login verification: a real Groth16 proof with no wallet address inside
 
-ok    valid proof for this site                  accepted, app user ID 128256...5697
-ok    replayed on another site                   rejected: proof bound to a different domain
-ok    site demands 200 tokens, proof shows 100   rejected: threshold below requirement
-ok    same proof a day later: snapshot too old   rejected: snapshot window too old
-ok    built against an unknown tree              rejected: unknown registry root
-ok    tampered public signal                     rejected: proof failed verification
+ok    valid proof for this site                   accepted, app user ID 128256...5697
+ok    replayed on another site                    rejected: proof bound to a different domain
+ok    site demands 200 tokens, proof shows 100    rejected: threshold below requirement
+ok    same proof an hour later: snapshot too old  rejected: snapshot window too old
+ok    someone else's session key                  rejected: proof bound to a different session key or expiry
+ok    built against an unknown tree               rejected: unknown registry root
+ok    tampered public signal                      rejected: proof failed verification
+ok    the browser signs the server's nonce        accepted: this is the login
+ok    copied proof, nonce signed by another key   rejected: the proof's session key did not sign it
 ```
 
-Then try the [bot session example](examples/bot-session/src/index.ts) (`pnpm --filter @ghostlink/example-bot-session start`), or run **the whole system on a local validator** (Linux or WSL with the Solana toolchain, see [setup](docs/SETUP.md)). Proving needs circuit files that are too large for Git, so download the development ones, which match the committed verifying keys:
+Next:
 
-```bash
-node scripts/proving-artifacts.mjs fetch   # development proving files from the v0.1.0 release, checked by SHA-256
-bash scripts/build-programs.sh
-bash scripts/localnet-e2e.sh               # register → snapshot → consent → prove → open → fund → trade → recover
-```
+- **Click through a sign-in in your browser.** The [Next.js guide](docs/guides/nextjs-login.md) runs a site, an identity app and a local validator from a fresh clone.
+- **See a bot sign a trade it cannot change.** `pnpm --filter @ghostlink/example-bot-session start` runs the [bot example](examples/bot-session/src/index.ts) offline.
+- **Run the whole system on a local validator** (Linux or WSL with the Solana toolchain, see [setup](docs/SETUP.md)). Proving needs circuit files that are too large for Git, so download the development ones, which match the committed verifying keys:
 
-To build the circuits and your own development keys instead (needs circom), see [fresh local proving setup](docs/SETUP.md#fresh-local-proving-setup).
+  ```bash
+  node scripts/proving-artifacts.mjs fetch   # development proving files from the v0.1.0 release, checked by SHA-256
+  bash scripts/build-programs.sh
+  bash scripts/localnet-e2e.sh               # register → snapshot → consent → prove → open → fund → trade → recover
+  ```
 
-## Use it
+  To build the circuits and your own development keys instead (needs circom), see [fresh local proving setup](docs/SETUP.md#fresh-local-proving-setup).
 
-One program, from creating the client to a verified login, a bot with a budget and getting the funds back. Every value is built here or declared as something your app already has (`declare`), and the repository's packaging check compiles these examples against the packed packages. Run the reference services on a local validator with `GHOSTLINK_KEEP_RUNNING=1 bash scripts/localnet-e2e.sh` to try it; [`services/e2e/src/run.ts`](services/e2e/src/run.ts) makes the same calls end to end. The [SDK guide](packages/sdk/README.md) explains each step, the errors and the options.
+## Words you will meet
 
-### Connect, register, snapshot
+| Word | What it means |
+| --- | --- |
+| **Identity** | A secret made on the user's device from two wallet signatures over a fixed text. A wallet registers one identity, once, for good. Only the user's **identity app** ever holds it. |
+| **Identity app** | The page where the user approves sign-ins, on its own web address. Sites open it in a small window. One [reference app](examples/identity-app) is included. |
+| **Home** | The address a pocket's money goes back to. It is public, like everything in a pocket's record. |
+| **Pocket** | An on-chain account for one user at one app, with spending rules. |
+| **Session** | A temporary key and its end time. A login is tied to a session key in the browser. A bot trades with a session key until it expires or the owner revokes it. |
+| **Census** | A public on-chain list of balance snapshots: this wallet held this much of this token at this moment. A user takes a snapshot before proving a balance. |
+| **Witness** | The private input that shows an identity or a snapshot is on the public list, for the user's device to prove with. It is never sent to a site. |
+
+## Add private sign-in to a site
+
+These are the two halves of a sign-in. The package check compiles every example in this file. [`examples/nextjs-login`](examples/nextjs-login) is the complete site, and [`@ghostlink/react`](packages/react/README.md) has the button ready-made. Before a user can sign in, they register once in the identity app, and take a snapshot there if you ask for a balance.
+
+**In the browser,** inside a click handler. Your page never holds the user's identity.
 
 ```ts
-import { GhostLink, deriveIdentity, jsonRpcChainReader } from "@ghostlink/sdk";
-import { createWorkerProver } from "@ghostlink/prover-wasm";
-import { LOCALNET_DEPLOYMENT, toBase58 } from "@ghostlink/common";
+import { requestLogin } from "@ghostlink/sdk";
+import { hexToBytes } from "@ghostlink/common";
 
-// From your wallet connection: the 32-byte public key and its Ed25519 signMessage.
-declare const walletPublicKey: Uint8Array;
-declare const signMessage: (message: Uint8Array) => Promise<Uint8Array>;
-// The token mint your site gates on.
-declare const gatedMint: Uint8Array;
+const gate = { mint: "So11111111111111111111111111111111111111112", threshold: 1_000_000_000n, maxAgeSlots: 9_000n }; // at least 1 SOL
 
-const client = await GhostLink.init({
-  cluster: "localnet",
-  deployment: LOCALNET_DEPLOYMENT,          // on devnet/mainnet: your deployment manifest (docs/DEPLOYMENTS.md)
-  indexer: "http://127.0.0.1:8787",         // the services you run or trust
-  relayer: "http://127.0.0.1:8788",
-  chain: jsonRpcChainReader("http://127.0.0.1:8899"),
-  prover: createWorkerProver({              // proofs are made on this device, from circuits/build artifacts
-    login: { wasmUrl: "/circuits/login.wasm", zkeyUrl: "/circuits/login.zkey", wasmSha256: "<sha256>", zkeySha256: "<sha256>" },
-    owner: { wasmUrl: "/circuits/owner.wasm", zkeyUrl: "/circuits/owner.zkey", wasmSha256: "<sha256>", zkeySha256: "<sha256>" },
-  }),
-  // In Node, also pass origin: "https://app.example.com"; a browser always uses its own origin.
-});
+async function post(path: string, body: unknown): Promise<Record<string, string>> {
+  const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!response.ok) throw new Error(`sign-in refused (${response.status})`);
+  return response.json();
+}
 
-// The identity secret is derived from two wallet signatures over a fixed text and never leaves the device.
-const identity = await deriveIdentity(signMessage, { cluster: "localnet", domain: "id.example.com", address: toBase58(walletPublicKey) });
-await client.register({ identity, wallet: walletPublicKey, signMessage }); // once per wallet; the relayer pays
-await client.snapshot({ wallet: walletPublicKey, mint: gatedMint });       // records the balance for a token gate
-// Both become provable when their 150-slot root bucket ends, about a minute later: wait for it.
-const witness = await client.witness({ identity, wallet: walletPublicKey, mint: gatedMint, wait: { timeoutMs: 180_000 } });
-```
-
-### Gate your site with a private login
-
-The browser proves; your backend checks the proof with `@ghostlink/verify`. The proof says "registered, held at least 100 of this token in the last hour" and contains no wallet address.
-
-```ts
-import { bytesToHex, hexToBytes, loginChallengeDigest } from "@ghostlink/common";
-import { holdingsClaim, verifyLogin, verifyLoginChallenge } from "@ghostlink/verify";
-
-declare const nonce: Uint8Array; // single-use, short-lived, issued by your backend for this attempt
-
-// Browser
-const login = await client.prove({ identity, witness, claim: { mint: gatedMint, threshold: 100_000_000n, maxAgeSlots: 9_000n },
-  expirySlot: (await client.currentSlot()) + 9_000n });
-const body = { proof: login.proof.snarkjsProof, publicSignals: login.proof.publicSignals, key32: bytesToHex(login.signer.key32),
-  expirySlot: login.expirySlot.toString(), signature: bytesToHex((await login.signer.sign(loginChallengeDigest(nonce))).signature) };
-
-// Backend: currentSlot from your own RPC, never from the client.
-async function signIn(request: typeof body, issued: Uint8Array, currentSlot: bigint): Promise<string | null> {
-  const key32 = hexToBytes(request.key32);
-  const result = await verifyLogin({
-    proof: request.proof, publicSignals: request.publicSignals,
-    expectedDomain: "https://app.example.com",       // your page's origin
-    roots: "http://127.0.0.1:8787",                  // your indexer or the on-chain root rings; never the client
-    expect: {
-      holdsAtLeast: holdingsClaim(gatedMint, 100_000_000n),
-      minSlot: currentSlot - 10_000n,                // the freshness bound a token gate needs
-      session: { key32, expirySlot: BigInt(request.expirySlot), currentSlot },
-    },
-  });
-  if (!result.ok) return null;                       // result.code: "wrong_domain", "snapshot_too_old", ...
-  // A copied proof is not a login: the proof's session key must also have signed your nonce.
-  return verifyLoginChallenge({ key32, nonce: issued, signature: hexToBytes(request.signature) }) ? result.appId : null;
+async function continueWithGhostLink(): Promise<void> {
+  // Opens the identity app at once, so pop-up blockers allow it, and resolves when the user approves.
+  const login = await requestLogin({ identityOrigin: "https://id.example.com", claim: gate });
+  const { challengeId, nonce } = await post("/api/nonce", {});
+  await post("/api/verify", { challengeId, ...await login.signChallenge(hexToBytes(nonce!)) });
 }
 ```
 
-`result.appId` is stable for your site and unlinkable to the same user's ID anywhere else.
-
-### Give a bot a budget, not your keys
+**On your server.** The proof says "registered, and held at least 1 SOL in a recent snapshot".
 
 ```ts
-import { sessionPublicKey, signIntent, softwareSession, SESSION_KIND_ED25519 } from "@ghostlink/sdk";
+import { slotsAgo } from "@ghostlink/common";
+import { parseHandoffSignIn } from "@ghostlink/sdk";
+import { holdingsClaim, verifyLogin, verifyLoginChallenge } from "@ghostlink/verify";
+
+declare const nonces: { take(challengeId: string): Promise<Uint8Array | undefined> }; // single use: get and delete in one step
+declare function currentSlotFromYourRpc(): Promise<bigint>;                            // never from the browser
+
+async function signIn(body: { challengeId: string }): Promise<string | null> {
+  const nonce = await nonces.take(body.challengeId), request = parseHandoffSignIn(body);
+  if (!nonce || !request) return null;
+  const { key32, expirySlot, signature } = request, currentSlot = await currentSlotFromYourRpc();
+  const result = await verifyLogin({
+    proof: request.proof, publicSignals: request.publicSignals,
+    expectedDomain: "https://app.example.com",         // your page's origin
+    roots: "http://127.0.0.1:8787",                    // your indexer or the on-chain root rings; never the browser
+    expect: {
+      session: { key32, expirySlot, currentSlot },     // ties the proof to the browser's session key
+      holdsAtLeast: holdingsClaim(gate.mint, gate.threshold),
+      minSlot: slotsAgo(currentSlot, 10_000n),         // how old a snapshot you accept: a little wider than maxAgeSlots
+    },
+  });
+  if (!result.ok) return null;                         // result.code says why: "wrong_domain", "snapshot_too_old", ...
+  // A copied proof is not a login: the proof's session key must also have signed your nonce.
+  return verifyLoginChallenge({ key32, nonce, signature }) ? result.appId : null;
+}
+```
+
+`result.appId` is the user's ID at your site. Nothing in it points to the wallet or to the user's IDs elsewhere.
+
+### What this does not hide
+
+- **A balance check narrows things down.** Snapshots are public. The site learns that you hold at least a certain amount as of a recent snapshot, so your crowd is the wallets that took a recent snapshot of that token above that amount. If they are few, you may be recognisable. That is why both sides refuse a threshold of zero and a window shorter than 9,000 slots, about half an hour.
+- **Opening a pocket is public.** The pocket's on-chain record shows your ID at that site next to the home address. Anyone, the site included, can then connect the two, and can group pockets that share a home. Use a fresh home address that you use for nothing else.
+- **The identity app is trusted completely.** It holds the identity. Run your own, or use one you trust.
+
+The [threat model](docs/THREAT-MODEL.md) and [identity handoff](docs/IDENTITY-HANDOFF.md#what-this-does-not-protect-against) have the full list.
+
+## Give a bot a budget, not your keys
+
+The owner approves in an app they trust, which holds the identity; the bot only ever has its own session key.
+
+```ts
+import { sessionPublicKey, signIntent, softwareSession, SESSION_KIND_ED25519, type DerivedIdentity, type GhostLink } from "@ghostlink/sdk";
 import { conservativePolicy } from "@ghostlink/common";
 
+declare const client: GhostLink, identity: DerivedIdentity;     // set up as in the SDK guide, in the owner's own app
+declare const witness: Awaited<ReturnType<GhostLink["witness"]>>;
+declare const home: Uint8Array;                                 // a fresh address of the owner's: it becomes public
 declare const usdcMint: Uint8Array, solMint: Uint8Array;
+declare const usdcFeedId: Uint8Array, solFeedId: Uint8Array;    // 32-byte Pyth feed IDs of the two tokens
 
 // Bot: create a session key and share only its public half.
 const bot = softwareSession();
 const request = sessionPublicKey(SESSION_KIND_ED25519, bot.key32);
 
-// Owner, on their own trusted device: review the bot, policy, home and expiry, then approve.
-const policy = { ...conservativePolicy(), dailyCapUsdE6: 50_000_000n };  // at most $50 a day
-const authorization = await client.authorizeSession({ identity, witness, session: request, policy, home: walletPublicKey,
+// Owner: review the bot, the rules, the home address and the end time, then approve.
+const policy = conservativePolicy({
+  dailyCapUsdE6: 50_000_000n,                                   // at most $50 a day
+  // The pocket values every trade with these prices. A policy without at least two priced tokens can never trade, so it is refused.
+  oracleFeeds: [{ mint: usdcMint, feedId: usdcFeedId, decimals: 6 }, { mint: solMint, feedId: solFeedId, decimals: 9 }],
+});
+const authorization = await client.authorizeSession({ identity, witness, session: request, policy, home,
   expirySlot: (await client.currentSlot()) + 50_000n });
-const pocket = client.pocketFor(authorization, walletPublicKey, policy);
-await client.openSession(authorization, pocket);  // the relayer pays; waits for confirmation
+const pocket = client.pocketFor(authorization, home, policy);
+await client.openSession(authorization, pocket);                // the relayer pays; waits for confirmation
 
-// Bot: sign exact intents. The Pocket program checks the signature, policy and delivered output.
+// Bot: sign exact trades. The Pocket program checks the signature, the rules and what was delivered.
 const signed = await signIntent(pocket, bot, { nonce: 1n, inMint: usdcMint, inMax: 25_000_000n, outMint: solMint,
   outMin: 160_000_000n, deadlineSlot: (await client.currentSlot()) + 500n });
 ```
 
-### Get your funds back
+Take each feed ID from [Pyth's list of sponsored feeds](https://docs.pyth.network/pro/sponsored-feeds): the program reads prices only from those accounts.
 
-Owner actions need only the identity: they work after a bot's key is lost or compromised.
+To stop the bot and get the money back, the owner needs only the identity. It works after the bot's key is lost or stolen:
 
 ```ts
 import { associatedTokenAddress } from "@ghostlink/sdk";
 
-// Stop the bot now, then return every balance to the home wallet stored in the pocket.
-await client.submitOwnerAction(await client.proveOwnerAction({ identity, witness, action: "revoke" }));
-const sweep = await client.proveOwnerAction({ identity, witness, action: "sweep" });
+await client.submitOwnerAction(await client.proveOwnerAction({ identity, witness, action: "revoke" }));  // stops the bot
+const sweep = await client.proveOwnerAction({ identity, witness, action: "sweep" });                     // everything goes home
 await client.submitOwnerAction(sweep, { tokenPairs: [{ source: associatedTokenAddress(pocket.address, usdcMint), mint: usdcMint }] });
 ```
 
-The bot never sees the owner's identity secret, proof inputs or wallet key. [`@ghostlink/bot`](packages/bot/README.md) adds Telegram authentication, encrypted key storage, durable nonces and order recovery. Read the [integration guide](docs/INTEGRATIONS.md) for what an integration must still do itself, and [owner recovery](docs/OWNER-RECOVERY.md) for policy changes and lost replies.
+The [SDK guide](packages/sdk/README.md) covers each step, the errors and the options, and [`services/e2e/src/run.ts`](services/e2e/src/run.ts) makes the same calls against a local validator. [`@ghostlink/bot`](packages/bot/README.md) adds Telegram authentication, encrypted key storage, durable nonces and order recovery. Read the [integration guide](docs/INTEGRATIONS.md) for what your side must still do, and [owner recovery](docs/OWNER-RECOVERY.md) for policy changes and lost replies.
 
 ## How it works
+
+Proofs are Groth16 over BN254. The user's device makes them. A site's server checks a login off-chain; the Solana programs check pocket actions on-chain.
 
 ```mermaid
 sequenceDiagram
@@ -226,7 +249,7 @@ The TypeScript encoders, Rust programs and circom circuits share one set of [tes
 | [`@ghostlink/sdk`](packages/sdk/) | Identity derivation, proofs, session keys, pockets, intents, funding checks and a durable relayer client |
 | [`@ghostlink/verify`](packages/verify/) | Server-side login proof verification with domain, claim, freshness, session, root and challenge-signature checks |
 | [`@ghostlink/prover-wasm`](packages/prover-wasm/) | In-browser Groth16 prover with pinned artifact hashes, run in a Web Worker or on the calling thread |
-| [`@ghostlink/react`](packages/react/) | `GhostLinkProvider`, `useGhostLink` and an unstyled `ContinueWithGhostLink` button |
+| [`@ghostlink/react`](packages/react/) | An unstyled `ContinueWithGhostLink` button for sites, and a provider and hook for identity apps |
 | [`@ghostlink/bot`](packages/bot/) | Node.js bot backend: Telegram authentication, owner consent, encrypted session keys and durable orders |
 | [`@ghostlink/common`](packages/common/) | Canonical encodings, Poseidon hashes, Merkle trees, PDAs and the cross-language vectors |
 | [`@ghostlink/service-kit`](services/shared/) | Instruction builders, account and event decoders and RPC failover, used by the bot backend and the services |
@@ -270,14 +293,24 @@ The full checklist, with the evidence each gate needs, is in [mainnet readiness]
 
 | Start here | |
 | --- | --- |
+| [Next.js guide](docs/guides/nextjs-login.md) | Add private sign-in to a site, from a fresh clone |
 | [Setup](docs/SETUP.md) | Toolchain, building, testing and the local stack |
-| [Deployments](docs/DEPLOYMENTS.md) | Running GhostLink under your own program IDs, on a local validator, devnet or mainnet |
-| [Self-hosting](docs/SELF-HOSTING.md) | Running the five services for your deployment, from a fresh clone |
+| [Examples](examples/) | Four runnable programs, two of them offline |
+
+| Build with it | |
+| --- | --- |
+| [SDK guide](packages/sdk/README.md) · [verify](packages/verify/README.md) · [React](packages/react/README.md) · [bot backend](packages/bot/README.md) | The packages, with examples that are compiled in the package check |
+| [Identity handoff](docs/IDENTITY-HANDOFF.md) | The protocol between a site and an identity app, and its limits |
 | [Integration guide](docs/INTEGRATIONS.md) | What GhostLink guarantees, and what your integration must do |
-| [Threat model](docs/THREAT-MODEL.md) | Trust boundaries, assumptions and known limits |
 | [Owner consent](docs/OWNER-CONSENT.md) · [owner recovery](docs/OWNER-RECOVERY.md) | Approving bots, revoking them and getting funds back |
 | [Transaction recovery](docs/TRANSACTION-RECOVERY.md) | Handling timeouts and uncertain submissions safely |
+
+| Understand and run it | |
+| --- | --- |
+| [Threat model](docs/THREAT-MODEL.md) | Trust boundaries, assumptions and known limits |
 | [Design decisions](docs/adr/) | Why the protocol works the way it does |
+| [Deployments](docs/DEPLOYMENTS.md) | Running GhostLink under your own program IDs, on a local validator, devnet or mainnet |
+| [Self-hosting](docs/SELF-HOSTING.md) | Running the five services for your deployment, from a fresh clone |
 | Operations | [Indexer](docs/INDEXER-OPERATIONS.md) · [relayer](docs/RELAYER-OPERATIONS.md) · [solver](docs/SOLVER-OPERATIONS.md) · [Actions](docs/ACTIONS-OPERATIONS.md) · [watcher](docs/WATCHER-OPERATIONS.md) · [RPC](docs/RPC-OPERATIONS.md) · [backup and restore](docs/BACKUP-RESTORE.md) |
 
 ## Contributing
