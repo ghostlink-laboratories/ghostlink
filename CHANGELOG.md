@@ -62,6 +62,10 @@ Also fixed with it:
 
 ### Added
 
+- **A site can ask for a pocket in the sign-in window.** `requestPocket` in `@ghostlink/sdk` and `<ApprovePocket>` in `@ghostlink/react` ask the user's identity app to let one key trade from a pocket under proposed rules. The user chooses the home address and may lower the daily limit. The site's server checks the answer with `parseHandoffPocket`, `pocketPolicyWithin` and `verifyLogin`, and opens the pocket through a relayer. The login messages are unchanged, and old and new sites and identity apps work together ([messages and checks](docs/IDENTITY-HANDOFF.md#asking-for-a-pocket), [guide](docs/guides/bot-budget.md), [ADR 0010](docs/adr/0010-pocket-approval-through-the-handoff.md)).
+- `listenForHandoffRequest` takes `onPocketRequest`, `onPocketRefused` and `deployment`. Without `onPocketRequest` an identity app answers logins only, as before. New `HandoffError` code: `unsupported_request`.
+- **The reference identity app can approve pockets**, with the rules in dollars, percent, hours and minutes. It needs its owner circuit for this. New settings: `HANDOFF_MAX_POCKET_SESSION_SLOTS` (default 216,000) and `IDENTITY_TOKENS`, a file with the tokens it knows by name.
+- **The Next.js starter has an optional page "Give this site a budget"**, off unless `BUDGET_POLICY` is set. Its server makes the session key and keeps it encrypted. With it come `BUDGET_KEY_SECRET`, `BUDGET_KEY_DIR`, `BUDGET_SESSION_SLOTS` and, for the relayer that opens the pocket, `GHOSTLINK_RELAYER_URL`.
 - **A development container** with the toolchain CI uses, so that the programs can be built from Windows and macOS. `scripts/install-solana-tools.sh` installs the same checked Agave release and platform tools on any Linux x86-64 machine.
 - `scripts/deploy-programs.sh --priority-fee`. When a deployment stops halfway, the script now names the buffer account that holds the SOL, resumes from it on the next run, and prints the command that refunds it.
 - `scripts/selfhost.sh run` runs one service in the foreground for systemd, and `rotate-logs` limits the size of the logs. The self-hosting guide has a systemd unit that restarts services and starts them at boot.
@@ -120,6 +124,7 @@ These changes need an edit in code that uses the packages:
 - `request.fail(code)` in an identity app takes one of `not_completed`, `unavailable` or `request_refused`, and no message.
 - A holdings claim through the handoff needs a `threshold` of at least 1 and a `maxAgeSlots` of at least 9,000 (`HANDOFF_MIN_CLAIM_AGE_SLOTS`). `requestLogin` and the identity app both refuse less.
 - `client.pocketFor` needs the policy. `derivePocket` without one returns only the address (`PocketAddress`).
+- `HandoffErrorCode` has one more member, `unsupported_request`, and `HandoffMessage` two more, `pocket-request` and `pocket-result`. A `switch` that TypeScript checks for completeness needs the new cases.
 - Service addresses must use `https://`, except on this machine.
 - `createBotAuthorizationServer(manager, ownerOrigin, options?)` takes `trustProxy`, `userRequestsPerMinute` and `failedRequestsPerMinute`.
 - The identity app needs a fixed `IDENTITY_DOMAIN` off a local validator, and refuses to run without it.

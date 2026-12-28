@@ -155,7 +155,11 @@ With the stack from step 3 running:
 pnpm --filter @ghostlink/example-nextjs-login e2e
 ```
 
-registers a fresh wallet, runs the identity app's approval code and these route handlers against the validator with a real proof (the popup is simulated with two message-passing windows), checks that replays, another site's proof, a refusal and an unmet token gate fail, and exercises the identity app's revoke and sweep on a pocket at the site's origin. `pnpm --filter @ghostlink/example-nextjs-login test` runs the route tests offline with the repository's published fixture proof, and `pnpm --filter @ghostlink/example-identity-app test` checks the identity app's screens, what it sends to a site when a sign-in fails, and its settings.
+registers a fresh wallet, runs the identity app's approval code and these route handlers against the validator with a real proof (the popup is simulated with two message-passing windows), checks that replays, another site's proof, a refusal and an unmet token gate fail, then has the site ask for a pocket, opens it through the site's own routes, and exercises the identity app's revoke and sweep on it. `pnpm --filter @ghostlink/example-nextjs-login test` runs the route tests offline with the repository's published fixture proof, and `pnpm --filter @ghostlink/example-identity-app test` checks the identity app's screens, what it sends to a site when a sign-in fails, and its settings.
+
+## Next
+
+The starter has one more page, off by default, that asks a signed-in user for a budget a bot can trade with: [give a bot a budget from your website](bot-budget.md).
 
 ## Before you go beyond a local validator
 

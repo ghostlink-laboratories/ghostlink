@@ -16,7 +16,7 @@ A site could not offer "Continue with GhostLink" without holding the user's iden
 
 **The site holds the session key.** The site generates an Ed25519 key pair, sends the public key, and signs its backend's nonce after the handoff. The proof binds the key and expiry, so nothing secret crosses origins in either direction and the identity app never signs data a site chose.
 
-**Login only.** The handoff produces login proofs (zero home, `authorization_context = 0`). Pocket authorizations for bots keep their existing owner flows ([OWNER-CONSENT.md](../OWNER-CONSENT.md)).
+**Login only** (amended by [ADR 0010](0010-pocket-approval-through-the-handoff.md): a site can now ask for a pocket as well). The handoff produces login proofs (zero home, `authorization_context = 0`). Pocket authorizations for bots keep their existing owner flows ([OWNER-CONSENT.md](../OWNER-CONSENT.md)).
 
 **SDK surface.** `requestLogin` (site), `listenForHandoffRequest` (identity app), `parseHandoffSignIn` (backend) and `handoffOrigin` in `@ghostlink/sdk`; two client methods for the identity app: `forOrigin(origin)`, a client whose proofs and owner actions are for another origin, and `authorizeLogin`, a login-only proof bound to someone else's Ed25519 public key. `forOrigin` grants nothing new (the pure helpers already accept any origin) but makes the identity app's use explicit. `ContinueWithGhostLink` gains `identityOrigin` and `onSignIn` and works without a provider in that mode; `onLogin` is unchanged.
 

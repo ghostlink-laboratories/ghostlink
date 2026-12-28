@@ -105,15 +105,48 @@ async function verifySignIn(origin: string | null, body: { challengeId: string }
 
 - **What the site learns.** An ID that is the same on every visit and different on every other site and, with a `claim`, that the user held at least that much of the token as of a recent snapshot. Snapshots are public, so if few wallets hold that much, the user may be recognisable. `requestLogin` and the identity app both refuse a claim with `threshold` 0 or `maxAgeSlots` below `HANDOFF_MIN_CLAIM_AGE_SLOTS` (9,000 slots, about half an hour), because such a claim could point at one wallet.
 - **Ask for a day or more.** Taking a snapshot is a public event that names the wallet. With a short window, members need a new one for almost every visit, and you, or anyone with your logs, could compare who took one each time. 432,000 slots are a day or a little more. The trade-off is that the balance can be that old. Tell users to register and take snapshots ahead of time, not during a sign-in ([what a balance check tells the site](../../docs/IDENTITY-HANDOFF.md#what-a-balance-check-tells-the-site)).
-- **When it fails.** `requestLogin` rejects with a `HandoffError` whose `code` is `popup_blocked`, `closed`, `refused`, `failed`, `timeout`, `aborted`, `unsupported_version`, `invalid_response` or `invalid_request`. After `failed`, `identityCode` is `not_completed`, `unavailable` or `request_refused`, and the message is one fixed sentence for each: the user has read the reason in the identity app, and your site is not told it. Pass `signal` to cancel, which also closes the window.
+- **When it fails.** `requestLogin` rejects with a `HandoffError` whose `code` is `popup_blocked`, `closed`, `refused`, `failed`, `timeout`, `aborted`, `unsupported_version`, `unsupported_request` (pockets only), `invalid_response` or `invalid_request`. After `failed`, `identityCode` is `not_completed`, `unavailable` or `request_refused`, and the message is one fixed sentence for each: the user has read the reason in the identity app, and your site is not told it. Pass `signal` to cancel, which also closes the window.
 - **How it is bound.** It accepts messages only from the window it opened, at `identityOrigin`, about its own random request ID, and checks that the answer is a login for this page's origin and session key making exactly the requested claim. The session key is a fresh in-memory Ed25519 `softwareSession()` unless you pass `session`; only its public key is sent.
 - [`@ghostlink/react`](../react/README.md) wraps this in a button. [`examples/nextjs-login`](../../examples/nextjs-login) is a complete site, the [Next.js guide](../../docs/guides/nextjs-login.md) runs it from a fresh clone, and [IDENTITY-HANDOFF.md](../../docs/IDENTITY-HANDOFF.md) has the protocol, its origin rules and its limits.
+
+## Ask for a pocket for your bot
+
+`requestPocket` opens the same window and asks the user to let one key trade from a **pocket**: an account on chain with spending rules. Your server makes the key and keeps its private half. Call it from a click handler:
+
+```ts
+import { requestPocket } from "@ghostlink/sdk";
+import { LOCALNET_DEPLOYMENT, conservativePolicy, type Policy } from "@ghostlink/common";
+
+declare const oracleFeeds: Policy["oracleFeeds"];                       // a price feed for each token, two at least
+declare const sessionKey: Uint8Array;                                   // the public half of a key your server made for this user
+
+async function askForBudget() {
+  const pocket = await requestPocket({
+    identityOrigin: "https://id.example.com",
+    deployment: LOCALNET_DEPLOYMENT,                                     // the deployment your server uses
+    sessionKey,
+    sessionSlots: 216_000n,                                              // about half a day
+    policy: conservativePolicy({ oracleFeeds, dailyCapUsdE6: 50_000_000n }), // $50 a day
+  });
+  await post("/api/budget/open", pocket.toBody());                       // `post` from above; your server verifies it and opens the pocket
+}
+```
+
+- **What the user decides.** They choose the home address, the only place money can be withdrawn to, and may lower the daily limit. They cannot raise it and your site cannot suggest a home. If they already have a pocket at your site, its own rules apply; `pocket.policy` has them and `pocket.created` is false.
+- **What you get.** An approval, not an open pocket. `requestPocket` checks that it is for this page's origin, your key and this deployment, with the rules you proposed or a lower daily limit. Pass `currentSlot` to check its length here as well.
+- **What your server must do.** Decode the body with `parseHandoffPocket`, check it with `verifyLogin`, open it with `client.openSession`, and read the pocket back. The [guide](../../docs/guides/bot-budget.md) has that code and says why each check is there.
+- **When it fails.** The same `HandoffError` codes as for a sign-in, plus `unsupported_request`: the identity app offers sign-in only.
+- **What it does not do.** Trades inside the rules can still lose money. The pocket, the user's ID at your site and the home address are public.
+
+`ApprovePocket` in [`@ghostlink/react`](../react/README.md) is a button for it. [`examples/nextjs-login`](../../examples/nextjs-login) has the whole path.
 
 ## Building an identity app
 
 The rest of this guide needs the user's **identity secret**. Whoever controls a page that holds it can sign in as the user on every site and act on every pocket, for good, so do this only in an identity app on an origin of its own, or on the user's own machine. [`examples/identity-app`](../../examples/identity-app) is a complete one.
 
-An identity app answers sites with `listenForHandoffRequest`, which takes the requesting origin only from the browser, and proves with `client.forOrigin(request.origin).authorizeLogin({ identity, witness, session: request.session, expirySlot, claim })`. `forOrigin` gives a client whose proofs, pockets and owner actions are for another origin; it adds no power (the pure helpers accept any origin) and belongs only in the identity app. `request.approve`, `request.refuse` and `request.fail(code)` answer. `fail` takes only a `HandoffFailureCode` and sends its fixed sentence, so an error text, which may name the wallet, can never reach the site. `onRefused(origin)` tells your screen that a request was refused before anyone was asked. The [handoff document](../../docs/IDENTITY-HANDOFF.md#example) has the code.
+An identity app answers sites with `listenForHandoffRequest`, which takes the requesting origin only from the browser, and proves with `client.forOrigin(request.origin).authorizeLogin({ identity, witness, session: request.session, expirySlot, claim })`. `forOrigin` gives a client whose proofs, pockets and owner actions are for another origin; it adds no power (the pure helpers accept any origin) and belongs only in the identity app. `request.approve`, `request.refuse` and `request.fail(code)` answer. `fail` takes only a `HandoffFailureCode` and sends its fixed sentence, so an error text, which may name the wallet, can never reach the site. `onRefused(origin)` tells your screen that a request was refused before anyone was asked.
+
+To answer pocket requests as well, pass `onPocketRequest` and your `deployment`. Everything in that request except `origin` is a proposal by a site you do not trust: read the pocket, its epoch and the home yourself, before and after proving with `client.forOrigin(request.origin).authorizeSession(...)`. `request.approve` sends nothing unless the proof binds exactly the home, rules and epoch you name. The [rules for the identity app](../../docs/IDENTITY-HANDOFF.md#rules-for-the-identity-app) list what to check and show. The [handoff document](../../docs/IDENTITY-HANDOFF.md#example) has the code.
 
 ### The whole journey
 
