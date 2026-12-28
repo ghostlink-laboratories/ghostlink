@@ -22,9 +22,15 @@
 //!   snapshotted, and measures a wrapped-SOL account in lamports, so its
 //!   unsynced lamports are part of the snapshot;
 //! - a captured `open_session` cannot be replayed: each session must
-//!   expire later than every session before it;
-//! - a revoke retires every session authorization issued before it: each
-//!   binds the pocket's authorization epoch, which every revoke raises.
+//!   expire later than every session before it under the same epoch;
+//! - a revoke or an executed policy change retires every session
+//!   authorization issued before it: each binds the pocket's authorization
+//!   epoch, which both raise;
+//! - an owner proof expires within an hour, and no counter that a session
+//!   key can move appears in what it authorizes, so a stolen session key
+//!   cannot keep the owner's sweep, cancel or proposal from landing;
+//! - the change timelock and the daily caps run on the cluster clock, not
+//!   on slot counts.
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::instruction::get_stack_height;
@@ -40,6 +46,7 @@ use ghostlink_verifier::merkle::tree_account;
 use ghostlink_verifier::poseidon;
 use ghostlink_verifier::{verify_login, verify_owner};
 
+pub mod actions;
 pub mod oracle;
 pub mod precompile;
 pub mod state;
@@ -114,6 +121,9 @@ pub struct OwnerProofArgs {
     pub proof_b: [u8; 128],
     pub proof_c: [u8; 64],
     pub registry_root: [u8; 32],
+    /// Cluster time (unix seconds) until which the proof is accepted, at
+    /// most `MAX_OWNER_PROOF_SECS` ahead. Every owner digest binds it.
+    pub valid_until: i64,
 }
 
 /// Authorization for sweep and revoke: the live session signature, or an
@@ -183,7 +193,7 @@ pub mod ghostlink_pocket {
         // Renewal binds the stored policy; a policy change invalidates an
         // outstanding authorization made under the previous policy. The
         // epoch (zero for a new pocket) retires every authorization made
-        // before the last revoke.
+        // before the last revoke or executed policy change.
         let authorization_context = reduce_to_field(&hashv(&[
             b"ghostlink:open-session:v3", ctx.program_id.as_ref(),
             REGISTRY_PROGRAM_ID.as_ref(), CENSUS_PROGRAM_ID.as_ref(),
@@ -197,7 +207,7 @@ pub mod ghostlink_pocket {
         );
 
         // Re-derive the bound commitments from the raw arguments.
-        let key32 = PocketV3::session_key32(args.session_kind, &args.session_key);
+        let key32 = PocketV4::session_key32(args.session_kind, &args.session_key);
         let session_commitment = poseidon::session_commitment(&key32, args.session_expiry_slot)
             .map_err(|_| error!(PocketError::HashFailed))?;
         let home_hash = poseidon::home_hash(&args.home.to_bytes())
@@ -223,9 +233,10 @@ pub mod ghostlink_pocket {
 
         // Replay guard: the proof binds (key, expiry), and anyone who saw
         // this instruction could resend it. Demanding a strictly later
-        // expiry than every earlier session makes a resend worthless. A
-        // revoke is permanent through the epoch bound above, whatever
-        // expiry an earlier authorization carries.
+        // expiry than every earlier session of this epoch makes a resend
+        // worthless. A revoke is permanent through the epoch bound above,
+        // whatever expiry an earlier authorization carries, and the session
+        // after it may be as short as the owner likes.
         require!(
             args.session_expiry_slot > pocket.max_session_expiry_slot,
             PocketError::SessionReplayed
@@ -243,7 +254,8 @@ pub mod ghostlink_pocket {
             pocket.speculative_ledger = Box::default();
             pocket.nonce_bitmap = [0u8; NONCE_BITMAP_BYTES];
             pocket.nonce_base = 0;
-            pocket.owner_action_nonce = 0;
+            pocket.session_sweep_nonce = 0;
+            pocket.change_count = 0;
             pocket.bump = ctx.bumps.pocket;
         } else {
             // The proof bound this domain, home — and therefore this pocket.
@@ -357,7 +369,8 @@ pub mod ghostlink_pocket {
             (false, false) => return err!(PocketError::NoInputOracle),
         };
         let in_value_usd_e6 = if let Some(feed) = in_feed {
-            let price = read_price(&ctx.accounts.in_price.to_account_info(), &feed.feed_id, &clock)?;
+            let price = read_price(&ctx.accounts.in_price.to_account_info(), &feed.feed_id,
+                pocket.policy.max_price_age_secs, &clock)?;
             usd_e6(args.in_max, feed.decimals, &price)?
         } else { 0 };
         // A rolling day: everything spent in the current hour and the 24
@@ -465,7 +478,7 @@ pub mod ghostlink_pocket {
                 .as_ref()
                 .ok_or(error!(PocketError::BadOracle))?
                 .to_account_info();
-            let out_price = read_price(&out_price_info, &out_feed.feed_id, &clock)?;
+            let out_price = read_price(&out_price_info, &out_feed.feed_id, pocket.policy.max_price_age_secs, &clock)?;
             let out_usd = usd_e6(args.out_min, out_feed.decimals, &out_price)? as u128;
             let floor = (fill.in_value_usd_e6 as u128)
                 .checked_mul(10_000u128 - pocket.policy.max_slippage_bps as u128)
@@ -511,6 +524,11 @@ pub mod ghostlink_pocket {
     /// revoked. Token accounts come as (pocket_ata, home_ata) pairs in
     /// remaining_accounts; surplus lamports on the pocket follow.
     ///
+    /// An owner proof is not consumed: until it expires it can be sent
+    /// again, for another batch of accounts or by anyone who saw it, and
+    /// can only move funds to the same home. A session signature is good
+    /// for one sweep.
+    ///
     /// A source that is already closed is skipped: another sweep emptied it
     /// first, and that must not make the rest of this one fail.
     ///
@@ -529,15 +547,20 @@ pub mod ghostlink_pocket {
             PocketError::HomeMismatch
         );
 
-        let mut digest_input = b"ghostlink:sweep:v1".to_vec();
-        digest_input.extend_from_slice(&pocket_key.to_bytes());
-        digest_input.extend_from_slice(&ctx.accounts.pocket.owner_action_nonce.to_le_bytes());
-        let digest = hashv(&[&digest_input]).to_bytes();
+        let home = ctx.accounts.home.key();
+        let digest = match &auth {
+            SessionOrOwner::Session { .. } =>
+                actions::session_sweep(&pocket_key, &home, ctx.accounts.pocket.session_sweep_nonce),
+            SessionOrOwner::Owner(proof) => actions::owner_sweep(&pocket_key, &home, proof.valid_until),
+        };
         authorize(&ctx.accounts.pocket, &ctx.accounts.instructions, &ctx.accounts.registry_tree, &auth, &digest)?;
-        ctx.accounts.pocket.consume_owner_action()?;
         let owner_authorized = matches!(auth, SessionOrOwner::Owner(_));
 
         let pocket = &mut ctx.accounts.pocket;
+        if !owner_authorized {
+            pocket.session_sweep_nonce = pocket.session_sweep_nonce.checked_add(1)
+                .ok_or(error!(PocketError::Overflow))?;
+        }
         let app_id = pocket.app_id;
         let bump = [pocket.bump];
         let seeds: &[&[u8]] = &[b"pocket", app_id.as_ref(), &bump];
@@ -637,24 +660,27 @@ pub mod ghostlink_pocket {
             require!(p.validate(), PocketError::BadPolicy);
         }
 
+        let id = ctx.accounts.pocket.change_count;
         let change_digest = hashv(&[&change.try_to_vec()?]).to_bytes();
-        let mut digest_input = b"ghostlink:change:v1".to_vec();
-        digest_input.extend_from_slice(&pocket_key.to_bytes());
-        digest_input.extend_from_slice(&change_digest);
-        digest_input.extend_from_slice(&ctx.accounts.pocket.owner_action_nonce.to_le_bytes());
-        let digest = hashv(&[&digest_input]).to_bytes();
+        let digest = actions::propose_change(&pocket_key, &change_digest, id, proof.valid_until);
         check_owner_proof(&ctx.accounts.pocket, &ctx.accounts.registry_tree, &proof, &digest)?;
-        ctx.accounts.pocket.consume_owner_action()?;
 
         let executable_at = Clock::get()?.unix_timestamp.checked_add(TIMELOCK_SECS)
             .ok_or(error!(PocketError::Overflow))?;
-        ctx.accounts.pocket.pending = Some(PendingChange { change, executable_at });
-        emit!(ChangeProposed { pocket: pocket_key, executable_at });
+        let pocket = &mut ctx.accounts.pocket;
+        pocket.change_count = id.checked_add(1).ok_or(error!(PocketError::Overflow))?;
+        pocket.pending = Some(PendingChange { change, id, executable_at });
+        emit!(ChangeProposed { pocket: pocket_key, change_id: id, executable_at });
         Ok(())
     }
 
     /// Applies a staged change once its timelock has elapsed. Anyone may
     /// crank it; the authorization happened at propose time.
+    ///
+    /// A new policy binds at once: the live session keeps at most the new
+    /// policy's session length from now, and the raised epoch retires every
+    /// session authorization made before, so one made under an earlier,
+    /// identical policy cannot come back after a change and a change back.
     pub fn execute_change(ctx: Context<ExecuteChange>) -> Result<()> {
         require!(get_stack_height() == 1, PocketError::CpiForbidden);
         let pocket = &mut ctx.accounts.pocket;
@@ -662,18 +688,19 @@ pub mod ghostlink_pocket {
             .pending
             .take()
             .ok_or(error!(PocketError::NoChangePending))?;
-        require!(
-            Clock::get()?.unix_timestamp >= pending.executable_at,
-            PocketError::TimelockActive
-        );
+        let clock = Clock::get()?;
+        require!(clock.unix_timestamp >= pending.executable_at, PocketError::TimelockActive);
         match pending.change {
             Change::Home(h) => pocket.home = h,
             Change::Policy(p) => {
                 require!(!pocket.speculative_ledger.has_positions(), PocketError::PositionsOpen);
+                let latest_expiry = clock.slot.saturating_add(p.session_max_slots);
+                pocket.session_expiry_slot = pocket.session_expiry_slot.min(latest_expiry);
+                pocket.max_session_expiry_slot = pocket.session_expiry_slot;
+                pocket.raise_epoch()?;
                 pocket.policy = p;
             },
         }
-        pocket.consume_owner_action()?;
         emit!(ChangeExecuted { pocket: pocket.key() });
         Ok(())
     }
@@ -691,13 +718,8 @@ pub mod ghostlink_pocket {
             .ok_or(error!(PocketError::NoChangePending))?;
 
         let change_digest = hashv(&[&pending.change.try_to_vec()?]).to_bytes();
-        let mut digest_input = b"ghostlink:cancel:v1".to_vec();
-        digest_input.extend_from_slice(&pocket_key.to_bytes());
-        digest_input.extend_from_slice(&change_digest);
-        digest_input.extend_from_slice(&ctx.accounts.pocket.owner_action_nonce.to_le_bytes());
-        let digest = hashv(&[&digest_input]).to_bytes();
+        let digest = actions::cancel_change(&pocket_key, &change_digest, pending.id, proof.valid_until);
         check_owner_proof(&ctx.accounts.pocket, &ctx.accounts.registry_tree, &proof, &digest)?;
-        ctx.accounts.pocket.consume_owner_action()?;
 
         ctx.accounts.pocket.pending = None;
         emit!(ChangeCanceled { pocket: pocket_key });
@@ -706,21 +728,22 @@ pub mod ghostlink_pocket {
 
     /// Ends the session immediately and raises the authorization epoch, so
     /// no session authorization issued before it can open a session again.
-    /// Session signature or owner proof.
+    /// The next session may have any expiry the policy allows. Session
+    /// signature or owner proof.
     pub fn revoke_session(ctx: Context<Revoke>, auth: SessionOrOwner) -> Result<()> {
         require!(get_stack_height() == 1, PocketError::CpiForbidden);
         let pocket_key = ctx.accounts.pocket.key();
-        let mut digest_input = b"ghostlink:revoke:v1".to_vec();
-        digest_input.extend_from_slice(&pocket_key.to_bytes());
-        digest_input.extend_from_slice(&ctx.accounts.pocket.owner_action_nonce.to_le_bytes());
-        let digest = hashv(&[&digest_input]).to_bytes();
+        let epoch = ctx.accounts.pocket.authorization_epoch;
+        let digest = match &auth {
+            SessionOrOwner::Session { .. } => actions::session_revoke(&pocket_key, epoch),
+            SessionOrOwner::Owner(proof) => actions::owner_revoke(&pocket_key, epoch, proof.valid_until),
+        };
         authorize(&ctx.accounts.pocket, &ctx.accounts.instructions, &ctx.accounts.registry_tree, &auth, &digest)?;
-        ctx.accounts.pocket.consume_owner_action()?;
 
         let pocket = &mut ctx.accounts.pocket;
         pocket.session_expiry_slot = 0;
-        pocket.authorization_epoch = pocket.authorization_epoch.checked_add(1)
-            .ok_or(error!(PocketError::Overflow))?;
+        pocket.max_session_expiry_slot = 0;
+        pocket.raise_epoch()?;
         emit!(SessionRevoked { pocket: pocket_key });
         Ok(())
     }
@@ -754,14 +777,20 @@ fn check_tree_account(
     Ok(())
 }
 
-/// Owner proof: binds registry membership, this pocket's domain and
-/// app_id, and the exact action digest (reduced into the field).
+/// Owner proof: within its lifetime, binds registry membership, this
+/// pocket's domain and app_id, and the exact action digest (reduced into
+/// the field).
 fn check_owner_proof(
-    pocket: &Account<PocketV3>,
+    pocket: &Account<PocketV4>,
     registry_tree: &UncheckedAccount,
     proof: &OwnerProofArgs,
     action_digest: &[u8; 32],
 ) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    require!(
+        now <= proof.valid_until && proof.valid_until <= now.saturating_add(MAX_OWNER_PROOF_SECS),
+        PocketError::OwnerProofExpired
+    );
     require!(is_in_field(&proof.registry_root), PocketError::NotInField);
     check_tree_account(
         registry_tree,
@@ -782,7 +811,7 @@ fn check_owner_proof(
 
 /// Session-or-owner authorization for sweep and revoke.
 fn authorize(
-    pocket: &Account<PocketV3>,
+    pocket: &Account<PocketV4>,
     instructions: &UncheckedAccount,
     registry_tree: &UncheckedAccount,
     auth: &SessionOrOwner,
@@ -820,11 +849,11 @@ pub struct OpenSession<'info> {
     #[account(
         init_if_needed,
         payer = payer,
-        space = 8 + PocketV3::INIT_SPACE,
+        space = 8 + PocketV4::INIT_SPACE,
         seeds = [b"pocket", args.app_id.as_ref()],
         bump
     )]
-    pub pocket: Box<Account<'info, PocketV3>>,
+    pub pocket: Box<Account<'info, PocketV4>>,
     /// CHECK: owner program, PDA address and layout verified in handler.
     pub registry_tree: UncheckedAccount<'info>,
     /// CHECK: owner program, PDA address and layout verified in handler.
@@ -841,7 +870,7 @@ pub struct FillBegin<'info> {
     #[account(mut)]
     pub solver: Signer<'info>,
     #[account(mut, seeds = [b"pocket", pocket.app_id.as_ref()], bump = pocket.bump)]
-    pub pocket: Box<Account<'info, PocketV3>>,
+    pub pocket: Box<Account<'info, PocketV4>>,
     /// CHECK: parsed and owner/mint-checked in handler.
     #[account(mut)]
     pub pocket_in_account: UncheckedAccount<'info>,
@@ -879,7 +908,7 @@ pub struct FillEnd<'info> {
     #[account(mut)]
     pub solver: Signer<'info>,
     #[account(mut, seeds = [b"pocket", pocket.app_id.as_ref()], bump = pocket.bump)]
-    pub pocket: Box<Account<'info, PocketV3>>,
+    pub pocket: Box<Account<'info, PocketV4>>,
     #[account(
         mut,
         close = solver,
@@ -899,7 +928,7 @@ pub struct SweepHome<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     #[account(mut, seeds = [b"pocket", pocket.app_id.as_ref()], bump = pocket.bump)]
-    pub pocket: Box<Account<'info, PocketV3>>,
+    pub pocket: Box<Account<'info, PocketV4>>,
     /// CHECK: must equal pocket.home (verified in handler); receives
     /// closed-account rent and surplus lamports.
     #[account(mut)]
@@ -918,7 +947,7 @@ pub struct OwnerAction<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     #[account(mut, seeds = [b"pocket", pocket.app_id.as_ref()], bump = pocket.bump)]
-    pub pocket: Box<Account<'info, PocketV3>>,
+    pub pocket: Box<Account<'info, PocketV4>>,
     /// CHECK: owner program, PDA address and layout verified in handler.
     pub registry_tree: UncheckedAccount<'info>,
 }
@@ -927,7 +956,7 @@ pub struct OwnerAction<'info> {
 pub struct ExecuteChange<'info> {
     pub payer: Signer<'info>,
     #[account(mut, seeds = [b"pocket", pocket.app_id.as_ref()], bump = pocket.bump)]
-    pub pocket: Box<Account<'info, PocketV3>>,
+    pub pocket: Box<Account<'info, PocketV4>>,
 }
 
 #[derive(Accounts)]
@@ -935,7 +964,7 @@ pub struct Revoke<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     #[account(mut, seeds = [b"pocket", pocket.app_id.as_ref()], bump = pocket.bump)]
-    pub pocket: Box<Account<'info, PocketV3>>,
+    pub pocket: Box<Account<'info, PocketV4>>,
     /// CHECK: validated when the owner-proof path is taken.
     pub registry_tree: UncheckedAccount<'info>,
     /// CHECK: constrained to the instructions sysvar address.

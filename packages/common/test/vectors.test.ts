@@ -22,6 +22,7 @@ import {
   IncrementalTree,
   intentBytes,
   intentHash,
+  policyBytes,
   policyHash,
   conservativePolicy as pricedPolicy,
   registrationMessage,
@@ -182,7 +183,27 @@ describe("intent and policy", () => {
       expect(() => policyHash({
         ...conservativePolicy(), oracleFeeds: [{ mint: new Uint8Array(32), feedId: new Uint8Array(32), decimals: invalid }],
       })).toThrow(/decimals/);
+      expect(() => policyHash({ ...conservativePolicy(), maxPriceAgeSecs: invalid })).toThrow(/u16/);
     }
+  });
+  it("takes a price age within the program's limits only, and binds it", () => {
+    for (const maxPriceAgeSecs of [0, 9, 301, 65_535]) {
+      expect(() => policyHash({ ...conservativePolicy(), maxPriceAgeSecs })).toThrow(/10 to 300 seconds/);
+    }
+    expect(conservativePolicy().maxPriceAgeSecs).toBe(90);
+    const hashes = [10, 30, 90, 300].map(maxPriceAgeSecs => bytesToHex(policyHash({ ...conservativePolicy(), maxPriceAgeSecs })));
+    expect(new Set(hashes).size).toBe(4);
+    // Right after session_max_slots: 19 tag bytes, then 8 + 2 + 8 + 8 + 8.
+    const bytes = policyBytes({ ...conservativePolicy(), maxPriceAgeSecs: 300 });
+    expect(new TextDecoder().decode(bytes.subarray(0, 19))).toBe("ghostlink:policy:v4");
+    expect([...bytes.subarray(53, 55)]).toEqual([0x2c, 0x01]);
+  });
+  it("policy bytes with pinned feeds", () => {
+    const v = vectors.policyWithFeeds;
+    const policy = { ...conservativePolicy(), oracleFeeds: v.feeds.map((f: { mint: string; feedId: string; decimals: number }) =>
+      ({ mint: hexToBytes(f.mint), feedId: hexToBytes(f.feedId), decimals: f.decimals })) };
+    expect(bytesToHex(policyBytes(policy))).toBe(v.bytes);
+    expect(bytesToHex(policyHash(policy))).toBe(v.hash);
   });
   it("policy hash", () => {
     expect(bytesToHex(policyHash(conservativePolicy()))).toBe(vectors.policy.hash);

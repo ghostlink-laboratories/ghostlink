@@ -3,6 +3,7 @@ export * from "./constants.js";
 export * from "./poseidon.js";
 export * from "./merkle.js";
 export * from "./intent.js";
+export * from "./owner-actions.js";
 export * from "./pda.js";
 export * from "./registration.js";
 export * from "./groth16.js";

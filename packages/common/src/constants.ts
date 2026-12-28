@@ -7,8 +7,8 @@ export const TREE_DEPTH = 26;
 export const ROOT_HISTORY_SIZE = 128;
 
 /**
- * Width of a root-history bucket in slots (about half a minute). Each tree keeps
- * one root per bucket, its last, so the ring spans at least
+ * Width of a root-history bucket in slots (30 seconds at 200 ms a slot).
+ * Each tree keeps one root per bucket, its last, so the ring spans at least
  * ROOT_HISTORY_SIZE buckets however busy the tree is. Prove against the root
  * of a bucket that has ended: the newest entry can still be overwritten.
  */
@@ -40,6 +40,13 @@ export const IDENTITY_STATEMENT =
  * value slides the window forward and retires everything it leaves behind.
  */
 export const NONCE_WINDOW = 2048n;
+
+/**
+ * A fill may slide the window at most this far: the pocket refuses a nonce
+ * at or above nonce_base + NONCE_WINDOW + MAX_NONCE_AHEAD. Count nonces up
+ * from the pocket's nonce_base; a timestamp or a random number is refused.
+ */
+export const MAX_NONCE_AHEAD = 1n << 20n;
 
 /** ASCII prefix of the registration message the wallet signs once. */
 export const REGISTER_TAG = "ghostlink:register:v1";

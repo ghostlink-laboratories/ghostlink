@@ -45,14 +45,15 @@ describe("V2 pocket authorization context", () => {
     }
   });
 
-  it("reads the epoch at its fixed PocketV3 offset and refuses other accounts", () => {
+  it("reads the epoch at its fixed PocketV4 offset and refuses other accounts", () => {
     const data = new Uint8Array(POCKET_AUTHORIZATION_EPOCH_OFFSET + 8);
-    data.set(sha256(new TextEncoder().encode("account:PocketV3")).subarray(0, 8));
+    data.set(sha256(new TextEncoder().encode("account:PocketV4")).subarray(0, 8));
     data.set([7, 1, 0, 0, 0, 0, 0, 0], POCKET_AUTHORIZATION_EPOCH_OFFSET);
     expect(POCKET_AUTHORIZATION_EPOCH_OFFSET).toBe(146);
     expect(pocketAuthorizationEpoch(data)).toBe(263n);
-    expect(() => pocketAuthorizationEpoch(data.subarray(0, data.length - 1))).toThrow(/PocketV3/);
-    data[0] ^= 1;
-    expect(() => pocketAuthorizationEpoch(data)).toThrow(/PocketV3/);
+    expect(() => pocketAuthorizationEpoch(data.subarray(0, data.length - 1))).toThrow(/PocketV4/);
+    // An account of the previous layout is refused, not misread.
+    data.set(sha256(new TextEncoder().encode("account:PocketV3")).subarray(0, 8));
+    expect(() => pocketAuthorizationEpoch(data)).toThrow(/PocketV4/);
   });
 });

@@ -1,4 +1,4 @@
-//! Included by flows.rs: executes the real compiled PocketV3 program.
+//! Included by flows.rs: executes the real compiled PocketV4 program.
 use super::*;
 
 fn world() -> FillWorld {
@@ -41,18 +41,19 @@ fn exit(w: &mut FillWorld, nonce: u64, quantity: u64, minimum: u64, delivered: u
 /// (speculative buys recorded in the rolling window, first position's quantity, its cost).
 fn ledger(w: &FillWorld) -> (u64, u64, u64) {
     let data = w.ctx.h.account_data(&w.ctx.pocket).unwrap();
-    assert_eq!(data.len(), 3693);
-    assert_eq!(&data[..8], &sha(&[b"account:PocketV3"])[..8]);
+    assert_eq!(data.len(), 3713);
+    assert_eq!(&data[..8], &sha(&[b"account:PocketV4"])[..8]);
     // The revocation epoch (u64) follows the session expiry at offset 146.
     let policy_end = 154 + borsh::to_vec(&w.ctx.policy).unwrap().len();
     let pending = if data[policy_end] == 0 { 1 } else {
         // This suite stages the conservative policy only.
         assert_eq!(data[policy_end + 1], 1);
-        2 + borsh::to_vec(&feeds_policy()).unwrap().len() + 8
+        2 + borsh::to_vec(&feeds_policy()).unwrap().len() + 8 + 8 // its id and time
     };
     // Spending window (newest bucket + 25 hourly amounts), nonce bitmap, bump,
-    // max session expiry, nonce base and owner action nonce precede the ledger.
-    let offset = policy_end + pending + 208 + 256 + 1 + 8 + 8 + 8;
+    // max session expiry, nonce base, session sweep nonce and change count
+    // precede the ledger.
+    let offset = policy_end + pending + 208 + 256 + 1 + 8 + 8 + 8 + 8;
     let value = |i: usize| u64::from_le_bytes(data[i..i + 8].try_into().unwrap());
     let bought = (0..25).map(|i| value(offset + 8 + 8 * i)).sum();
     (bought, value(offset + 208 + 96), value(offset + 208 + 104))
@@ -192,10 +193,7 @@ fn policy_change_freezes_buys_and_requires_exit_or_recovery() {
     let solver = w.solver.clone();
     let tx = buy(&w, 7, 10_000_000, 100, 100);
     w.ctx.h.send(&tx, &[&solver]).unwrap();
-    let fx = load_json("circuits/keys/owner_speculative_policy_proof.json");
-    let (a, b, c) = convert_proof(&fx["proof"]);
-    let proof = OwnerProofArgs { proof_a: a, proof_b: b, proof_c: c,
-        registry_root: fe(fx["publicSignals"][0].as_str().unwrap()) };
+    let proof = owner_proof_from(&load_json("circuits/keys/owner_speculative_policy_proof.json"));
     let propose = Instruction { program_id: pk(POCKET_ID), accounts: vec![
         AccountMeta::new(w.ctx.h.payer.pubkey(), true), meta_w(w.ctx.pocket), meta_r(w.ctx.registry_tree)],
         data: ix_data("propose_change", &(Change::Policy(feeds_policy()), proof)) };
@@ -219,7 +217,7 @@ fn policy_change_freezes_buys_and_requires_exit_or_recovery() {
         AccountMeta::new(w.ctx.h.payer.pubkey(), true), meta_w(w.ctx.pocket), meta_w(w.ctx.home),
         meta_r(w.ctx.registry_tree), meta_r(pk(TOKEN_ID)), meta_r(pk(SYSVAR_IX_ID)),
         meta_w(w.pocket_out), meta_w(home_token)],
-        data: ix_data("sweep_home", &SessionOrOwner::Owner(owner_proof("sweepAfterAction"))) };
+        data: ix_data("sweep_home", &SessionOrOwner::Owner(owner_proof("sweepNextDay"))) };
     w.ctx.h.send(&[compute_budget(400_000), sweep], &[]).expect("recovery during a pending policy change");
     w.ctx.h.send(&[execute], &[]).expect("execute after exposure is cleared");
     w.ctx.policy = feeds_policy();

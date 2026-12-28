@@ -110,6 +110,7 @@ export interface PolicyDto {
   bigActionThresholdUsdE6: string;
   noOracleCapUsdE6: string;
   sessionMaxSlots: string;
+  maxPriceAgeSecs: number;
   allowedOutMints: string[]; // base58
   oracleFeeds: { mint: string; feedIdHex: string; decimals: number }[];
   speculative?: {
@@ -167,4 +168,6 @@ export interface OwnerActionRequest {
   proofBHex: string;
   proofCHex: string;
   registryRootHex: string;
+  /** Unix seconds on the cluster clock (decimal) that the proof binds; the pocket refuses it afterwards. */
+  validUntil: string;
 }

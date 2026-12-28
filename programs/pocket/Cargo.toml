@@ -28,5 +28,10 @@ anchor-lang = { version = "0.32.1", features = ["init-if-needed"] }
 ghostlink-verifier = { path = "../verifier" }
 solana-sha256-hasher = "3.0"
 
+[dev-dependencies]
+serde_json = "1"
+# Off chain the hasher needs its software implementation.
+solana-sha256-hasher = { version = "3.0", features = ["sha2"] }
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

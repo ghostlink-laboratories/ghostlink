@@ -5,6 +5,8 @@
 #![allow(dead_code)] // tests/common serves several test crates.
 
 mod common;
+#[path = "common/owner_action_flows.rs"]
+mod owner_action_flows;
 
 use common::*;
 use solana_clock::Clock;
@@ -264,16 +266,6 @@ fn event_log(name: &str, fields: &[&[u8]]) -> String {
     out
 }
 
-fn owner_proof(name: &str) -> OwnerProofArgs {
-    let actions = load_json("circuits/keys/owner_actions.json");
-    owner_proof_from(&actions[name])
-}
-
-fn owner_proof_from(fx: &serde_json::Value) -> OwnerProofArgs {
-    let (a, b, c) = convert_proof(&fx["proof"]);
-    OwnerProofArgs { proof_a: a, proof_b: b, proof_c: c, registry_root: fe(fx["publicSignals"][0].as_str().unwrap()) }
-}
-
 fn sweep_ix(w: &World, auth: SessionOrOwner, pairs: &[(Pubkey, Pubkey)]) -> Instruction {
     let mut accounts = vec![AccountMeta::new(w.h.payer.pubkey(), true), meta_w(w.pocket), meta_w(w.home),
         meta_r(w.registry_tree), meta_r(pk(TOKEN_ID)), meta_r(pk(SYSVAR_IX_ID))];
@@ -283,9 +275,14 @@ fn sweep_ix(w: &World, auth: SessionOrOwner, pairs: &[(Pubkey, Pubkey)]) -> Inst
     Instruction { program_id: pk(POCKET_ID), accounts, data: ix_data("sweep_home", &auth) }
 }
 
-fn propose_policy_ix(w: &World, policy: Policy, proof: OwnerProofArgs) -> Instruction {
+fn propose_ix(w: &World, change: Change, proof: OwnerProofArgs) -> Instruction {
     Instruction { program_id: pk(POCKET_ID), accounts: vec![AccountMeta::new(w.h.payer.pubkey(), true),
-        meta_w(w.pocket), meta_r(w.registry_tree)], data: ix_data("propose_change", &(Change::Policy(policy), proof)) }
+        meta_w(w.pocket), meta_r(w.registry_tree)], data: ix_data("propose_change", &(change, proof)) }
+}
+
+fn cancel_ix(w: &World, proof: OwnerProofArgs) -> Instruction {
+    Instruction { program_id: pk(POCKET_ID), accounts: vec![AccountMeta::new(w.h.payer.pubkey(), true),
+        meta_w(w.pocket), meta_r(w.registry_tree)], data: ix_data("cancel_change", &proof) }
 }
 
 fn execute_ix(w: &World) -> Instruction {
@@ -293,26 +290,31 @@ fn execute_ix(w: &World) -> Instruction {
         meta_w(w.pocket)], data: ix_data("execute_change", &()) }
 }
 
-fn owner_action_nonce(w: &World) -> u64 {
+/// One of the pocket's u64 fields, at the offset `field` picks.
+fn pocket_u64(w: &World, field: impl Fn(&Layout) -> usize) -> u64 {
     let data = w.h.account_data(&w.pocket).unwrap();
-    let at = layout(&data).owner_action_nonce;
+    let at = field(&layout(&data));
     u64::from_le_bytes(data[at..at + 8].try_into().unwrap())
 }
 
-// ---- PocketV3 layout -------------------------------------------------------
+// ---- PocketV4 layout -------------------------------------------------------
 
-/// Byte offsets of the PocketV3 fields after the variable-length policy and
+/// Byte offsets of the PocketV4 fields after the variable-length policy and
 /// pending change (programs/pocket/src/state.rs field order).
 struct Layout {
     policy: usize,
+    /// The change's id and the time it can be executed, when one is pending.
+    pending: Option<usize>,
     spending: usize,
-    owner_action_nonce: usize,
+    max_session_expiry: usize,
+    session_sweep_nonce: usize,
+    change_count: usize,
     positions: usize,
 }
 
 fn policy_len(data: &[u8], at: usize) -> usize {
     let u32_at = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap()) as usize;
-    let mut off = at + 8 + 2 + 8 + 8 + 8; // caps, slippage and session length
+    let mut off = at + 8 + 2 + 8 + 8 + 8 + 2; // caps, slippage, session length and price age
     off += 4 + 32 * u32_at(off); // allowed output mints
     off += 4 + 65 * u32_at(off); // oracle feed bindings
     if data[off] == 1 {
@@ -326,20 +328,19 @@ fn policy_len(data: &[u8], at: usize) -> usize {
 
 fn layout(data: &[u8]) -> Layout {
     let policy = 8 + 32 + 32 + 32 + 1 + 33 + 8 + 8; // through the revocation epoch
-    let mut off = policy + policy_len(data, policy);
-    off += match (data[off], data[off + 1]) {
-        (0, _) => 1,
-        (1, 0) => 2 + 32 + 8,
-        (1, 1) => 2 + policy_len(data, off + 2) + 8,
+    let off = policy + policy_len(data, policy);
+    let pending = match (data[off], data[off + 1]) {
+        (0, _) => None,
+        (1, 0) => Some(off + 2 + 32),
+        (1, 1) => Some(off + 2 + policy_len(data, off + 2)),
         tags => panic!("unexpected pending change tags {tags:?}"),
     };
-    let spending = off;
-    off += WINDOW; // the rolling spending window
-    off += NONCE_BITMAP + 1 + 8 + 8; // nonce bitmap, bump, max session expiry, nonce base
-    let owner_action_nonce = off;
-    off += 8;
-    let positions = off + WINDOW; // after the speculative buys window
-    Layout { policy, spending, owner_action_nonce, positions }
+    let spending = pending.map_or(off + 1, |id| id + 8 + 8);
+    let max_session_expiry = spending + WINDOW + NONCE_BITMAP + 1; // after the nonce bitmap and the bump
+    let session_sweep_nonce = max_session_expiry + 8 + 8; // after the nonce base
+    let change_count = session_sweep_nonce + 8;
+    let positions = change_count + 8 + WINDOW; // after the speculative buys window
+    Layout { policy, pending, spending, max_session_expiry, session_sweep_nonce, change_count, positions }
 }
 
 const NONCE_BITMAP: usize = 256;
@@ -440,7 +441,7 @@ fn owner_writes_off_a_frozen_position_and_unblocks_the_policy_change() {
     freeze(&mut w, &token.pocket_account);
 
     let proposal = load_json("circuits/keys/owner_speculative_policy_proof.json");
-    let propose = propose_policy_ix(&w, feeds_policy(), owner_proof_from(&proposal));
+    let propose = propose_ix(&w, Change::Policy(feeds_policy()), owner_proof_from(&proposal));
     w.h.send(&[compute_budget(400_000), propose], &[]).expect("owner stages the conservative policy");
     w.h.set_time(FILL_SLOT + 216_000, UNIX_T + DAY);
     let err = w.h.send_expect_err(&[execute_ix(&w)], &[]);
@@ -452,7 +453,7 @@ fn owner_writes_off_a_frozen_position_and_unblocks_the_policy_change() {
     let (mint, sol, home) = (token.mint, w.sol, w.home);
     w.h.svm.set_account(home_token, token_account(&mint, &home, 0)).unwrap();
     w.h.svm.set_account(home_sol, token_account(&sol, &home, 0)).unwrap();
-    let sweep = sweep_ix(&w, SessionOrOwner::Owner(owner_proof("sweepAfterAction")),
+    let sweep = sweep_ix(&w, SessionOrOwner::Owner(owner_proof("sweepNextDay")),
         &[(token.pocket_account, home_token), (w.pocket_sol, home_sol)]);
     let logs = w.h.send_with_logs(&[compute_budget(400_000), sweep], &[]).expect("owner sweep");
     assert!(positions(&w).is_empty(), "the frozen position was written off");
@@ -483,10 +484,7 @@ fn session_sweeps_skip_a_frozen_account_without_writing_it_off() {
     let (mint, sol, home) = (token.mint, w.sol, w.home);
     w.h.svm.set_account(home_token, token_account(&mint, &home, 0)).unwrap();
     w.h.svm.set_account(home_sol, token_account(&sol, &home, 0)).unwrap();
-    let digest = sha(&[b"ghostlink:sweep:v1", w.pocket.as_ref(), &owner_action_nonce(&w).to_le_bytes()]);
-    let sweep = sweep_ix(&w, SessionOrOwner::Session { webauthn: None },
-        &[(token.pocket_account, home_token), (w.pocket_sol, home_sol)]);
-    let tx = [session_sig(&w, &digest), sweep];
+    let tx = session_sweep_tx(&w, &[(token.pocket_account, home_token), (w.pocket_sol, home_sol)]);
     let logs = w.h.send_with_logs(&tx, &[]).expect("session sweep");
     assert_eq!(w.h.token_balance(&home_sol), Some(160_000_000), "a frozen account does not fail the batch");
     assert_eq!(w.h.token_balance(&token.pocket_account), Some(100));
@@ -503,9 +501,13 @@ fn lamports(w: &World, address: &Pubkey) -> u64 {
 
 /// Sweeps `pairs` home with the live session's signature.
 fn session_sweep(w: &mut World, pairs: &[(Pubkey, Pubkey)]) -> Result<(), String> {
-    let digest = sha(&[b"ghostlink:sweep:v1", w.pocket.as_ref(), &owner_action_nonce(w).to_le_bytes()]);
-    let tx = [session_sig(w, &digest), sweep_ix(w, SessionOrOwner::Session { webauthn: None }, pairs)];
+    let tx = session_sweep_tx(w, pairs);
     w.h.send(&tx, &[])
+}
+
+fn session_sweep_tx(w: &World, pairs: &[(Pubkey, Pubkey)]) -> [Instruction; 2] {
+    let digest = session_sweep_digest(&w.pocket, &w.home, pocket_u64(w, |l| l.session_sweep_nonce));
+    [session_sig(w, &digest), sweep_ix(w, SessionOrOwner::Session { webauthn: None }, pairs)]
 }
 
 #[test]
@@ -662,10 +664,10 @@ fn oracle_prices_come_only_from_the_fresh_confident_sponsored_account() {
     let refusals: [(solana_account::Account, &str); 6] = [
         // Confidence interval wider than 1% of the price.
         (usdc_update(1_000_001, UNIX_T, now, true), ORACLE_CONFIDENCE),
-        // Published more than 30 seconds ago.
-        (usdc_update(0, UNIX_T - 31, now, true), STALE_ORACLE),
-        // Posted more than 75 slots ago.
-        (usdc_update(0, UNIX_T, now - 76, true), STALE_ORACLE),
+        // Published longer ago than the policy's 90 seconds.
+        (usdc_update(0, UNIX_T - 91, now, true), STALE_ORACLE),
+        // Posted more than ten slots per second of that age ago.
+        (usdc_update(0, UNIX_T, now - 901, true), STALE_ORACLE),
         // Partially verified (fewer guardian signatures checked).
         (usdc_update(0, UNIX_T, now, false), BAD_ORACLE),
         // Right address, wrong owner.
@@ -679,8 +681,8 @@ fn oracle_prices_come_only_from_the_fresh_confident_sponsored_account() {
         refused_without_movement(&mut w, &tx, code, &watched);
     }
 
-    // At exactly the bounds (1% confidence, 30 s, 75 slots) the fill settles.
-    w.h.svm.set_account(usdc_price, usdc_update(1_000_000, UNIX_T - 30, now - 75, true)).unwrap();
+    // At exactly the bounds (1% confidence, 90 s, 900 slots) the fill settles.
+    w.h.svm.set_account(usdc_price, usdc_update(1_000_000, UNIX_T - 90, now - 900, true)).unwrap();
     let legs = priced(&w);
     fill(&mut w, &args, &legs, 160_000_000).expect("a fresh, confident sponsored price");
     assert_eq!(w.h.token_balance(&w.pocket_sol), Some(160_000_000));
@@ -787,6 +789,16 @@ fn revoke_ix(w: &World, auth: SessionOrOwner) -> Instruction {
         meta_w(w.pocket), meta_r(w.registry_tree), meta_r(pk(SYSVAR_IX_ID))], data: ix_data("revoke_session", &auth) }
 }
 
+/// A committed login proof without a holdings claim that names its own expiry.
+fn session_from(w: &World, name: &str, session: &Keypair) -> OpenSessionArgs {
+    let file = format!("circuits/keys/{name}_proof.json");
+    let expiry = load_json(&file)["expirySlot"].as_str().unwrap().parse().unwrap();
+    let mut args = open_session_args(w, &file, expiry, false);
+    args.claim_holdings = false;
+    args.session_key[..32].copy_from_slice(&session.pubkey().to_bytes());
+    args
+}
+
 /// The committed passkey rotation: authorized for epoch 0, expiring later
 /// than the live session, never submitted.
 fn held_rotation(w: &World) -> OpenSessionArgs {
@@ -829,13 +841,16 @@ fn a_revoke_retires_every_session_authorization_issued_before_it() {
     assert!(err.contains(PROOF_INVALID), "{err}");
     assert_eq!((authorization_epoch(&w), session_expiry(&w)), (1, 0), "still revoked");
 
-    // Owner software proves for the current epoch, with a fresh key.
+    // Owner software proves for the current epoch, with a fresh key, for a
+    // shorter session than the revoked one: the expiry rule starts again.
     let rotated = Keypair::new_from_array(label("revoked pocket session seed"));
-    let mut fresh = open_session_args(&w, "circuits/keys/login_after_revoke_proof.json", EXPIRY_SLOT + 2, false);
-    fresh.claim_holdings = false;
-    fresh.session_key[..32].copy_from_slice(&rotated.pubkey().to_bytes());
-    w.h.send(&[compute_budget(400_000), open_session_ix(&w, &fresh)], &[]).expect("an authorization for epoch 1");
-    assert_eq!(session_expiry(&w), EXPIRY_SLOT + 2);
+    let fresh = session_from(&w, "login_after_revoke", &rotated);
+    assert!(fresh.session_expiry_slot < EXPIRY_SLOT, "shorter than the revoked session");
+    let open_fresh = [compute_budget(400_000), open_session_ix(&w, &fresh)];
+    w.h.send(&open_fresh, &[]).expect("an authorization for epoch 1");
+    assert_eq!(session_expiry(&w), fresh.session_expiry_slot);
+    let err = w.h.send_expect_err(&open_fresh, &[]);
+    assert!(err.contains(SESSION_REPLAYED), "within an epoch every session still ends later than the last: {err}");
 
     // The revoked key's intents stay dead; the new key trades.
     let args = intent(&w, 7, w.usdc, 25_000_000, w.sol, 160_000_000);
@@ -853,8 +868,7 @@ fn a_revoke_retires_every_session_authorization_issued_before_it() {
 #[test]
 fn a_session_signed_revoke_raises_the_epoch_too() {
     let mut w = world(false);
-    let digest = sha(&[b"ghostlink:revoke:v1", w.pocket.as_ref(), &0u64.to_le_bytes()]);
-    let tx = [session_sig(&w, &digest), revoke_ix(&w, SessionOrOwner::Session { webauthn: None })];
+    let tx = [session_sig(&w, &session_revoke_digest(&w.pocket, 0)), revoke_ix(&w, SessionOrOwner::Session { webauthn: None })];
     w.h.send(&tx, &[]).expect("the session revokes itself");
     assert_eq!((authorization_epoch(&w), session_expiry(&w)), (1, 0));
     let held = held_rotation(&w);

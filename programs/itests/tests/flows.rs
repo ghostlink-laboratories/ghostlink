@@ -9,6 +9,7 @@
 //! reproduce the fixture Merkle roots, so the committed proofs verify
 //! on-chain unchanged.
 
+#[allow(dead_code)]
 mod common;
 #[path = "common/speculative_flows.rs"]
 mod speculative_flows;
@@ -282,7 +283,7 @@ fn first_session_binds_policy_purpose_and_deployment() {
     let args = open_session_args(&ctx, "circuits/keys/login_proof.json", 0, ed25519_key33(&ctx.session), true);
 
     // A captured proof must not let its submitter change any policy field.
-    for i in 0..9 {
+    for i in 0..10 {
         let mut bad = args.clone();
         let p = bad.policy.as_mut().unwrap();
         match i {
@@ -291,9 +292,10 @@ fn first_session_binds_policy_purpose_and_deployment() {
             2 => p.big_action_threshold_usd_e6 += 1,
             3 => p.no_oracle_cap_usd_e6 += 1,
             4 => p.session_max_slots += 1,
-            5 => p.allowed_out_mints.push(ctx.sol),
-            6 => p.oracle_feeds[0].mint = label("different priced mint"),
-            7 => p.oracle_feeds[0].feed_id[0] ^= 1,
+            5 => p.max_price_age_secs += 1,
+            6 => p.allowed_out_mints.push(ctx.sol),
+            7 => p.oracle_feeds[0].mint = label("different priced mint"),
+            8 => p.oracle_feeds[0].feed_id[0] ^= 1,
             _ => p.oracle_feeds[0].decimals += 1,
         }
         let err = ctx.h.send_expect_err(&[compute_budget(400_000), open_session_ix(&ctx, &bad)], &[]);
@@ -739,7 +741,29 @@ fn cpi_wrapped_instructions_are_refused() {
     assert!(err.contains("Custom(6000)") || err.contains("CpiForbidden"), "{err}");
     assert_eq!(w.ctx.h.token_balance(&w.pocket_in), Some(25_000_000), "nothing moved");
 
-    let revoke_digest = sha(&[b"ghostlink:revoke:v1", w.ctx.pocket.as_ref(), &0u64.to_le_bytes()]);
+    // fill_end too, although its fill_begin ran at the top level.
+    let txi = vec![
+        session_sig_ix(&w, &digest),
+        fill_begin_ix(&w, &args, &w.usdc_price.clone(), None),
+        spl_transfer(&w.solver_out, &w.pocket_out, &solver_pk, 165_000_000),
+        via_cpi(fill_end_ix(&w, &args, &w.pocket_out.clone(), Some(&w.sol_price.clone()))),
+        fill_end_ix(&w, &args, &w.pocket_out.clone(), Some(&w.sol_price.clone())),
+    ];
+    let err = w.ctx.h.send_expect_err(&txi, &[&solver]);
+    assert!(err.contains("InstructionError(3") && err.contains("Custom(6000)"), "{err}");
+
+    let open = open_session_args(&w.ctx, "circuits/keys/login_proof.json", 0, ed25519_key33(&w.ctx.session), false);
+    let propose = ix_data("propose_change", &(Change::Home(label("new home address")), owner_proof("proposeHome")));
+    for (name, ix) in [
+        ("open_session_v2", open_session_ix(&w.ctx, &open)),
+        ("propose_change", owner_action_ix(&w.ctx, propose)),
+        ("cancel_change", owner_action_ix(&w.ctx, ix_data("cancel_change", &owner_proof("cancel")))),
+    ] {
+        let err = w.ctx.h.send_expect_err(&[compute_budget(400_000), via_cpi(ix)], &[]);
+        assert!(err.contains("Custom(6000)"), "{name}: {err}");
+    }
+
+    let revoke_digest = session_revoke_digest(&w.ctx.pocket, 0);
     let revoke = Instruction {
         program_id: pk(POCKET_ID),
         accounts: vec![
@@ -819,19 +843,7 @@ fn revoked_session_cannot_be_replayed() {
 
 // ---- sweep, timelocked changes, revocation ------------------------------
 
-fn owner_proof(name: &str) -> OwnerProofArgs {
-    let actions = load_json("circuits/keys/owner_actions.json");
-    let (a, b, c) = convert_proof(&actions[name]["proof"]);
-    OwnerProofArgs {
-        proof_a: a,
-        proof_b: b,
-        proof_c: c,
-        registry_root: fe(actions[name]["publicSignals"][0].as_str().unwrap()),
-    }
-}
-
-fn owner_action_ix(ctx: &Ctx, name: &str, data: Vec<u8>) -> Instruction {
-    let _ = name;
+fn owner_action_ix(ctx: &Ctx, data: Vec<u8>) -> Instruction {
     Instruction {
         program_id: pk(POCKET_ID),
         accounts: vec![
@@ -884,7 +896,7 @@ fn sweep_changes_and_revoke() {
         struct Args(Change, OwnerProofArgs);
         ix_data("propose_change", &Args(Change::Home(new_home), owner_proof(proof_name)))
     };
-    w.ctx.h.send(&[compute_budget(400_000), owner_action_ix(&w.ctx, "propose", propose("proposeHome"))], &[]).expect("propose");
+    w.ctx.h.send(&[compute_budget(400_000), owner_action_ix(&w.ctx, propose("proposeHome"))], &[]).expect("propose");
 
     let execute = Instruction {
         program_id: pk(POCKET_ID),
@@ -898,13 +910,13 @@ fn sweep_changes_and_revoke() {
     assert!(err.contains("Custom(6036)") || err.contains("TimelockActive"), "{err}");
 
     let cancel = ix_data("cancel_change", &owner_proof("cancel"));
-    w.ctx.h.send(&[compute_budget(400_000), owner_action_ix(&w.ctx, "cancel", cancel)], &[]).expect("cancel");
+    w.ctx.h.send(&[compute_budget(400_000), owner_action_ix(&w.ctx, cancel)], &[]).expect("cancel");
 
     // A cancelled authorization cannot be replayed to schedule the same change.
     set_clock(&mut w.ctx.h, FILL_SLOT + 1);
-    let err = w.ctx.h.send_expect_err(&[compute_budget(400_000), owner_action_ix(&w.ctx, "propose", propose("proposeHome"))], &[]);
+    let err = w.ctx.h.send_expect_err(&[compute_budget(400_000), owner_action_ix(&w.ctx, propose("proposeHome"))], &[]);
     assert!(err.contains("ProofInvalid") || err.contains("Custom(6002)"), "{err}");
-    w.ctx.h.send(&[compute_budget(400_000), owner_action_ix(&w.ctx, "propose", propose("reproposeHome"))], &[]).expect("fresh re-propose");
+    w.ctx.h.send(&[compute_budget(400_000), owner_action_ix(&w.ctx, propose("reproposeHome"))], &[]).expect("fresh re-propose");
     // The wait is 24 hours on the cluster clock, however many slots pass:
     // at 216 ms a slot, 216,000 of them take 13 hours.
     for (slot, unix) in [(FILL_SLOT + 216_000, UNIX_T + 13 * HOUR), (FILL_SLOT + 400_000, UNIX_T + DAY - 1)] {
@@ -928,7 +940,7 @@ fn sweep_changes_and_revoke() {
             meta_r(w.ctx.registry_tree),
             meta_r(pk(SYSVAR_IX_ID)),
         ],
-        data: ix_data("revoke_session", &SessionOrOwner::Owner(owner_proof("revokeAfterChanges"))),
+        data: ix_data("revoke_session", &SessionOrOwner::Owner(owner_proof("revokeNextDay"))),
     };
     w.ctx.h.send(&[compute_budget(400_000), revoke], &[]).expect("revoke");
     advance(&mut w, FILL_SLOT + 400_020, UNIX_T + DAY + 5);
@@ -1001,7 +1013,7 @@ fn p256_requires_explicit_unpriced_permission() {
     w.ctx.h.send(&[compute_budget(400_000), open_session_ix(&w.ctx, &args)], &[]).expect("rotate to p256 session");
     set_clock(&mut w.ctx.h, FILL_SLOT);
 
-    // A passkey alone does not approve unpriced trading in PocketV3.
+    // A passkey alone does not approve unpriced trading.
     let nft = label("nft mint");
     let pocket_nft = Pubkey::new_unique();
     let solver_nft = Pubkey::new_unique();

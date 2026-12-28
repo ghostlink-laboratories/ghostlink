@@ -11,11 +11,14 @@
 //! which Pyth's sponsored pusher keeps current. The push oracle writes an
 //! update only when its publish time is newer than the stored one, so the
 //! account moves forward in time and a solver cannot choose among older
-//! posted updates (docs/adr/0006).
+//! posted updates (docs/adr/0006). How old that account's price may be is
+//! the owner's choice within fixed limits, because the sponsored pusher
+//! refreshes most feeds only about once a minute or on a 0.5% move
+//! (docs/adr/0009).
 
 use anchor_lang::prelude::*;
 
-use crate::state::{PocketError, MAX_ORACLE_AGE_SECS, MAX_ORACLE_CONF_BPS, MAX_ORACLE_POSTED_AGE_SLOTS};
+use crate::state::{PocketError, MAX_ORACLE_CONF_BPS, ORACLE_SLOTS_PER_SEC};
 
 /// Pyth receiver program (same id on devnet and mainnet).
 pub const PYTH_RECEIVER_ID: Pubkey = pubkey!("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
@@ -43,7 +46,8 @@ pub fn push_feed_address(feed_id: &[u8; 32]) -> Pubkey {
     Pubkey::find_program_address(&[&SPONSORED_SHARD.to_le_bytes(), feed_id], &PYTH_PUSH_ORACLE_ID).0
 }
 
-/// Parses and validates the sponsored PriceUpdateV2 account for `expected_feed_id`.
+/// Parses and validates the sponsored PriceUpdateV2 account for
+/// `expected_feed_id`, at most `max_age_secs` old.
 ///
 /// Layout after the discriminator:
 ///   write_authority: Pubkey (32)
@@ -53,7 +57,8 @@ pub fn push_feed_address(feed_id: &[u8; 32]) -> Pubkey {
 ///                  publish_time i64, prev_publish_time i64, ema_price
 ///                  i64, ema_conf u64
 ///   posted_slot: u64
-pub fn read_price(account: &AccountInfo, expected_feed_id: &[u8; 32], clock: &Clock) -> Result<OraclePrice> {
+pub fn read_price(account: &AccountInfo, expected_feed_id: &[u8; 32], max_age_secs: u16, clock: &Clock)
+    -> Result<OraclePrice> {
     require!(account.key() == push_feed_address(expected_feed_id), PocketError::OracleNotCanonical);
     require!(account.owner == &PYTH_RECEIVER_ID, PocketError::BadOracle);
     let data = account.try_borrow_data()?;
@@ -81,13 +86,13 @@ pub fn read_price(account: &AccountInfo, expected_feed_id: &[u8; 32], clock: &Cl
         PocketError::OracleConfidence
     );
     require!(
-        publish_time >= clock.unix_timestamp.saturating_sub(MAX_ORACLE_AGE_SECS),
+        publish_time >= clock.unix_timestamp.saturating_sub(max_age_secs.into()),
         PocketError::StaleOracle
     );
     // Solana's own slot clock, in case its unix timestamp drifts. The
     // receiver records the current slot, so a posted slot is never ahead.
     require!(
-        clock.slot.saturating_sub(posted_slot) <= MAX_ORACLE_POSTED_AGE_SLOTS,
+        clock.slot.saturating_sub(posted_slot) <= u64::from(max_age_secs) * ORACLE_SLOTS_PER_SEC,
         PocketError::StaleOracle
     );
 

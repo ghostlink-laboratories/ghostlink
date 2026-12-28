@@ -32,6 +32,12 @@ import {
   policyBytes,
   policyHash,
   pocketAuthorizationContext,
+  ownerSweepDigest,
+  sessionSweepDigest,
+  ownerRevokeDigest,
+  sessionRevokeDigest,
+  proposeChangeDigest,
+  cancelChangeDigest,
   conservativePolicy as pricedPolicy,
   registrationMessage,
   frameOffchain,
@@ -117,6 +123,18 @@ const intent: Intent = {
 };
 const iBytes = intentBytes(intent);
 const iHash = intentHash(intent);
+
+// Owner and session actions on that pocket. The change is the Borsh encoding
+// of Change::Home (tag 0, then the new home); the numbers are all different,
+// so a swapped field changes a digest.
+const changeBorsh = new Uint8Array([0, ...label("new home address")]);
+const ownerActions = {
+  validUntil: 1_800_001_800n,
+  sessionSweepNonce: 3n,
+  authorizationEpoch: 258n,
+  changeCount: 5n,
+  changeId: 4n,
+};
 
 const regMsg = registrationMessage({
   commitment: C,
@@ -252,6 +270,7 @@ const vectors = {
       bigActionThresholdUsdE6: policy.bigActionThresholdUsdE6.toString(),
       noOracleCapUsdE6: policy.noOracleCapUsdE6.toString(),
       sessionMaxSlots: policy.sessionMaxSlots.toString(),
+      maxPriceAgeSecs: policy.maxPriceAgeSecs,
     },
   },
   intent: {
@@ -267,6 +286,24 @@ const vectors = {
     },
     bytes: hex(iBytes),
     hash: hex(iHash),
+  },
+  ownerActions: {
+    pocket: hex(pocket.address),
+    home: hex(home),
+    changeBorsh: hex(changeBorsh),
+    validUntil: ownerActions.validUntil.toString(),
+    sessionSweepNonce: ownerActions.sessionSweepNonce.toString(),
+    authorizationEpoch: ownerActions.authorizationEpoch.toString(),
+    changeCount: ownerActions.changeCount.toString(),
+    changeId: ownerActions.changeId.toString(),
+    digests: {
+      ownerSweep: hex(ownerSweepDigest(pocket.address, home, ownerActions.validUntil)),
+      sessionSweep: hex(sessionSweepDigest(pocket.address, home, ownerActions.sessionSweepNonce)),
+      ownerRevoke: hex(ownerRevokeDigest(pocket.address, ownerActions.authorizationEpoch, ownerActions.validUntil)),
+      sessionRevoke: hex(sessionRevokeDigest(pocket.address, ownerActions.authorizationEpoch)),
+      proposeChange: hex(proposeChangeDigest(pocket.address, changeBorsh, ownerActions.changeCount, ownerActions.validUntil)),
+      cancelChange: hex(cancelChangeDigest(pocket.address, changeBorsh, ownerActions.changeId, ownerActions.validUntil)),
+    },
   },
   registration: {
     messageAscii: new TextDecoder().decode(regMsg),

@@ -32,7 +32,7 @@ pub struct SpeculativeLedger {
     pub positions: [Position; MAX_POSITIONS],
 }
 
-/// PocketV3 boxes its ledger (see state.rs); the space is the ledger's own.
+/// PocketV4 boxes its ledger (see state.rs); the space is the ledger's own.
 impl anchor_lang::Space for Box<SpeculativeLedger> {
     const INIT_SPACE: usize = SpeculativeLedger::INIT_SPACE;
 }
@@ -200,6 +200,6 @@ mod tests {
         assert!(l.acquire(&p, Pubkey::new_unique(), base, Pubkey::new_unique(), 1, 1, NOW).is_err());
         assert_eq!(before, l.try_to_vec().unwrap());
         // Account readers must reject old allocations, even their zero padding.
-        assert_eq!(8 + crate::state::PocketV3::INIT_SPACE, 3693);
+        assert_eq!(8 + crate::state::PocketV4::INIT_SPACE, 3713);
     }
 }

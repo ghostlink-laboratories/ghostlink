@@ -191,6 +191,7 @@ pub struct Policy {
     pub big_action_threshold_usd_e6: u64,
     pub no_oracle_cap_usd_e6: u64,
     pub session_max_slots: u64,
+    pub max_price_age_secs: u16,
     pub allowed_out_mints: Vec<[u8; 32]>,
     pub oracle_feeds: Vec<OracleFeedBinding>,
     pub speculative: Option<SpeculativePolicy>,
@@ -199,12 +200,13 @@ pub struct Policy {
 impl Policy {
     /// Canonical bytes exactly as programs/pocket/src/state.rs builds them.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut out = b"ghostlink:policy:v3".to_vec();
+        let mut out = b"ghostlink:policy:v4".to_vec();
         out.extend_from_slice(&self.daily_cap_usd_e6.to_le_bytes());
         out.extend_from_slice(&self.max_slippage_bps.to_le_bytes());
         out.extend_from_slice(&self.big_action_threshold_usd_e6.to_le_bytes());
         out.extend_from_slice(&self.no_oracle_cap_usd_e6.to_le_bytes());
         out.extend_from_slice(&self.session_max_slots.to_le_bytes());
+        out.extend_from_slice(&self.max_price_age_secs.to_le_bytes());
         out.push(self.allowed_out_mints.len() as u8);
         for m in &self.allowed_out_mints {
             out.extend_from_slice(m);
@@ -240,6 +242,7 @@ pub fn feeds_policy() -> Policy {
         big_action_threshold_usd_e6: 50_000_000,
         no_oracle_cap_usd_e6: 20_000_000,
         session_max_slots: 216_000,
+        max_price_age_secs: 90,
         allowed_out_mints: vec![],
         speculative: None,
         oracle_feeds: vec![
@@ -263,6 +266,12 @@ pub fn speculative_policy() -> Policy {
         max_cost_exposure_usd_e6: 20_000_000, max_positions: 2,
         base_mints: vec![label("usdc mint"), label("sol mint")] });
     p
+}
+
+/// The fixtures' tightened policy: short sessions, fresher prices, and SOL
+/// as the only output.
+pub fn shorter_policy() -> Policy {
+    Policy { session_max_slots: 5_000, max_price_age_secs: 30, allowed_out_mints: vec![label("sol mint")], ..feeds_policy() }
 }
 
 #[derive(BorshSerialize, Clone)]
@@ -308,6 +317,28 @@ pub struct OwnerProofArgs {
     pub proof_b: [u8; 128],
     pub proof_c: [u8; 64],
     pub registry_root: [u8; 32],
+    pub valid_until: i64,
+}
+
+/// A committed owner proof from circuits/keys/owner_actions.json.
+pub fn owner_proof(name: &str) -> OwnerProofArgs {
+    owner_proof_from(&load_json("circuits/keys/owner_actions.json")[name])
+}
+
+pub fn owner_proof_from(fx: &Value) -> OwnerProofArgs {
+    let (proof_a, proof_b, proof_c) = convert_proof(&fx["proof"]);
+    OwnerProofArgs { proof_a, proof_b, proof_c, registry_root: fe(fx["publicSignals"][0].as_str().unwrap()),
+        valid_until: fx["validUntil"].as_str().unwrap().parse().unwrap() }
+}
+
+/// What the live session signs to sweep the pocket home.
+pub fn session_sweep_digest(pocket: &Pubkey, home: &Pubkey, session_sweep_nonce: u64) -> [u8; 32] {
+    sha(&[b"ghostlink:sweep-session:v2", pocket.as_ref(), home.as_ref(), &session_sweep_nonce.to_le_bytes()])
+}
+
+/// What the live session signs to end itself.
+pub fn session_revoke_digest(pocket: &Pubkey, authorization_epoch: u64) -> [u8; 32] {
+    sha(&[b"ghostlink:revoke-session:v2", pocket.as_ref(), &authorization_epoch.to_le_bytes()])
 }
 
 #[derive(BorshSerialize, Clone)]
@@ -553,7 +584,6 @@ impl Harness {
             .map_err(|f| format!("{:?}", f.err))
     }
 
-    /// Send and demand failure, returning the error debug string.
     /// Slots and cluster time move separately: how long a slot lasts is not
     /// something the programs may assume.
     pub fn set_time(&mut self, slot: u64, unix_timestamp: i64) {
@@ -566,6 +596,7 @@ impl Harness {
         });
     }
 
+    /// Send and demand failure, returning the error debug string.
     pub fn send_expect_err(&mut self, instructions: &[Instruction], signers: &[&Keypair]) -> String {
         match self.send(instructions, signers) {
             Ok(()) => panic!("transaction unexpectedly succeeded"),

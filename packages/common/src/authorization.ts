@@ -25,11 +25,11 @@ const U64_MAX = (1n << 64n) - 1n;
 /**
  * V2 login public signal 11. Zero is reserved for off-chain login only.
  * Pocket authorization binds the exact canonical policy, key kind,
- * deployment and the pocket's revocation epoch (`PocketV3.authorization_epoch`,
+ * deployment and the pocket's revocation epoch (`PocketV4.authorization_epoch`,
  * zero before the pocket exists) using SHA-256 reduced into BN254, like
- * owner action hashes. Every revoke raises the epoch, so a proof made before
- * it can never open a session afterwards. Home, session key/expiry and
- * domain are bound by the other login signals.
+ * owner action hashes. Every revoke and every executed policy change raises
+ * the epoch, so a proof made before it can never open a session afterwards.
+ * Home, session key/expiry and domain are bound by the other login signals.
  */
 export function pocketAuthorizationContext(
   policy: Policy,
@@ -59,9 +59,9 @@ export function pocketAuthorizationContext(
   return hashToField(sha256(bytes));
 }
 
-/** Offset of `authorization_epoch` in PocketV3 data: right after the fixed session fields. */
+/** Offset of `authorization_epoch` in PocketV4 data: right after the fixed session fields. */
 export const POCKET_AUTHORIZATION_EPOCH_OFFSET = 8 + 32 + 32 + 32 + 1 + 33 + 8;
-const POCKET_DISCRIMINATOR = sha256(new TextEncoder().encode("account:PocketV3")).subarray(0, 8);
+const POCKET_DISCRIMINATOR = sha256(new TextEncoder().encode("account:PocketV4")).subarray(0, 8);
 
 /**
  * Reads a pocket's revocation epoch from its account data, for the owner
@@ -71,7 +71,7 @@ const POCKET_DISCRIMINATOR = sha256(new TextEncoder().encode("account:PocketV3")
 export function pocketAuthorizationEpoch(data: Uint8Array): bigint {
   if (!(data instanceof Uint8Array) || data.length < POCKET_AUTHORIZATION_EPOCH_OFFSET + 8 ||
     !POCKET_DISCRIMINATOR.every((b, i) => data[i] === b)) {
-    throw new Error("not a PocketV3 account");
+    throw new Error("not a PocketV4 account");
   }
   let epoch = 0n;
   for (let i = 7; i >= 0; i--) epoch = (epoch << 8n) | BigInt(data[POCKET_AUTHORIZATION_EPOCH_OFFSET + i]!);

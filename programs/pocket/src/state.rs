@@ -17,10 +17,16 @@ pub const DAY_SECS: u64 = 86_400;
 /// the claim fresher.
 pub const MAX_MIN_SLOT_LAG: u64 = 9_000;
 
-/// How old an oracle price may be, in seconds of Pyth publish time.
-pub const MAX_ORACLE_AGE_SECS: i64 = 30;
-/// How many slots ago the price may have been posted on Solana (~30 s).
-pub const MAX_ORACLE_POSTED_AGE_SLOTS: u64 = 75;
+/// How far ahead of the cluster clock an owner proof's `valid_until` may
+/// lie, so a proof that leaks is not useful for long.
+pub const MAX_OWNER_PROOF_SECS: i64 = 3_600;
+
+/// The range an owner may choose `Policy::max_price_age_secs` from.
+pub const MIN_PRICE_AGE_SECS: u16 = 10;
+pub const MAX_PRICE_AGE_SECS: u16 = 300;
+/// The same age on Solana's own slot clock, as a second limit: ten slots a
+/// second, so it holds down to 100 ms a slot.
+pub const ORACLE_SLOTS_PER_SEC: u64 = 10;
 /// The widest Pyth confidence interval accepted, in basis points of the price.
 pub const MAX_ORACLE_CONF_BPS: u64 = 100;
 
@@ -56,6 +62,8 @@ pub struct Policy {
     pub big_action_threshold_usd_e6: u64,
     pub no_oracle_cap_usd_e6: u64,
     pub session_max_slots: u64,
+    /// The oldest oracle price a fill may use, in seconds.
+    pub max_price_age_secs: u16,
     #[max_len(8)]
     pub allowed_out_mints: Vec<Pubkey>,
     #[max_len(8)]
@@ -69,6 +77,7 @@ impl Policy {
         let base_valid = self.allowed_out_mints.len() <= 8
             && self.oracle_feeds.len() <= 8
             && self.max_slippage_bps <= 10_000
+            && (MIN_PRICE_AGE_SECS..=MAX_PRICE_AGE_SECS).contains(&self.max_price_age_secs)
             && self.oracle_feeds.iter().enumerate().all(|(i, f)|
                 !self.oracle_feeds[..i].iter().any(|prior| prior.mint == f.mint));
         base_valid && self.speculative.as_ref().map_or(true, |s|
@@ -83,14 +92,15 @@ impl Policy {
     /// Canonical bytes, byte-for-byte the layout in
     /// `packages/common/src/intent.ts` (`policyBytes`) — vector-tested.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(35 + 1 + self.allowed_out_mints.len() * 32
+        let mut out = Vec::with_capacity(19 + 36 + 1 + self.allowed_out_mints.len() * 32
             + 1 + self.oracle_feeds.len() * 65);
-        out.extend_from_slice(b"ghostlink:policy:v3");
+        out.extend_from_slice(b"ghostlink:policy:v4");
         out.extend_from_slice(&self.daily_cap_usd_e6.to_le_bytes());
         out.extend_from_slice(&self.max_slippage_bps.to_le_bytes());
         out.extend_from_slice(&self.big_action_threshold_usd_e6.to_le_bytes());
         out.extend_from_slice(&self.no_oracle_cap_usd_e6.to_le_bytes());
         out.extend_from_slice(&self.session_max_slots.to_le_bytes());
+        out.extend_from_slice(&self.max_price_age_secs.to_le_bytes());
         out.push(self.allowed_out_mints.len() as u8);
         for m in &self.allowed_out_mints {
             out.extend_from_slice(&m.to_bytes());
@@ -130,13 +140,16 @@ pub enum Change {
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq, Debug, InitSpace)]
 pub struct PendingChange {
     pub change: Change,
+    /// The pocket's `change_count` when it was proposed: names this proposal
+    /// in the owner's cancel authorization.
+    pub id: u64,
     /// Cluster time (unix seconds) from which anyone may execute it.
     pub executable_at: i64,
 }
 
 #[account]
 #[derive(InitSpace)]
-pub struct PocketV3 {
+pub struct PocketV4 {
     pub app_id: [u8; 32],
     pub domain_hash: [u8; 32],
     /// The only address this pocket can ever withdraw to.
@@ -144,9 +157,10 @@ pub struct PocketV3 {
     pub session_kind: u8,
     pub session_key: [u8; 33],
     pub session_expiry_slot: u64,
-    /// Raised by every revoke. Each session authorization binds it, so a
-    /// revoke retires every authorization issued before it. At a fixed
-    /// offset (146) so owner software can read it without a policy decoder.
+    /// Raised by every revoke and every executed policy change. Each session
+    /// authorization binds it, so either one retires every authorization
+    /// issued before it. At a fixed offset (146) so owner software can read
+    /// it without a policy decoder.
     pub authorization_epoch: u64,
     pub policy: Policy,
     pub pending: Option<PendingChange>,
@@ -154,23 +168,27 @@ pub struct PocketV3 {
     pub spending: RollingWindow,
     pub nonce_bitmap: [u8; NONCE_BITMAP_BYTES],
     pub bump: u8,
-    /// The latest expiry any session of this pocket was ever opened with.
-    /// A new session must expire later, so a captured `open_session`
-    /// (proof and all) cannot be replayed to reinstate a revoked or
-    /// superseded session.
+    /// The latest expiry a session had under the current authorization
+    /// epoch. A new session must expire later, so a captured
+    /// `open_session` (proof and all) cannot be replayed to reinstate a
+    /// superseded session. It only drops together with a raise of the epoch,
+    /// which already retires every earlier authorization.
     pub max_session_expiry_slot: u64,
     /// Lowest nonce the window still accepts (see `NONCE_WINDOW`).
     pub nonce_base: u64,
-    /// Freshness for every owner/session administrative authorization.
-    pub owner_action_nonce: u64,
+    /// Bound by the next session-signed sweep; only such a sweep advances it.
+    pub session_sweep_nonce: u64,
+    /// How many changes were ever proposed. The next proposal binds it.
+    pub change_count: u64,
     /// On the heap: Anchor holds this struct on the 4 KiB SBF stack while
     /// loading the account. Borsh encodes a Box exactly like its contents.
     pub speculative_ledger: Box<SpeculativeLedger>,
 }
 
-impl PocketV3 {
-    pub fn consume_owner_action(&mut self) -> Result<()> {
-        self.owner_action_nonce = self.owner_action_nonce.checked_add(1)
+impl PocketV4 {
+    /// Retires every session authorization issued so far.
+    pub fn raise_epoch(&mut self) -> Result<()> {
+        self.authorization_epoch = self.authorization_epoch.checked_add(1)
             .ok_or(error!(PocketError::Overflow))?;
         Ok(())
     }
@@ -380,6 +398,7 @@ pub struct SweptHome {
 #[event]
 pub struct ChangeProposed {
     pub pocket: Pubkey,
+    pub change_id: u64,
     /// Cluster time in unix seconds.
     pub executable_at: i64,
 }
@@ -491,7 +510,7 @@ pub enum PocketError {
     Overflow,
     #[msg("Poseidon hash failed")]
     HashFailed,
-    #[msg("session expiry must exceed every earlier session's expiry")]
+    #[msg("session expiry must exceed the expiry of every session opened since the last revoke or policy change")]
     SessionReplayed,
     #[msg("fill_end output account differs from the one fill_begin snapshotted")]
     FillAccountMismatch,
@@ -515,4 +534,6 @@ pub enum PocketError {
     OracleConfidence,
     #[msg("nonce is too far ahead of the pocket's nonce window")]
     NonceTooFar,
+    #[msg("owner proof has expired or is valid for too long")]
+    OwnerProofExpired,
 }

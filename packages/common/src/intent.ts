@@ -25,10 +25,11 @@ export interface Intent {
   /** Pocket PDA this intent spends from. */
   pocket: Uint8Array;
   /**
-   * Any u64, once. The pocket keeps a sliding window of NONCE_WINDOW
-   * values; a nonce beyond it moves the window forward and retires the
-   * values left behind, so allocate from a counter you persist per pocket
-   * and never reuse a smaller value.
+   * Each value once. The pocket keeps a sliding window of NONCE_WINDOW
+   * values; a nonce beyond it moves the window forward, by at most
+   * MAX_NONCE_AHEAD, and retires the values left behind. Allocate from a
+   * counter that starts at the pocket's nonce base and that you persist per
+   * pocket, and never reuse a smaller value.
    */
   nonce: bigint;
   inMint: Uint8Array;
@@ -60,6 +61,10 @@ export interface SpeculativePolicy {
   baseMints: Uint8Array[];
 }
 
+/** The range `Policy.maxPriceAgeSecs` may be chosen from. */
+export const MIN_PRICE_AGE_SECS = 10;
+export const MAX_PRICE_AGE_SECS = 300;
+
 export interface Policy {
   dailyCapUsdE6: bigint;
   maxSlippageBps: number;
@@ -68,6 +73,13 @@ export interface Policy {
   /** Up to 8 mints; empty means any mint (subject to oracle rules). */
   allowedOutMints: Uint8Array[];
   sessionMaxSlots: bigint;
+  /**
+   * The oldest oracle price a fill may use, in whole seconds:
+   * MIN_PRICE_AGE_SECS to MAX_PRICE_AGE_SECS. Whoever holds the session key
+   * can trade against any price up to this old, so choose the smallest
+   * value your price source keeps up with.
+   */
+  maxPriceAgeSecs: number;
   /**
    * Which Pyth feed prices which mint, fixed by the user at pocket
    * creation and changed only through the 24-hour timelock. A mint
@@ -129,8 +141,8 @@ export function intentHash(intent: Intent): Uint8Array {
 
 /**
  * Canonical policy bytes -> policy_hash.
- * Layout: "ghostlink:policy:v3" | daily_cap u64 LE | max_slippage_bps u16 LE | big_action u64 LE |
- *         no_oracle_cap u64 LE | session_max_slots u64 LE |
+ * Layout: "ghostlink:policy:v4" | daily_cap u64 LE | max_slippage_bps u16 LE | big_action u64 LE |
+ *         no_oracle_cap u64 LE | session_max_slots u64 LE | max_price_age_secs u16 LE |
  *         allowed count u8 | each allowed mint, 32 bytes, in given order |
  *         feed count u8 | each binding as mint (32), feed id (32), decimals (1) |
  *         speculative flag u8; if 1: daily_buy u64 | max_cost u64 | max_positions u8 |
@@ -141,6 +153,10 @@ export function policyBytes(p: Policy): Uint8Array {
   if (p.oracleFeeds.length > 8) throw new Error("at most 8 oracle feeds");
   u16le(p.maxSlippageBps);
   if (p.maxSlippageBps > 10_000) throw new Error("slippage exceeds 10000 bps");
+  u16le(p.maxPriceAgeSecs);
+  if (p.maxPriceAgeSecs < MIN_PRICE_AGE_SECS || p.maxPriceAgeSecs > MAX_PRICE_AGE_SECS) {
+    throw new Error(`price age must be ${MIN_PRICE_AGE_SECS} to ${MAX_PRICE_AGE_SECS} seconds`);
+  }
   const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
   if (p.oracleFeeds.some((f, i) => p.oracleFeeds.slice(0, i).some(prior => same(f.mint, prior.mint)))) {
     throw new Error("duplicate oracle mint");
@@ -155,12 +171,13 @@ export function policyBytes(p: Policy): Uint8Array {
     throw new Error("invalid speculative policy limits or bases");
   }
   const parts = [
-    new TextEncoder().encode("ghostlink:policy:v3"),
+    new TextEncoder().encode("ghostlink:policy:v4"),
     u64le(p.dailyCapUsdE6),
     u16le(p.maxSlippageBps),
     u64le(p.bigActionThresholdUsdE6),
     u64le(p.noOracleCapUsdE6),
     u64le(p.sessionMaxSlots),
+    u16le(p.maxPriceAgeSecs),
     new Uint8Array([p.allowedOutMints.length]),
     ...p.allowedOutMints.map((m, i) => expect32(m, `allowedOutMints[${i}]`)),
     new Uint8Array([p.oracleFeeds.length]),
@@ -199,6 +216,10 @@ export type ConservativePolicyOptions = Pick<Policy, "oracleFeeds"> & Partial<Om
  * a trade needs a price for the mint it sells and the mint it buys, so
  * `oracleFeeds` must bind at least two mints. Any other field you pass
  * replaces the default. Throws when the result could never trade.
+ *
+ * The price age suits Pyth's sponsored accounts, which mostly refresh once a
+ * minute or on a 0.5% move; an owner whose solver pushes fresh prices should
+ * choose 30.
  */
 export function conservativePolicy(options: ConservativePolicyOptions): Policy {
   if (!Array.isArray(options?.oracleFeeds)) {
@@ -211,6 +232,7 @@ export function conservativePolicy(options: ConservativePolicyOptions): Policy {
     noOracleCapUsdE6: 20_000_000n, // 20 USD
     allowedOutMints: [],
     sessionMaxSlots: 216_000n, // 12 to 15 hours on mainnet and devnet
+    maxPriceAgeSecs: 90,
     oracleFeeds: [],
   };
   for (const [key, value] of Object.entries(options)) if (value !== undefined) Object.assign(policy, { [key]: value });

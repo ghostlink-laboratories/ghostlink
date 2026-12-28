@@ -7,8 +7,9 @@ This package is the protocol's dictionary. It defines, once, how every value in 
 - `field.ts` — BN254 field encoding: the hi/lo split for 32-byte keys, hash-to-field reduction.
 - `poseidon.ts` — every Poseidon value in the protocol (`C`, leaves, `app_id`, `owner_tag`, session commitment, home hash, Merkle zeros).
 - `merkle.ts` — the incremental append-only tree, exactly mirroring the on-chain frontier algorithm, with roots and paths for an older prefix (`rootAt`, `pathAt`) as completed root buckets need.
-- `constants.ts` — protocol constants, including the 128-entry root history and its 150-slot buckets (`ROOT_BUCKET_SLOTS`, `rootBucket`).
+- `constants.ts` — protocol constants, including the 128-entry root history and its 150-slot buckets (`ROOT_BUCKET_SLOTS`, `rootBucket`) and the limits of the nonce window.
 - `intent.ts` — the intent and policy schemas, their canonical bytes and hashes, and `conservativePolicy({ oracleFeeds, ...overrides })`.
+- `owner-actions.ts` — what an owner proof or a session signature authorizes for a sweep, a revoke, and proposing or cancelling a change: one digest per action, with the expiry that owner proofs carry.
 - `tradable.ts` — `policyCanTrade` and `assertPolicyCanTrade`: whether any trade could ever pass a policy. The program values a trade with Pyth prices, so it needs a feed for both mints, or one feed plus speculative limits.
 - `time.ts` — slots and time. `durationToSlots(ms, slotMs)`, `slotsToDuration(slots, slotMs)` and `slotsAgo(currentSlot, slots)`, which stops at zero on a new validator. `SLOT_MS_ESTIMATE` (200 ms) is on the short side on purpose; mainnet measured about 216 ms and devnet about 240 ms in December 2026. Measure when it matters: `client.slotLengthMs()` in `@ghostlink/sdk`.
 - `amount.ts` — `formatTokenAmount(baseUnits, decimals)` and `mintDecimals(mintAccountData)`, for showing people whole tokens.
@@ -16,7 +17,7 @@ This package is the protocol's dictionary. It defines, once, how every value in 
 - `login.ts` — `loginChallengeDigest`, the domain-separated digest of a 32-byte server nonce used for off-chain authentication.
 - `pda.ts` — program-derived address computation for every account.
 - `registration.ts` — the registry authorization message, plus Ledger off-chain framing. Identity derivation separately signs fixed identity text twice; recovery signs that text again.
-- `fixtures/vectors.json` — the shared vectors. Rust tests (`programs/verifier`) and circuit tests (`circuits/test`) load this same file.
+- `fixtures/vectors.json` — the shared vectors. Rust tests (`programs/verifier`, `programs/pocket`) and circuit tests (`circuits/test`) load this same file.
 
 ## Regenerating vectors
 
