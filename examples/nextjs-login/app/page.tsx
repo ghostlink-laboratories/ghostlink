@@ -17,7 +17,8 @@ export default async function Home() {
       <p>Sign in without an account or a password. A window from your identity app opens; approve there and you are back here, signed in.</p>
       {gate && <p style={muted}>Members only: you will be asked to prove you hold at least {gateAmount(gate)}.</p>}
       <SignIn config={buttonConfig(config)} />
-      <p style={muted}>This site learns an ID that is yours on this site only. It never sees your wallet address.</p>
+      <p style={muted}>This site learns an ID that is yours on this site only. Your wallet address is not sent to it.
+        {gate && " The balance check uses a public snapshot, so among a small number of holders you may still be recognisable."}</p>
     </main>
   );
 }

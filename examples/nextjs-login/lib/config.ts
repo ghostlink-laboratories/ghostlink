@@ -2,7 +2,8 @@
  * Server configuration from environment variables (example.env lists them).
  * Read on every request, so tests and one build can use different values.
  */
-import { SOL_DECIMALS, assertSecureUrl, formatTokenAmount } from "@ghostlink/common";
+import { readFileSync } from "node:fs";
+import { SOL_DECIMALS, assertSecureUrl, formatTokenAmount, parseDeployment, type DeploymentManifest } from "@ghostlink/common";
 import { HANDOFF_MIN_CLAIM_AGE_SLOTS, handoffOrigin } from "@ghostlink/sdk";
 
 export interface Gate {
@@ -28,6 +29,10 @@ export interface SiteConfig {
   sessionSlots: bigint;
   maxSessionSlots: bigint;
   gate: Gate | null;
+  /** The deployment you sign users in to: a mismatch with the verifying key is then reported as such. Unset on a local validator. */
+  deployment?: DeploymentManifest;
+  /** The login verifying key of that deployment, when it does not use the key bundled with @ghostlink/verify. */
+  verificationKey?: object;
 }
 
 const env = (name: string): string | undefined => process.env[name]?.trim() || undefined;
@@ -52,6 +57,13 @@ function origin(name: string, fallback: string): string {
   return exact;
 }
 
+function jsonFile(name: string): object | undefined {
+  const path = env(name);
+  if (!path) return undefined;
+  try { return JSON.parse(readFileSync(/*turbopackIgnore: true*/ path, "utf8")) as object; }
+  catch (error) { throw new Error(`${name} (${path}) cannot be read: ${(error as Error).message}`); }
+}
+
 export function siteConfig(): SiteConfig {
   const siteOrigin = origin("SITE_ORIGIN", "http://localhost:3000");
   const identityOrigin = origin("IDENTITY_ORIGIN", "http://localhost:3001");
@@ -67,7 +79,10 @@ export function siteConfig(): SiteConfig {
     if (maxAgeSlots < HANDOFF_MIN_CLAIM_AGE_SLOTS) throw new Error(`GATE_MAX_AGE_SLOTS must be at least ${HANDOFF_MIN_CLAIM_AGE_SLOTS}`);
     gate = { mint, threshold: BigInt(threshold), maxAgeSlots, windowSlots: maxAgeSlots + 1_000n };
   }
+  const manifest = jsonFile("GHOSTLINK_DEPLOYMENT"), verificationKey = jsonFile("LOGIN_VERIFYING_KEY");
   return {
+    ...(manifest ? { deployment: parseDeployment(manifest) } : {}),
+    ...(verificationKey ? { verificationKey } : {}),
     siteOrigin,
     identityOrigin,
     indexer: service("GHOSTLINK_INDEXER_URL", "http://127.0.0.1:8787"),

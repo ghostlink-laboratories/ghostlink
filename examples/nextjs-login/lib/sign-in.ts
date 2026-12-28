@@ -100,6 +100,8 @@ export async function verifySignIn(params: {
     publicSignals: signIn.publicSignals,
     expectedDomain: config.siteOrigin,
     roots: config.indexer,
+    ...(config.deployment ? { deployment: config.deployment } : {}),
+    ...(config.verificationKey ? { verificationKey: config.verificationKey } : {}),
     requests: { retryForMs: 3_000 }, // an indexer answers 503 for a moment while it checks its history; someone is waiting for this
     ...(params.fetchFn ? { fetchFn: params.fetchFn } : {}),
     expect: {

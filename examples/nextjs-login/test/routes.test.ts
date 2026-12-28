@@ -4,9 +4,11 @@
  * https://app.example.com) and the matching session key. The RPC and the
  * indexer are stubbed; everything else is the code the site runs.
  */
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bytesToHex, hexToBytes, joinBytes32, loginChallengeDigest, toBase58 } from "@ghostlink/common";
+import { LOCALNET_DEPLOYMENT, bytesToHex, hexToBytes, joinBytes32, loginChallengeDigest, toBase58 } from "@ghostlink/common";
 import { appIdToBase58, softwareSession } from "@ghostlink/sdk";
 import { POST as nonceRoute } from "../app/api/ghostlink/nonce/route";
 import { POST as verifyRoute } from "../app/api/ghostlink/verify/route";
@@ -28,7 +30,7 @@ let indexerUp = true;
 beforeEach(() => {
   slot = expirySlot - 100n;
   indexerUp = true;
-  for (const key of ["GATE_MINT", "GATE_THRESHOLD", "GATE_MAX_AGE_SLOTS"]) delete process.env[key];
+  for (const key of ["GATE_MINT", "GATE_THRESHOLD", "GATE_MAX_AGE_SLOTS", "GHOSTLINK_DEPLOYMENT", "LOGIN_VERIFYING_KEY"]) delete process.env[key];
   Object.assign(process.env, { SITE_ORIGIN: SITE, IDENTITY_ORIGIN: "https://id.example", GHOSTLINK_INDEXER_URL: "https://indexer.test",
     GHOSTLINK_RPC_URL: "https://rpc.test", LOGIN_SESSION_SLOTS: "216000" });
   vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
@@ -175,6 +177,24 @@ describe("starter routes", () => {
     expect(down.status).toBe(503);
     expect(await down.json()).toEqual({ code: "roots_unavailable" });
   }, 30_000);
+
+  it("checks proofs for the configured deployment, and calls a wrong verifying key a configuration fault", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ghostlink-starter-"));
+    try {
+      const manifest = join(dir, "manifest.json");
+      writeFileSync(manifest, JSON.stringify(LOCALNET_DEPLOYMENT));
+      process.env.GHOSTLINK_DEPLOYMENT = manifest;
+      expect((await post(verifyRoute, await signInBody())).status).toBe(200);
+      writeFileSync(manifest, JSON.stringify({ ...LOCALNET_DEPLOYMENT, verifyingKeys: { ...LOCALNET_DEPLOYMENT.verifyingKeys, login: "ab".repeat(32) } }));
+      const refused = await post(verifyRoute, await signInBody());
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toEqual({ code: "server_configuration" });
+      process.env.GHOSTLINK_DEPLOYMENT = join(dir, "missing.json");
+      expect(() => siteConfig()).toThrow(/^GHOSTLINK_DEPLOYMENT .* cannot be read/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("enforces a token gate from the configuration", async () => {
     Object.assign(process.env, { GATE_MINT: mint, GATE_THRESHOLD: signals[6], GATE_MAX_AGE_SLOTS: "99000" });

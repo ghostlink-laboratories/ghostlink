@@ -15,7 +15,7 @@ export default async function SignedIn() {
       <p>Your ID on this site:</p>
       <p style={code}><strong>{session.appId}</strong></p>
       <p style={muted}>Sign out and in again: the ID stays the same. Another site using the same identity app sees a different
-        ID for you, and neither site can link the two.</p>
+        ID for you, and nothing in the two IDs shows that they belong to the same person.</p>
       {session.gate && <p>Verified: you held at least {gateAmount(session.gate)} in a recent snapshot.</p>}
       <form method="post" action="/api/ghostlink/sign-out">
         <button type="submit" style={secondary}>Sign out</button>
