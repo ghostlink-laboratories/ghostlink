@@ -6,7 +6,7 @@ import { Connection, type Commitment, type FetchFn, type TransactionConfirmation
 import { decodeBase58 } from "./http.js";
 
 type Level = "processed" | "confirmed" | "finalized";
-type Reason = "transport" | "timeout" | "http" | "malformed" | "genesis" | "stale" | "unhealthy" | "oversized" | "implausible";
+type Reason = "transport" | "timeout" | "slow" | "http" | "malformed" | "genesis" | "stale" | "unhealthy" | "oversized" | "implausible";
 type Request = { jsonrpc: "2.0"; id: string | number; method: string; params?: unknown[] };
 type Reply = { jsonrpc: "2.0"; id: string | number; result?: unknown; error?: { code: number; message: string } };
 export interface RpcEndpoint { url: string; headers?: Readonly<Record<string, string>> }
@@ -33,6 +33,13 @@ export interface RpcPoolOptions {
   endpointTimeoutMs?: number;
   /** Whole HTTP operation; keep below the caller's operation deadline. */
   requestTimeoutMs?: number;
+  /**
+   * How long one endpoint may take for `getTransaction`, its genesis probe included; the whole operation then has
+   * twice as long, enough for two endpoints. For services that must read every transaction and can wait for a large
+   * one. An endpoint that passed the probe and only runs out of this time is not put into cooldown. Every other
+   * method keeps the two limits above, and so does `getTransaction` when this is left out.
+   */
+  transactionTimeoutMs?: number;
   confirmationTimeoutMs?: number;
   pollIntervalMs?: number;
   maxResponseBytes?: number;
@@ -110,6 +117,7 @@ export function createRpcPool(options: RpcPoolOptions) {
   const commitment = level(options.commitment ?? "confirmed");
   const endpointMs = bounded(options.endpointTimeoutMs, 1500, 25, 5000);
   const requestMs = bounded(options.requestTimeoutMs, 6000, endpointMs, 6000);
+  const patient = options.transactionTimeoutMs !== undefined, transactionMs = bounded(options.transactionTimeoutMs, endpointMs, endpointMs, 12_000);
   const confirmMs = bounded(options.confirmationTimeoutMs, 60_000, 100, 120_000);
   const pollMs = bounded(options.pollIntervalMs, 400, 10, 5000);
   const maxBytes = bounded(options.maxResponseBytes, 4 * 1024 * 1024, 1024, 16 * 1024 * 1024);
@@ -169,10 +177,14 @@ export function createRpcPool(options: RpcPoolOptions) {
   /** Checks the endpoint's chain on each operation, including after it changes backend, then asks. */
   async function ask(endpoint: typeof endpoints[number], request: Request, body: string, signal: AbortSignal): Promise<Reply> {
     const probe: Request = request.method === "getGenesisHash" ? request : { jsonrpc: "2.0", id: "genesis", method: "getGenesisHash" };
-    const checked = await exchange(endpoint, probe, JSON.stringify(probe), signal);
+    const slow = patient && request.method === "getTransaction";
+    const checked = await exchange(endpoint, probe, JSON.stringify(probe), slow ? AbortSignal.any([signal, AbortSignal.timeout(endpointMs)]) : signal);
     if (checked.error) throw new EndpointFailure("unhealthy");
     if (checked.result !== approvedGenesis) throw new EndpointFailure("genesis");
-    return request.method === "getGenesisHash" ? checked : exchange(endpoint, request, body, signal);
+    if (request.method === "getGenesisHash") return checked;
+    try { return await exchange(endpoint, request, body, signal); }
+    // It answers, only not with this one transaction in time.
+    catch (error) { throw slow && error instanceof EndpointFailure && error.reason === "timeout" ? new EndpointFailure("slow") : error; }
   }
   /** The slot an endpoint has processed, or undefined when it does not say. */
   async function slotOf(witness: typeof endpoints[number], signal: AbortSignal): Promise<number | undefined> {
@@ -258,7 +270,8 @@ export function createRpcPool(options: RpcPoolOptions) {
     const explicitFloor = config.minContextSlot ?? 0;
     if (!slotNumber(explicitFloor)) throw new RpcPoolError("unsupported");
     const budget = new AbortController();
-    const timer = setTimeout(() => budget.abort(), requestMs);
+    const slow = patient && request.method === "getTransaction";
+    const timer = setTimeout(() => budget.abort(), slow ? Math.max(requestMs, 2 * transactionMs) : requestMs);
     const signals = [shutdown.signal, budget.signal, confirmationScope.getStore(), init.signal as AbortSignal | undefined].filter((s): s is AbortSignal => !!s);
     const signal = AbortSignal.any(signals);
     active++;
@@ -276,7 +289,7 @@ export function createRpcPool(options: RpcPoolOptions) {
         const endpoint = endpoints[index]!;
         if (!usable(endpoint)) continue;
         const attempt = new AbortController();
-        const attemptTimer = setTimeout(() => attempt.abort(), endpointMs);
+        const attemptTimer = setTimeout(() => attempt.abort(), slow ? transactionMs : endpointMs);
         const attemptSignal = AbortSignal.any([signal, attempt.signal]);
         try {
           const reply = await ask(endpoint, request, body, attemptSignal);
@@ -304,6 +317,7 @@ export function createRpcPool(options: RpcPoolOptions) {
           }
           const reason = e instanceof EndpointFailure ? e.reason : "transport";
           // Whoever asked chose the account, so its size says nothing about the endpoint. One other is asked.
+          if (reason === "slow") continue;
           if (reason !== "oversized") failed(endpoint, reason);
           else if (oversized) throw new RpcPoolError("oversized");
           else oversized = endpoint;

@@ -162,6 +162,31 @@ describe("operator HTTP RPC failover", () => {
     expect([new RpcPoolError("unavailable"), new Error("RPC pool oversized"), undefined].some(isOversized)).toBe(false);
   });
 
+  describe("with a longer limit for transactions", () => {
+    const late = (ms: number) => (r: Call, res: ServerResponse) => { setTimeout(() => reply(res, r, r.method === "getTransaction" ? null : { context: { slot: 20 }, value: null }), ms); };
+    const address = Keypair.generate().publicKey, timed = async (work: Promise<unknown>) => { const from = performance.now(); const result = await work.then(() => "answered", () => "failed"); return { result, ms: performance.now() - from }; };
+    it("waits for a transaction that loads slowly, and for nothing else", async () => {
+      const usual = pool([await provider(late(500))]), patient = pool([await provider(late(500))], { transactionTimeoutMs: 1200 });
+      expect((await timed(usual.connection.getTransaction(signature))).result).toBe("failed"); expect((await timed(patient.connection.getTransaction(signature))).result).toBe("answered");
+      const account = await timed(patient.connection.getAccountInfoAndContext(address)); expect(account.result).toBe("failed"); expect(account.ms).toBeLessThan(500);
+    });
+    it("gives each of two endpoints the whole time and holds it against neither", async () => {
+      const first = await provider(() => {}), second = await provider(late(500)), p = pool([first, second], { transactionTimeoutMs: 700, requestTimeoutMs: 1000 });
+      const read = await timed(p.connection.getTransaction(signature)); expect(read.result).toBe("answered"); expect(read.ms).toBeGreaterThan(1100);
+      expect(p.status().endpoints).toMatchObject([{ failures: 0, state: "available" }, { failures: 0, state: "available" }]);
+    });
+    it("keeps the usual limit for the chain check and for the slot that another endpoint is asked for", async () => {
+      const mute = createServer(() => {}); mute.listen(0, "127.0.0.1"); await once(mute, "listening"); cleanups.push(() => { mute.closeAllConnections(); mute.close(); });
+      const url = `http://127.0.0.1:${(mute.address() as { port: number }).port}`, dead = pool([{ url }], { transactionTimeoutMs: 5000 });
+      expect((await timed(dead.connection.getTransaction(signature))).ms).toBeLessThan(1000); expect(dead.status().endpoints[0]).toMatchObject({ failures: 1, state: "cooldown" });
+      const silent = await provider(() => {}), p = pool([await provider(late(0)), silent], { transactionTimeoutMs: 5000 });
+      const read = await timed(p.connection.getAccountInfoAndContext(address)); expect(read.result).toBe("answered"); expect(read.ms).toBeLessThan(1000); expect(silent.calls.map(call => call.method)).toContain("getSlot");
+    });
+    it("refuses a limit shorter than the usual one or too long to stop in time", () => {
+      for (const transactionTimeoutMs of [249, 12_001, 0.5]) expect(() => pool([{ url: "http://127.0.0.1:1" }], { transactionTimeoutMs })).toThrow();
+    });
+  });
+
   it("runs work that needs one provider on one endpoint at a time", async () => {
     const named = (slot: number) => provider((r, res) => r.method === "getBlockHeight" && slot === 21 ? res.destroy() : reply(res, r, r.method === "getSlot" ? slot : slot * 10));
     const p = pool([await named(21), await named(22), await named(23)]);

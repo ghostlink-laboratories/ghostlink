@@ -30,7 +30,11 @@ The Solana runtime keeps about 10 KB of log per transaction and then writes the 
 
 Any event that survived in the log must agree with the same method. The next event's root and the finalized tree accounts still have to match, so a wrong rebuild cannot be served.
 
-Some transactions cannot be read or rebuilt: the RPC returns no metadata, balances that do not add up, an instruction this version does not know, or a transaction version its client library cannot parse. The indexer then stops there. `/health` and the log name the signature and the reason. Nothing after it is applied, and reads continue until the served trees are too old. To go on:
+Some transactions cannot be read or rebuilt: the RPC returns no metadata, balances that do not add up, an instruction this version does not know, or a transaction version its client library cannot parse. The indexer then stops there. `lastError` in `/health` and the log name the signature and the reason. Nothing after it is applied, and reads continue until the served trees are too old.
+
+The same happens when the providers do not return a transaction at all, or not within 10 seconds each. One failed read says nothing about the transaction, so the indexer waits for three in a row. Then it first asks for a transaction that loaded before. If that one loads and the next read of the other one fails again, the indexer names the other one: `reading it failed 4 times in a row, although the RPC answers requests for others`. If neither loads, the provider is at fault and no transaction is named. `lastError` is then `ingestion failed; preserving the durable checkpoint`, as it is when a list of signatures cannot be read. In both cases the indexer keeps trying and goes on by itself once the read succeeds.
+
+To go on past a transaction that is named:
 
 1. Try another provider. An archival node often has metadata a pruned one lost. A node of your own started with a larger `--log-messages-bytes-limit` returns the whole log for transactions it replays.
 2. If the message says the instruction or version is unknown, check for a newer indexer first.

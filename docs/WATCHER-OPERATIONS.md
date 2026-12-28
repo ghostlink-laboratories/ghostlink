@@ -83,7 +83,11 @@ SIGINT/SIGTERM stops admission and waits for the active tick before closing stor
 
 The Solana runtime keeps about 10 KB of log per transaction and then writes the line `Log truncated`. Events after that line are lost. The watcher then works from the transaction itself: every instruction of a successful transaction has run, and its accounts name the pocket. For a proposed change it also reads the pocket account to learn when the change is due. An alert made this way leaves out the values only the log held. If a fill's value is lost, the alert says so and is sent whatever the threshold.
 
-If a Pocket transaction still cannot be read, for example because the RPC returns no metadata for it or its version is one the client library cannot parse, the watcher stops there and its log names the signature and the reason. Later transactions wait; saved alerts still go out. To go on:
+If a Pocket transaction still cannot be read, for example because the RPC returns no metadata for it or its version is one the client library cannot parse, the watcher stops there and its log names the signature and the reason. Later transactions wait; saved alerts still go out.
+
+The same happens when the providers do not return a transaction at all, or not within 10 seconds each. One failed read says nothing about the transaction, so the watcher waits for three in a row. Then it first asks for a transaction that loaded before. If that one loads and the next read of the other one fails again, the watcher names the other one: `reading it failed 4 times in a row, although the RPC answers requests for others`. If neither loads, the provider is at fault and no transaction is named. In both cases the watcher keeps trying and goes on by itself once the read succeeds.
+
+To go on past a transaction that is named:
 
 1. Try another provider, or a node of your own started with a larger `--log-messages-bytes-limit`.
 2. Check for a newer watcher if the message says the instruction or version is unknown.

@@ -1,7 +1,7 @@
 /** Bounded durable pagination, then transactions read in parallel and applied in chronological order. */
 import { randomBytes } from "node:crypto";
 import type { ConfirmedSignatureInfo, Connection, PublicKey } from "@solana/web3.js";
-import { CENSUS, DEFAULT_PAGE_SIZE, POCKET, PageSize, REGISTRY, RequestPace, UnreadableTransactionError, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
+import { CENSUS, DEFAULT_PAGE_SIZE, FailedReads, POCKET, PageSize, REGISTRY, RequestPace, UnreadableTransactionError, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
 import { isOversized } from "@ghostlink/service-kit/rpc";
 import { IndexerDatabase, type Pending, type Scan } from "./database.js";
 import { TreeMismatchError, type Draft, type IndexedEvent, type IndexerStore } from "./store.js";
@@ -42,6 +42,7 @@ export class Poller {
   private readonly maximumTickMs: number;
   private readonly pace: RequestPace;
   private readonly pageSize: PageSize;
+  private readonly failedReads: FailedReads;
   private readonly reader: TransactionReader;
   private readonly fetchConcurrency: number;
   /** The last tick moved a scan forward without finishing it. */
@@ -59,7 +60,7 @@ export class Poller {
     this.pace = new RequestPace(options.paceMs ?? 0); this.reader = this.pace.reader(connection, () => this.draining);
     for (const n of [pageSize, this.maximumPages, this.maximumTransactions, this.maximumTickMs, this.fetchConcurrency]) if (!Number.isSafeInteger(n) || n < 1) throw new Error("invalid indexer work limits");
     if (this.maximumPages > 100 || this.maximumTransactions > 10_000 || this.fetchConcurrency > 48 || this.maximumTickMs > 30_000 || pageSize > 1000 || !programs.length || new Set(programs.map(p => p.toBase58())).size !== programs.length) throw new Error("invalid indexer scan configuration");
-    this.pageSize = new PageSize(pageSize);
+    this.pageSize = new PageSize(pageSize); this.failedReads = new FailedReads(connection, commitment);
     // In-process fixtures remain ephemeral; the hosted entry always supplies scoped persistent storage.
     this.database = options.database ?? new IndexerDatabase(":memory:", randomBytes(32), JSON.stringify(["ephemeral", programs.map(p => p.toBase58()), commitment]));
     if (options.reconcileRoots) store.withhold();
@@ -150,7 +151,7 @@ export class Poller {
    * be read or applied, those before it are still applied and saved before its error is thrown.
    */
   private async ingest(round: Pending[], available: () => boolean, saved: (draft: Draft) => void): Promise<void> {
-    const events: (IndexedEvent[] | undefined)[] = []; let next = 0, done = 0, stop = round.length, failure: { error: unknown } | undefined;
+    const events: (IndexedEvent[] | undefined)[] = []; let next = 0, done = 0, stop = round.length, unread = round.length, failure: { error: unknown } | undefined;
     const fail = (index: number, error: unknown) => { if (index < stop) { stop = index; failure = { error }; } };
     /** Applies up to RUN transactions, if at least `least` have been read since the last one applied. */
     const apply = (least: number): boolean => {
@@ -164,6 +165,7 @@ export class Poller {
       } catch (error) { fail(done, error); }
       return true;
     };
+    if (this.failedReads.suspects(round[0]!.signature)) await this.ask(() => this.failedReads.test([...this.store.cursors.values()].find(signature => !this.logOverrides.has(signature))));
     const wanted = () => next < stop && !failure && available();
     await Promise.all(Array.from({ length: Math.min(this.fetchConcurrency, round.length) }, async () => {
       while (wanted()) {
@@ -171,12 +173,13 @@ export class Poller {
         const index = next++, info = round[index]!;
         try {
           events[index] = info.failed ? [] : await this.read(info);
-        } catch (error) { fail(index, error); return; }
+          if (!info.failed && !this.logOverrides.has(info.signature)) this.failedReads.loaded(info.signature);
+        } catch (error) { fail(index, error); unread = Math.min(unread, index); return; }
         apply(RUN);
       }
     }));
     while (apply(1)) await new Promise(resolve => setImmediate(resolve)); // Let requests in between runs.
-    if (failure) throw failure.error;
+    if (failure) throw unread === stop ? this.failedReads.failed(round[stop]!.signature, failure.error) : failure.error;
   }
   private async read(info: Pending): Promise<IndexedEvent[]> {
     const supplied = this.logOverrides.get(info.signature);

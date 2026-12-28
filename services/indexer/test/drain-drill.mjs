@@ -49,7 +49,8 @@ async function start(rpcUrl) {
 try {
   provider.listen(0, "127.0.0.1"); await once(provider, "listening"); const rpcUrl = `http://127.0.0.1:${provider.address().port}`;
   const first = await start(rpcUrl); await until(() => Boolean(held), "indexer did not reach held transaction read");
-  first.child.kill("SIGTERM"); await delay(150); assert.equal(first.child.exitCode, null, "indexer exited before in-flight transaction checkpoint");
+  first.child.kill("SIGTERM"); await delay(3_000); // Longer than any other read may take: a transaction gets more time, also while the indexer stops.
+  assert.equal(first.child.exitCode, null, "indexer exited before in-flight transaction checkpoint");
   held(); await until(() => first.child.exitCode !== null, "indexer did not finish draining"); assert.equal(first.child.exitCode, 0, first.output);
   const db = IndexerDatabase.openExisting(path, key, scope, stateId);
   assert.equal(db.snapshot().cursors[REGISTRY.toBase58()], signature); assert.equal(db.pending(), 0); db.close();

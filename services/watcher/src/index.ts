@@ -38,9 +38,9 @@ import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Connection, Keypair, PublicKey, type ConfirmedSignatureInfo } from "@solana/web3.js";
-import { DEFAULT_PACE_MS, DEFAULT_PAGE_SIZE, DEPLOYMENT, POCKET, PageSize, RequestPace, UnreadableTransactionError, parseLogOverrides, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
+import { DEFAULT_PACE_MS, DEFAULT_PAGE_SIZE, DEPLOYMENT, FailedReads, POCKET, PageSize, RequestPace, UnreadableTransactionError, parseLogOverrides, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
 import {
-  StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, portVariable, probeRpc,
+  HISTORY_READER, StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, portVariable, probeRpc,
   readKeypair, readStorageKey, requireGenesis, requirePin, requireVariable,
 } from "@ghostlink/service-kit/startup";
 import { isOversized } from "@ghostlink/service-kit/rpc";
@@ -218,6 +218,7 @@ export class Watcher {
   private readonly retries = new Map<number, { failures: number; at: number; refusedFor: number }>();
   private readonly pace: RequestPace;
   private readonly pageSize: PageSize;
+  private readonly failedReads: FailedReads;
   private readonly reader: TransactionReader;
   private readonly limits: Required<WatcherLimits>;
   private readonly logOverrides: ReadonlyMap<string, GhostLinkEvent[]>;
@@ -231,7 +232,7 @@ export class Watcher {
       const value = this.limits[name as keyof WatcherLimits];
       if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new Error("invalid watcher work limits");
     }
-    this.pageSize = new PageSize(this.limits.pageSize);
+    this.pageSize = new PageSize(this.limits.pageSize); this.failedReads = new FailedReads(connection, "confirmed");
     if (cranker && (!state || !journal || state.scope.genesisHash !== journal.scope.genesisHash || state.scope.payer !== cranker.publicKey.toBase58())) throw new Error("funded watcher requires scoped durable state and crank journal");
     if (journal && !cranker) throw new Error("crank journal requires its payer");
     // Only in-process observer fixtures may omit storage. Hosted startup always supplies a durable scoped database.
@@ -310,18 +311,25 @@ export class Watcher {
   private async process(limit: number, available: () => boolean): Promise<number> {
     let room = OUTBOX_CAPACITY - this.state.undelivered(); // One read for each free place: most raise one alert or none.
     const observations = this.state.next(Math.min(limit, room)); if (!observations.length) return 0;
+    if (this.failedReads.suspects(observations[0]!.signature)) {
+      const { cursor } = this.state.snapshot();
+      await this.ask(() => this.failedReads.test(cursor !== undefined && !this.logOverrides.has(cursor) ? cursor : undefined));
+    }
     const reads = await Promise.allSettled(observations.map(async observation =>
       observation.failed ? [] : await this.pace.turn(available) ? this.read(observation) : undefined));
+    for (const [n, { failed, signature }] of observations.entries()) {
+      const read = reads[n]!; if (!failed && read.status === "fulfilled" && read.value && !this.logOverrides.has(signature)) this.failedReads.loaded(signature);
+    }
     const steps: Step[] = [], candidate = new PendingChanges(); candidate.restore(this.state.snapshot().pending);
-    let failure: PromiseRejectedResult | undefined;
+    let failure: { error: unknown } | undefined;
     for (const [n, read] of reads.entries()) {
-      if (read.status === "rejected") { failure = read; break; }
+      if (read.status === "rejected") { failure = { error: this.failedReads.failed(observations[n]!.signature, read.reason) }; break; }
       if (!read.value || room <= 0) break; // Its turn never came, or the alerts before it filled the outbox: read it later.
       candidate.observe(read.value); const alerts = eventsToNotifications(read.value, this.largeFillUsdE6); room -= alerts.length;
       steps.push({ observation: observations[n]!, pending: candidate.snapshot(), alerts });
     }
     this.state.renew(); this.state.record(steps); this.pending.restore(this.state.snapshot().pending);
-    if (failure) throw failure.reason;
+    if (failure) throw failure.error;
     return steps.length;
   }
   /**
@@ -437,7 +445,7 @@ async function main() {
   checkDeploymentGenesis("WATCHER_GENESIS_HASH", DEPLOYMENT, genesisHash);
   const portName = env.WATCHER_PORT !== undefined ? "WATCHER_PORT" : "PORT";
   const port = portVariable(env, portName, 8791), interval = integerVariable(env, "WATCHER_POLL_MS", 5000, 100, 30_000);
-  const rpc = openRpc(env, genesisHash);
+  const rpc = openRpc(env, genesisHash, HISTORY_READER);
   let journal: CrankJournal | undefined, state: WatcherState | undefined;
   const server = createServer();
   try {

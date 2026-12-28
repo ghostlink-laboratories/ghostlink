@@ -3,7 +3,7 @@ import "./preflight.js"; // First: reports a bad GHOSTLINK_DEPLOYMENT before ser
 import { readFileSync } from "node:fs";
 import { CENSUS, DEFAULT_PACE_MS, DEPLOYMENT, POCKET, REGISTRY, parseLogOverrides, type GhostLinkEvent } from "@ghostlink/service-kit";
 import {
-  StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, portVariable,
+  HISTORY_READER, StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, portVariable,
   probeRpc, readStorageKey, requireGenesis, requirePin, requireVariable,
 } from "@ghostlink/service-kit/startup";
 import { buildServer } from "./server.js";
@@ -37,7 +37,7 @@ async function main() {
     fetchConcurrency: integerVariable(env, "INDEXER_FETCH_CONCURRENCY", 24, 1, 48),
     paceMs: integerVariable(env, "INDEXER_PACE_MS", DEFAULT_PACE_MS, 0, 1000),
   };
-  const rpc = openRpc(env, genesisHash);
+  const rpc = openRpc(env, genesisHash, HISTORY_READER);
   let database: IndexerDatabase | undefined;
   try {
     await probeRpc(rpc, "INDEXER_GENESIS_HASH");

@@ -22,7 +22,7 @@ import bs58 from "bs58";
 import { DeploymentError, assertDeploymentGenesis, type DeploymentManifest } from "@ghostlink/common";
 import { loadDeploymentConfig } from "./deployment-config.js";
 import { decodeBase58 } from "./http.js";
-import { createRpcPool, loadRpcEndpoints } from "./rpc.js";
+import { createRpcPool, loadRpcEndpoints, type RpcPoolOptions } from "./rpc.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -183,10 +183,15 @@ export function openState<T>(name: string, path: string, check: string, open: ()
   }
 }
 
+/**
+ * For services that read every listed transaction and cannot go on without one. Two providers get 10 seconds
+ * each, and the 20 together stay clear of the 30 after which a service that was told to stop is forced to.
+ */
+export const HISTORY_READER = Object.freeze({ transactionTimeoutMs: 10_000 });
 /** The RPC pool from RPC_ENDPOINTS_PATH, else RPC_URL (default http://127.0.0.1:8899). */
-export function openRpc(env: Env, genesisHash: string): ReturnType<typeof createRpcPool> {
+export function openRpc(env: Env, genesisHash: string, limits: Pick<RpcPoolOptions, "transactionTimeoutMs"> = {}): ReturnType<typeof createRpcPool> {
   const source = env.RPC_ENDPOINTS_PATH ? "RPC_ENDPOINTS_PATH" : "RPC_URL";
-  try { return createRpcPool({ genesisHash, endpoints: loadRpcEndpoints(env.RPC_ENDPOINTS_PATH, env.RPC_URL) }); } catch (error) {
+  try { return createRpcPool({ ...limits, genesisHash, endpoints: loadRpcEndpoints(env.RPC_ENDPOINTS_PATH, env.RPC_URL) }); } catch (error) {
     // Endpoint URLs and headers can hold provider credentials: only the fixed reason is shown.
     throw new StartupError(`${source}: ${fixedReason(error) ?? "invalid RPC configuration"}`);
   }
