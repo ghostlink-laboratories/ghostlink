@@ -17,8 +17,20 @@ import { PasskeyFactorError, createPasskeyFactor, deriveIdentity, passkeyFactor,
 import { bytesToHex, hexToBytes, type Cluster, type FieldElement } from "@ghostlink/common";
 import type { ConnectedWallet } from "./wallets";
 
-/** How the user chose to unlock: the wallet alone, a passkey they have, or one to create now. */
-export type UnlockChoice = "wallet" | "passkey" | "new-passkey";
+/**
+ * How the user chose to unlock: the wallet alone, the passkey this browser
+ * remembers (or any, when it remembers none), any passkey they have, or one
+ * to create now.
+ */
+export type UnlockChoice = "wallet" | "passkey" | "another-passkey" | "new-passkey";
+
+/** The passkey answered, but it does not open the identity the wallet registered. The user may hold the right one elsewhere. */
+export class WrongPasskeyError extends Error {
+  constructor() {
+    super("That is not the passkey this wallet registered with. Press “Use another passkey” and pick the one you chose then.");
+    this.name = "WrongPasskeyError";
+  }
+}
 
 export interface Unlocked {
   identity: DerivedIdentity;
@@ -30,6 +42,7 @@ export interface Unlocked {
 export interface PasskeyIds {
   load(wallet: string): Uint8Array | undefined;
   save(wallet: string, credentialId: Uint8Array): void;
+  forget(wallet: string): void;
 }
 
 const KEY = "identity-app:passkeys";
@@ -41,14 +54,19 @@ export function browserPasskeyIds(storage: Pick<Storage, "getItem" | "setItem">)
       return saved && typeof saved === "object" && !Array.isArray(saved) ? saved as Record<string, unknown> : {};
     } catch { return {}; }
   };
+  const write = (ids: Record<string, unknown>) => {
+    try { storage.setItem(KEY, JSON.stringify(ids)); }
+    catch { /* storage blocked: the platform asks which passkey to use instead */ }
+  };
   return {
     load(wallet) {
       const id = Object.hasOwn(all(), wallet) ? all()[wallet] : undefined;
       return typeof id === "string" && /^([0-9a-f]{2})+$/.test(id) ? hexToBytes(id) : undefined;
     },
-    save(wallet, credentialId) {
-      try { storage.setItem(KEY, JSON.stringify({ ...all(), [wallet]: bytesToHex(credentialId) })); }
-      catch { /* storage blocked: the platform asks which passkey to use instead */ }
+    save(wallet, credentialId) { write({ ...all(), [wallet]: bytesToHex(credentialId) }); },
+    forget(wallet) {
+      const { [wallet]: _forgotten, ...others } = all();
+      write(others);
     },
   };
 }
@@ -80,9 +98,11 @@ export async function unlockIdentity(params: UnlockParams): Promise<Unlocked> {
       ids.save(wallet.address, created.credentialId);
       factor = created.factor;
     } catch (error) { throw passkeyProblem(error); }
-  } else if (choice === "passkey") {
-    try { factor = await passkeys.read(undefined, ids.load(wallet.address)); }
+  } else if (choice !== "wallet") {
+    try { factor = await passkeys.read(undefined, choice === "passkey" ? ids.load(wallet.address) : undefined); }
     catch (error) { throw passkeyProblem(error); }
+    // The user went past the remembered one, so it must not be the one checked again before registering.
+    if (choice === "another-passkey") ids.forget(wallet.address);
   }
   const identity = await deriveIdentity(wallet.signer, {
     cluster: params.cluster, domain: params.domain, address: wallet.address, ...(factor ? { secondFactor: factor } : {}),
@@ -90,9 +110,12 @@ export async function unlockIdentity(params: UnlockParams): Promise<Unlocked> {
   if (registered !== null && identity.commitment !== registered) {
     identity.secret.fill(0);
     factor?.fill(0);
-    throw new Error(choice === "passkey"
-      ? "That is not the passkey this wallet registered with. Use the one you chose then."
-      : `This is not the identity this wallet registered. If you protected it with a passkey, unlock it with the passkey. Otherwise it was made under another address than ${params.domain}.`);
+    if (factor) {
+      // Remembered, it would be the only one the browser ever asks for, and the right one could not be picked.
+      ids.forget(wallet.address);
+      throw new WrongPasskeyError();
+    }
+    throw new Error(`This is not the identity this wallet registered. If you protected it with a passkey, unlock it with the passkey. Otherwise it was made under another address than ${params.domain}.`);
   }
   return { identity, factor };
 }

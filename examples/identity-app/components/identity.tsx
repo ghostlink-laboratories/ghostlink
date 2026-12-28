@@ -10,7 +10,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { GhostLink, jsonRpcChainReader, type DerivedIdentity } from "@ghostlink/sdk";
 import type { FieldElement } from "@ghostlink/common";
 import { createWorkerProver } from "@ghostlink/prover-wasm";
-import { browserPasskeyIds, passkeyStillAnswers, unlockIdentity, type UnlockChoice } from "../lib/passkey";
+import { WrongPasskeyError, browserPasskeyIds, passkeyStillAnswers, unlockIdentity, type UnlockChoice } from "../lib/passkey";
 import type { PublicConfig } from "../lib/public-config";
 import { connectWallet, developmentWallet, usable, watchWallets, type ConnectedWallet, type StandardWallet } from "../lib/wallets";
 
@@ -28,6 +28,8 @@ export interface IdentityContextValue {
   setRegistered: (commitment: FieldElement) => void;
   /** True when this browser knows which passkey the connected wallet's identity uses. */
   savedPasskey: boolean;
+  /** True after a passkey answered that does not open the connected wallet's identity, until one does. */
+  wrongPasskey: boolean;
   /** Whether the passkey still gives the answer the open identity was made with. */
   confirmPasskey: () => Promise<boolean>;
   /** The host shown in the identity message wallets sign. */
@@ -59,6 +61,7 @@ export function IdentityProvider({ config, children }: { config: PublicConfig; c
   const [identity, setIdentity] = useState<DerivedIdentity | null>(null);
   const [registered, setRegistered] = useState<FieldElement | null | undefined>(undefined);
   const [savedPasskey, setSavedPasskey] = useState(false);
+  const [wrongPasskey, setWrongPasskey] = useState(false);
   const factor = useRef<Uint8Array | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -108,6 +111,7 @@ export function IdentityProvider({ config, children }: { config: PublicConfig; c
     setIdentity(null);
     setWallet(connected);
     setSavedPasskey(passkeyIds().load(connected.address) !== undefined);
+    setWrongPasskey(false);
     await lookUp(connected);
   }, [run, lookUp]);
 
@@ -121,9 +125,13 @@ export function IdentityProvider({ config, children }: { config: PublicConfig; c
       : "Waiting for your passkey, then for the wallet to sign the identity message (twice)…";
     const unlocked = await run(label, () => unlockIdentity({
       wallet, choice, registered, cluster: config.deployment.cluster, domain: identityDomain, ids: passkeyIds(),
+    }).catch((error: unknown) => {
+      if (error instanceof WrongPasskeyError) setWrongPasskey(true);
+      throw error;
     }));
     setSavedPasskey(passkeyIds().load(wallet.address) !== undefined);
     if (!unlocked) return;
+    setWrongPasskey(false);
     factor.current = unlocked.factor;
     setIdentity(unlocked.identity);
   }, [wallet, registered, run, config.deployment.cluster, identityDomain]);
@@ -140,9 +148,9 @@ export function IdentityProvider({ config, children }: { config: PublicConfig; c
   }, [identity]);
 
   const value = useMemo<IdentityContextValue>(() => ({
-    config, client, wallets, wallet, identity, registered, checkRegistered, setRegistered, savedPasskey, confirmPasskey,
+    config, client, wallets, wallet, identity, registered, checkRegistered, setRegistered, savedPasskey, wrongPasskey, confirmPasskey,
     identityDomain, busy, error, setError, connect, unlock, lock, run,
-  }), [config, client, wallets, wallet, identity, registered, checkRegistered, savedPasskey, confirmPasskey, identityDomain, busy, error,
-    connect, unlock, lock, run]);
+  }), [config, client, wallets, wallet, identity, registered, checkRegistered, savedPasskey, wrongPasskey, confirmPasskey, identityDomain,
+    busy, error, connect, unlock, lock, run]);
   return <IdentityContext.Provider value={value}>{children}</IdentityContext.Provider>;
 }

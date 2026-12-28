@@ -201,6 +201,17 @@ describe("choosing a passkey", () => {
     expect(page.unlock).toHaveBeenLastCalledWith("wallet");
   });
 
+  it("lets a registered user pick another passkey than the remembered one, also after a wrong one was forgotten", () => {
+    withPasskeys();
+    for (const over of [{ savedPasskey: true }, { wrongPasskey: true }]) {
+      const { page, tree } = unlock({ registered: 5n, ...over });
+      button(tree, "Use another passkey").props.onClick!();
+      expect(page.unlock).toHaveBeenLastCalledWith("another-passkey");
+      expect(() => button(tree, "Unlock without a passkey")).not.toThrow();
+    }
+    expect(() => button(unlock({ registered: 5n, wrongPasskey: true }).tree, "Unlock with your passkey")).toThrow(/no button/);
+  });
+
   it("never offers to create one for a registered wallet, or while that is unknown", () => {
     withPasskeys();
     for (const savedPasskey of [false, true]) {

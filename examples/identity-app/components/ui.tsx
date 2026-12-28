@@ -95,7 +95,7 @@ export function WalletPanel({ register = true }: { register?: boolean }) {
 
 /** The ways to open the identity that fit what the wallet has registered. */
 export function Unlock({ register }: { register: boolean }) {
-  const { config, busy, registered, savedPasskey, identityDomain, checkRegistered, unlock } = useIdentity();
+  const { config, busy, registered, savedPasskey, wrongPasskey, identityDomain, checkRegistered, unlock } = useIdentity();
   const again = <div style={s.row}><Button onClick={() => void checkRegistered()}>Check again</Button></div>;
   if (registered === undefined) return busy ? null : <><p>This app could not find out whether this wallet has an identity.</p>{again}</>;
   const signs = <p>To use your identity, the wallet signs a fixed sign-in message for <strong>{identityDomain}</strong> twice.
@@ -105,8 +105,9 @@ export function Unlock({ register }: { register: boolean }) {
       <>
         {signs}
         <div style={s.row}>
-          {savedPasskey
-            ? <><Button onClick={() => void unlock("passkey")}>Unlock with your passkey</Button>
+          {savedPasskey || wrongPasskey
+            ? <>{savedPasskey && <Button onClick={() => void unlock("passkey")}>Unlock with your passkey</Button>}
+              <Button secondary={savedPasskey} onClick={() => void unlock("another-passkey")}>Use another passkey</Button>
               <Button secondary onClick={() => void unlock("wallet")}>Unlock without a passkey</Button></>
             : <><Button onClick={() => void unlock("wallet")}>Unlock identity</Button>
               <Button secondary onClick={() => void unlock("passkey")}>I protected it with a passkey</Button></>}

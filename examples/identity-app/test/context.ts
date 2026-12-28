@@ -24,7 +24,7 @@ export const derive = (secondFactor?: Uint8Array): Promise<DerivedIdentity> => d
 export function pageContext(over: Partial<IdentityContextValue> = {}): IdentityContextValue & { errors: string[] } {
   const errors: string[] = [];
   return {
-    config, wallets: [], wallet, identity: null, registered: undefined, savedPasskey: false, identityDomain: "id.example.com", busy: null, error: null,
+    config, wallets: [], wallet, identity: null, registered: undefined, savedPasskey: false, wrongPasskey: false, identityDomain: "id.example.com", busy: null, error: null,
     client: vi.fn(async () => { throw new Error("no client in this test"); }),
     checkRegistered: vi.fn(async () => undefined), setRegistered: vi.fn(), confirmPasskey: vi.fn(async () => true), setError: vi.fn(),
     connect: vi.fn(async () => undefined), unlock: vi.fn(async () => undefined), lock: vi.fn(), errors,

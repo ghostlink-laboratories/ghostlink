@@ -1,7 +1,7 @@
 /** The rules around the passkey. The WebAuthn calls are stand-ins here; the SDK tests the calls themselves. */
 import { describe, expect, it, vi } from "vitest";
 import { PasskeyFactorError, type createPasskeyFactor, type passkeyFactor } from "@ghostlink/sdk";
-import { browserPasskeyIds, passkeyStillAnswers, unlockIdentity, type UnlockParams } from "../lib/passkey";
+import { WrongPasskeyError, browserPasskeyIds, passkeyStillAnswers, unlockIdentity, type UnlockParams } from "../lib/passkey";
 import { derive, wallet } from "./context";
 
 const answer = new Uint8Array(32).fill(5), id = Uint8Array.of(1, 2, 255);
@@ -51,6 +51,41 @@ describe("unlocking an identity", () => {
     await expect(unlockIdentity({ ...t.params, registered: plain.commitment })).resolves.toMatchObject({ factor: null, identity: { withFactor: false } });
   });
 
+  it("forgets a remembered passkey that does not open the registered identity, so the right one can be picked", async () => {
+    const wrong = new Uint8Array(32).fill(6), registered = (await derive(answer)).commitment, other = "another wallet";
+    const t = setUp({ choice: "passkey", registered });
+    t.ids.save(wallet.address, id);
+    t.ids.save(other, id);
+    // The platform is asked for the remembered one only, so it can never offer the right one.
+    t.read.mockImplementation(async (_rpId, credentialId) => Uint8Array.from(credentialId ? wrong : answer));
+    await expect(unlockIdentity(t.params)).rejects.toThrow(WrongPasskeyError);
+    expect(t.read).toHaveBeenLastCalledWith(undefined, id);
+    expect(t.ids.load(wallet.address)).toBeUndefined();
+    expect(t.ids.load(other)).toEqual(id);
+    await expect(unlockIdentity(t.params)).resolves.toMatchObject({ identity: { commitment: registered }, factor: answer });
+    expect(t.read).toHaveBeenLastCalledWith(undefined, undefined);
+  });
+
+  it("asks for any passkey when the user wants another one, and refuses that one too when it is wrong", async () => {
+    const registered = (await derive(answer)).commitment;
+    const t = setUp({ choice: "another-passkey", registered });
+    // Not given: the remembered one stays.
+    t.ids.save(wallet.address, id);
+    t.read.mockRejectedValueOnce(new PasskeyFactorError("not-allowed", "raw platform text"));
+    await expect(unlockIdentity(t.params)).rejects.toThrow(/was not used/);
+    expect(t.ids.load(wallet.address)).toEqual(id);
+    const wrong = new Uint8Array(32).fill(6);
+    t.read.mockResolvedValueOnce(wrong);
+    await expect(unlockIdentity(t.params)).rejects.toThrow(/Press “Use another passkey”/);
+    // Nothing made with the wrong passkey is kept, not even its answer.
+    expect(wrong).toEqual(new Uint8Array(32));
+    t.ids.save(wallet.address, id);
+    await expect(unlockIdentity(t.params)).resolves.toMatchObject({ identity: { commitment: registered } });
+    for (const call of t.read.mock.calls) expect(call).toEqual([undefined, undefined]);
+    // The check before registering asks for the one just used, not for the remembered one.
+    expect(t.ids.load(wallet.address)).toBeUndefined();
+  });
+
   it("asks for the passkey before the wallet, and for neither again when the passkey is not given", async () => {
     const order: string[] = [];
     const slow = { ...wallet, signer: { signMessage: async (m: Uint8Array) => { order.push("wallet"); return wallet.signer.signMessage(m); } } };
@@ -79,6 +114,7 @@ describe("unlocking an identity", () => {
   it("survives storage that is blocked or holds something else", () => {
     const blocked = browserPasskeyIds({ getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } });
     expect(() => blocked.save(wallet.address, id)).not.toThrow();
+    expect(() => blocked.forget(wallet.address)).not.toThrow();
     expect(blocked.load(wallet.address)).toBeUndefined();
     for (const junk of ["{", "[]", "null", `{"${wallet.address}":7}`, `{"${wallet.address}":"xyz"}`]) {
       expect(browserPasskeyIds({ getItem: () => junk, setItem: () => undefined }).load(wallet.address), junk).toBeUndefined();

@@ -83,6 +83,7 @@ Also changed:
 - A registration that never landed could not be tried again for a day. `register` now sends it once more under a new request ID, and never while the first one could still land. The identity app says in plain words whether nothing was registered or the registration is still under way.
 - `settle` keeps a sent operation after any later failure, so it can be continued instead of sent again.
 - The freshness bound in the examples no longer goes below zero on a new validator (`slotsAgo`).
+- The identity app could keep asking for a saved passkey that does not open the wallet's identity, so the right one could not be picked. It now forgets one that turns out wrong, and offers **Use another passkey**.
 - The identity app keeps "registered", "revoked" and "swept" messages on screen, and shows amounts in whole tokens when it knows the decimals.
 - The React button closes the sign-in window when it leaves the page.
 - An indexer address with a path or a trailing slash works.
