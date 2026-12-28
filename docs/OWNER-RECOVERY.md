@@ -46,7 +46,7 @@ A frozen source (its mint's freeze authority locked it) cannot move or close, so
 
 The program independently enforces destination ownership/mint, no delegate and no external close authority. The relayer cannot bypass those checks. Sources with an external close authority can still return their complete balance; their empty account/rent may remain. The relayer charges actual quoted transaction fees plus required account rent within its spend budget. A failure before submission does not spend that rent.
 
-Use batches of up to two source accounts: two fresh destinations plus the proof and signatures have been tested within Solana's packet limit. The endpoint's admission limit is 16 pairs, but larger packets are not guaranteed to fit. No lookup table is required for the tested two-account batch.
+Use batches of up to two source accounts: two fresh destinations plus the proof and signatures have been tested within Solana's packet limit. The endpoint accepts at most 15 pairs and refuses a request that does not fit in one transaction, naming the number that does: about eight with separate home accounts that exist, about four when each must be created. A source with nothing in it is refused, so that nobody pays rent to sweep zero. No lookup table is required for the tested two-account batch.
 
 ## Confirmation and retries
 

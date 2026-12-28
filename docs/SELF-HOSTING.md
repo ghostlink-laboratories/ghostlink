@@ -90,7 +90,7 @@ bash scripts/selfhost.sh init --config ~/ghostlink/selfhost.env
 
 On the first run only, this records the manifest and genesis in the state directory and runs each service's `initialize.js` into its own subdirectory: a fresh encrypted database with a random storage key and a random instance identity (`deployment.json` records it), and for the relayer and solver a fresh payer keypair (`payer.json`). It never adopts or overwrites existing state: a later `init` or `start` reuses what is there, and a state directory made for another manifest or chain is refused. Actions holds no state. `start` runs `init` itself when needed.
 
-Fund the payers before relying on them. `status` prints each payer's address. The relayer pays network fees, the census snapshot fee and account rent, and is not ready below `RELAYER_MIN_BALANCE_LAMPORTS` (0.05 SOL by default) plus what it has reserved. The solver needs SOL for fees (`SOLVER_MIN_BALANCE_LAMPORTS`, 0.005 SOL) and the output tokens it fills from. On a local validator, `solana airdrop` does it.
+Fund the payers before relying on them. `status` prints each payer's address. The relayer pays network fees, the census snapshot fee and account rent, and is not ready below `RELAYER_MIN_BALANCE_LAMPORTS` (0.05 SOL by default) plus what it has reserved. To open new pockets it needs another 0.2 SOL, the part of its budget it keeps for revoke, cancel and sweep, and about 0.027 SOL for each pocket. The solver needs SOL for fees (`SOLVER_MIN_BALANCE_LAMPORTS`, 0.005 SOL) and the output tokens it fills from. On a local validator, `solana airdrop` does it.
 
 ```bash
 bash scripts/selfhost.sh start --config ~/ghostlink/selfhost.env

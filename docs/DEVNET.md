@@ -97,7 +97,7 @@ Each service takes `RPC_URL=https://api.devnet.solana.com` (a Helius devnet URL 
 | relayer | `RELAYER_ALLOWED_ORIGINS` | comma-separated origins whose pockets it creates; unset = any |
 | relayer, solver | `TRUST_PROXY=1` | honour `X-Forwarded-For` — only behind your own proxy |
 | solver | `PRICE_ACCOUNTS` | JSON map mint → Pyth price-update account |
-| solver | `SOLVER_MAX_SPREAD_BPS` | how far above the input's value a fill may go (default 100) |
+| solver | `SOLVER_MAX_SPREAD_BPS` | how far above the input's value a fill may go (100 in this V1 configuration; the current solver defaults to 0) |
 | solver | `SOLVER_ALLOW_UNPRICED=1` | fill output mints with no price (NFT-style) |
 | solver | `SOLVER_CREATE_POCKET_ATA=1` | pay rent for missing pocket output accounts (off: farmable) |
 | actions | `BASE_URL`, `CLUSTER` | public origin for Blink links; `devnet` or `mainnet-beta` |

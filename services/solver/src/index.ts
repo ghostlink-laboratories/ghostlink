@@ -11,7 +11,7 @@
  *   SOLVER_JOURNAL_ID — independently pinned 64-hex journal instance identity
  *   SOLVER_GENESIS_HASH — independently approved local-validator genesis
  *   PRICE_ACCOUNTS — JSON map of mint base58 -> Pyth price update account
- *   SOLVER_MAX_SPREAD_BPS — how far above the input's value a fill may go (default 100)
+ *   SOLVER_MAX_SPREAD_BPS — how far above the input's value a fill may go (default 0: never)
  *   SOLVER_ALLOW_UNPRICED=1 — fill output mints without a price (NFT-style)
  *   SOLVER_CREATE_POCKET_ATA=1 — pay rent for missing pocket output accounts
  *   SOLVER_MAX_COMPUTE_UNITS — cap full-fill compute (default 1400000)
