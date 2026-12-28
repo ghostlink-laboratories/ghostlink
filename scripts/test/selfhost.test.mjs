@@ -150,3 +150,8 @@ test("run keeps one service in the foreground under the same process ID", linux,
   child.kill("SIGTERM");
   assert.deepEqual(await exited, { code: 0, signal: null });
 });
+
+test("the example configuration gives nothing away by default", () => {
+  const example = readFileSync(join(ROOT, "scripts/selfhost.env.example"), "utf8");
+  assert.match(example, /^SOLVER_MAX_SPREAD_BPS=0$/m);
+});
