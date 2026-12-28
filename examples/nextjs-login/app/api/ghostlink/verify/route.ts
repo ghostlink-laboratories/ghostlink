@@ -4,22 +4,22 @@
  * edge runtimes cannot run.
  */
 import { siteConfig } from "../../../../lib/config";
-import { sameOrigin, verifySignIn } from "../../../../lib/sign-in";
+import { readBody, sameOrigin, verifySignIn } from "../../../../lib/sign-in";
 import { SESSION_COOKIE, store } from "../../../../lib/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** A sign-in body is a few kilobytes; refuse anything much larger before parsing it. */
+/** A sign-in body is a few kilobytes; anything much larger is refused without reading the rest. */
 const MAX_BODY_BYTES = 16_384;
 
 export async function POST(request: Request): Promise<Response> {
   const config = siteConfig();
   if (!sameOrigin(request.headers.get("origin"), config)) return Response.json({ code: "cross_origin" }, { status: 403 });
-  const text = await request.text();
+  const text = await readBody(request, MAX_BODY_BYTES);
+  if (text === null) return Response.json({ code: "malformed_request" }, { status: 413 });
   let body: unknown;
   try {
-    if (text.length > MAX_BODY_BYTES) throw new Error("too large");
     body = JSON.parse(text);
   } catch {
     return Response.json({ code: "malformed_request" }, { status: 400 });

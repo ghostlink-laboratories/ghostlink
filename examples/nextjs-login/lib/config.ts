@@ -2,7 +2,8 @@
  * Server configuration from environment variables (example.env lists them).
  * Read on every request, so tests and one build can use different values.
  */
-import { handoffOrigin } from "@ghostlink/sdk";
+import { SOL_DECIMALS, assertSecureUrl, formatTokenAmount } from "@ghostlink/common";
+import { HANDOFF_MIN_CLAIM_AGE_SLOTS, handoffOrigin } from "@ghostlink/sdk";
 
 export interface Gate {
   /** Base58 mint address; So11111111111111111111111111111111111111112 is native SOL. */
@@ -37,6 +38,13 @@ function slots(name: string, fallback: string): bigint {
   return BigInt(value);
 }
 
+/** https, or http on this machine: over plain http anyone on the way could answer instead of your service. */
+function service(name: string, fallback: string): string {
+  const value = env(name) ?? fallback;
+  assertSecureUrl(value, name);
+  return value;
+}
+
 function origin(name: string, fallback: string): string {
   const value = env(name) ?? fallback;
   const exact = handoffOrigin(value);
@@ -53,19 +61,29 @@ export function siteConfig(): SiteConfig {
   const mint = env("GATE_MINT");
   if (mint) {
     const threshold = env("GATE_THRESHOLD") ?? "1";
-    if (!/^(0|[1-9][0-9]{0,19})$/.test(threshold)) throw new Error("GATE_THRESHOLD must be a whole number of base units");
+    if (!/^[1-9][0-9]{0,19}$/.test(threshold)) throw new Error("GATE_THRESHOLD must be a whole number of base units, 1 or more");
     const maxAgeSlots = slots("GATE_MAX_AGE_SLOTS", "9000");
+    // The identity app refuses these too: a narrow window or an empty claim tells you who is asking, not whether they hold enough.
+    if (maxAgeSlots < HANDOFF_MIN_CLAIM_AGE_SLOTS) throw new Error(`GATE_MAX_AGE_SLOTS must be at least ${HANDOFF_MIN_CLAIM_AGE_SLOTS}`);
     gate = { mint, threshold: BigInt(threshold), maxAgeSlots, windowSlots: maxAgeSlots + 1_000n };
   }
   return {
     siteOrigin,
     identityOrigin,
-    indexer: env("GHOSTLINK_INDEXER_URL") ?? "http://127.0.0.1:8787",
-    rpc: env("GHOSTLINK_RPC_URL") ?? "http://127.0.0.1:8899",
+    indexer: service("GHOSTLINK_INDEXER_URL", "http://127.0.0.1:8787"),
+    rpc: service("GHOSTLINK_RPC_URL", "http://127.0.0.1:8899"),
     sessionSlots,
     maxSessionSlots: sessionSlots,
     gate,
   };
+}
+
+const NATIVE_MINT = "So11111111111111111111111111111111111111112";
+
+/** The gate's amount for people: whole SOL, or base units with the mint, whose decimals this site does not look up. */
+export function gateAmount(gate: { mint: string; threshold: bigint | string }): string {
+  const threshold = BigInt(gate.threshold);
+  return gate.mint === NATIVE_MINT ? `${formatTokenAmount(threshold, SOL_DECIMALS)} SOL` : `${threshold} base units of ${gate.mint}`;
 }
 
 /** What the browser needs to render the button: public values only. */

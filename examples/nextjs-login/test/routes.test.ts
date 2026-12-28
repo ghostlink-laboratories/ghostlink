@@ -11,7 +11,8 @@ import { appIdToBase58, softwareSession } from "@ghostlink/sdk";
 import { POST as nonceRoute } from "../app/api/ghostlink/nonce/route";
 import { POST as verifyRoute } from "../app/api/ghostlink/verify/route";
 import { POST as signOutRoute } from "../app/api/ghostlink/sign-out/route";
-import { SESSION_COOKIE, sessionCookieId, store } from "../lib/store";
+import { siteConfig } from "../lib/config";
+import { BusyError, CHALLENGE_TTL_MS, SESSION_COOKIE, SignInStore, sessionCookieId, store } from "../lib/store";
 
 const vectors = JSON.parse(readFileSync(new URL("../../../packages/common/fixtures/vectors.json", import.meta.url), "utf8"));
 const fixture = JSON.parse(readFileSync(new URL("../../../circuits/keys/login_offchain_proof.json", import.meta.url), "utf8"));
@@ -63,7 +64,7 @@ describe("starter routes", () => {
     const { appId } = await response.json() as { appId: string };
     expect(appId).toBe(appIdToBase58(vectors.identity.appId));
     const cookie = response.headers.get("set-cookie")!;
-    expect(cookie).toMatch(new RegExp(`^${SESSION_COOKIE}=[0-9a-f]{64}; Path=/; HttpOnly; SameSite=Lax; Max-Age=40; Secure$`)); // https site: Secure
+    expect(cookie).toMatch(new RegExp(`^${SESSION_COOKIE}=[0-9a-f]{64}; Path=/; HttpOnly; SameSite=Lax; Max-Age=20; Secure$`)); // 100 slots left, and at least 0.2 s each; https site: Secure
     const id = sessionCookieId(cookie.split(";")[0]!);
     expect(store().session(id)).toMatchObject({ appId });
     // The same body again: the nonce is gone, so a copied sign-in is worth nothing.
@@ -81,10 +82,71 @@ describe("starter routes", () => {
     expect((await post(signOutRoute, {}, "https://evil.example")).status).toBe(403);
     expect(await (await post(verifyRoute, "{")).json()).toEqual({ code: "malformed_request" });
     expect(await (await post(verifyRoute, "x".repeat(20_000))).json()).toEqual({ code: "malformed_request" });
-    expect(await (await post(verifyRoute, { ...body, challengeId: "00".repeat(32) })).json()).toEqual({ code: "unknown_challenge" });
-    // A malformed body still uses up its challenge.
+    // Not an ID this server gives out; one that has run out; and an open one it never made, whose nonce nobody can know.
+    const id = (expiresAt: number) => expiresAt.toString(16).padStart(12, "0") + "00".repeat(32);
+    for (const challengeId of ["00".repeat(32), id(Date.now() - 1), id(Date.now() + 2 * CHALLENGE_TTL_MS)]) {
+      expect(await (await post(verifyRoute, { ...body, challengeId })).json()).toEqual({ code: "unknown_challenge" });
+    }
+    expect(await (await post(verifyRoute, { ...body, challengeId: id(Date.now() + 60_000) })).json()).toEqual({ code: "bad_signature" });
+    // What cannot be an attempt at all leaves the challenge open.
     expect(await (await post(verifyRoute, { ...body, key32Hex: "zz" })).json()).toEqual({ code: "malformed_request" });
-    expect(await (await post(verifyRoute, body)).json()).toEqual({ code: "unknown_challenge" });
+    expect((await post(verifyRoute, body)).status).toBe(200);
+  });
+
+  it("gives a signed challenge one attempt, also when copies arrive together or the attempt fails", async () => {
+    const body = await signInBody();
+    const answers = await Promise.all([post(verifyRoute, body), post(verifyRoute, body), post(verifyRoute, body)]);
+    expect(answers.map((r) => r.status).sort()).toEqual([200, 400, 400]);
+    indexerUp = false;
+    const failed = await signInBody();
+    expect((await post(verifyRoute, failed)).status).toBe(503);
+    indexerUp = true;
+    expect(await (await post(verifyRoute, failed)).json()).toEqual({ code: "unknown_challenge" });
+  }, 30_000);
+
+  it("keeps signing people in however many challenges were asked for", async () => {
+    const body = await signInBody();
+    for (let i = 0; i < 10_050; i++) store().issue();
+    expect((await post(nonceRoute, {})).status).toBe(200);
+    expect((await post(verifyRoute, body)).status).toBe(200);
+  });
+
+  it("stops reading a body that is too long, whatever length it announces", async () => {
+    let sent = 0;
+    const endless = new ReadableStream<Uint8Array>({ pull(c) {
+      if (sent >= 5_000_000) return c.close();
+      sent += 8_192;
+      c.enqueue(new Uint8Array(8_192).fill(0x20));
+    } });
+    const request = new Request(`${SITE}/api`, { method: "POST", headers: { origin: SITE }, body: endless, duplex: "half" } as RequestInit);
+    const response = await verifyRoute(request);
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ code: "malformed_request" });
+    expect(sent).toBeLessThan(100_000);
+  });
+
+  it("answers 503 when it can hold no more sessions, and never keeps many for one user", async () => {
+    const full = new SignInStore(), expiresAt = Date.now() + 60_000;
+    const own = Array.from({ length: 7 }, () => full.createSession({ appId: "one user", expiresAt }));
+    expect(own.map((id) => full.session(id) !== undefined)).toEqual([false, false, true, true, true, true, true]);
+    const spy = vi.spyOn(store(), "createSession").mockImplementation(() => { throw new BusyError("too many sessions"); });
+    const response = await post(verifyRoute, await signInBody());
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ code: "busy" });
+    spy.mockRestore();
+  });
+
+  it("refuses a configuration that reads its trusted inputs in the clear, or gates on nothing", () => {
+    for (const name of ["GHOSTLINK_INDEXER_URL", "GHOSTLINK_RPC_URL"]) {
+      const before = process.env[name];
+      process.env[name] = "http://service.example.com";
+      expect(() => siteConfig()).toThrow(new RegExp(`${name} must use https`));
+      process.env[name] = before;
+    }
+    Object.assign(process.env, { GATE_MINT: mint, GATE_THRESHOLD: "0" });
+    expect(() => siteConfig()).toThrow(/GATE_THRESHOLD/);
+    Object.assign(process.env, { GATE_THRESHOLD: "1", GATE_MAX_AGE_SLOTS: "8999" });
+    expect(() => siteConfig()).toThrow(/at least 9000/);
   });
 
   it("refuses a signature over another nonce, a proof for another site, an expired session and unknown roots", async () => {
@@ -112,14 +174,14 @@ describe("starter routes", () => {
     const down = await post(verifyRoute, await signInBody());
     expect(down.status).toBe(503);
     expect(await down.json()).toEqual({ code: "roots_unavailable" });
-  });
+  }, 30_000);
 
   it("enforces a token gate from the configuration", async () => {
     Object.assign(process.env, { GATE_MINT: mint, GATE_THRESHOLD: signals[6], GATE_MAX_AGE_SLOTS: "99000" });
     expect((await post(verifyRoute, await signInBody())).status).toBe(200);
     process.env.GATE_THRESHOLD = (BigInt(signals[6]!) + 1n).toString();
     expect(await (await post(verifyRoute, await signInBody())).json()).toEqual({ code: "threshold_too_low" });
-    Object.assign(process.env, { GATE_THRESHOLD: signals[6], GATE_MAX_AGE_SLOTS: "1000" });
+    Object.assign(process.env, { GATE_THRESHOLD: signals[6], GATE_MAX_AGE_SLOTS: "9000" });
     expect(await (await post(verifyRoute, await signInBody())).json()).toEqual({ code: "snapshot_too_old" });
   });
 });

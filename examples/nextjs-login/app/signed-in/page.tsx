@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { gateAmount } from "../../lib/config";
 import { SESSION_COOKIE, store } from "../../lib/store";
 import { code, main, muted, secondary } from "../../lib/styles";
 
@@ -15,7 +16,7 @@ export default async function SignedIn() {
       <p style={code}><strong>{session.appId}</strong></p>
       <p style={muted}>Sign out and in again: the ID stays the same. Another site using the same identity app sees a different
         ID for you, and neither site can link the two.</p>
-      {session.gate && <p>Verified: you hold at least {session.gate.threshold} base units of <span style={code}>{session.gate.mint}</span>.</p>}
+      {session.gate && <p>Verified: you held at least {gateAmount(session.gate)} in a recent snapshot.</p>}
       <form method="post" action="/api/ghostlink/sign-out">
         <button type="submit" style={secondary}>Sign out</button>
       </form>
