@@ -28,6 +28,8 @@ const rpc = createServer(async (req, res) => {
   let result;
   if (call.method === "getGenesisHash") result = genesisHash;
   else if (call.method === "getBalance") result = { context: { slot: ++slot }, value: 10_000_000 };
+  // The RPC pool asks for the processed slot by itself. Only the intent asks for a confirmed one.
+  else if (call.method === "getSlot" && call.params[0].commitment === "processed") result = slot;
   else if (call.method === "getSlot") { enter(); await blocked; result = ++slot; }
   else if (call.method === "getAccountInfo") result = { context: { slot: ++slot }, value: null };
   else throw new Error("unexpected RPC in shutdown drill");
