@@ -20,14 +20,14 @@ describe("watcher durable progress regressions", () => {
     w.chain.getTransaction.mockResolvedValue({ slot: 1, transaction: { signatures: ["other"] }, meta: { err: null, logMessages: [] } });
     await expect(watcher.tick()).rejects.toThrow(/identity/); expect(db.snapshot().cursor).toBeUndefined();
   });
-  it("rolls back cursor/pending/dequeue after a real disk transaction failure and retains acknowledged delivery", async () => {
+  it("saves neither progress nor alerts after a real disk transaction failure, then delivers once", async () => {
     const w = setup(), db = w.open(), notify = vi.fn(async () => {}), watcher = w.watcher(db, { notify });
     const sql = new DatabaseSync(w.path);
     sql.exec("CREATE TRIGGER refuse_dequeue BEFORE DELETE ON observations BEGIN SELECT RAISE(ABORT,'synthetic disk failure'); END;");
     try {
       await expect(watcher.tick()).rejects.toThrow(/synthetic/);
       expect(db.snapshot()).toEqual({ pending: [] }); expect(watcher.pending.size).toBe(0);
-      expect(db.count()).toBe(1); expect(db.delivery()?.next).toBe(1);
+      expect(db.count()).toBe(1); expect(db.undelivered()).toBe(0); expect(notify).not.toHaveBeenCalled();
       sql.exec("DROP TRIGGER refuse_dequeue"); await watcher.tick();
       expect(db.snapshot().cursor).toBe("A"); expect(watcher.pending.size).toBe(1); expect(notify).toHaveBeenCalledOnce();
     } finally { sql.close(); }

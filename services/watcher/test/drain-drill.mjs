@@ -53,7 +53,7 @@ try {
   first.child.kill("SIGTERM"); await delay(150); assert.equal(first.child.exitCode, null, "watcher exited before active delivery drained");
   held(); await until(() => first.child.exitCode !== null, "watcher did not finish draining"); assert.equal(first.child.exitCode, 0, first.output);
   const db = WatcherState.openExisting(path, key, scope, stateId);
-  assert.equal(db.snapshot().cursor, signature); assert.equal(db.count(), 0); assert.equal(db.delivery(), undefined); db.close();
+  assert.equal(db.snapshot().cursor, signature); assert.equal(db.count(), 0); assert.equal(db.undelivered(), 0); db.close();
   const restarted = await start(rpcUrl, receiverUrl, stateId);
   await until(async () => { try { return (await fetch(`${restarted.url}/ready`)).status === 200; } catch { return false; } }, "restarted watcher never became ready");
   assert.equal(transactionReads, 1); assert.equal(deliveries, 1, "restart redelivered an acknowledged alert"); restarted.child.kill("SIGTERM");

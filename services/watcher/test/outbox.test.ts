@@ -17,8 +17,8 @@ describe("durable notification delivery", () => {
     const w = setup(), db = w.open(); db.begin(1); db.page(undefined, [info("B"), info("A")], 1000);
     const sql = new DatabaseSync(w.path);
     try {
-      sql.exec("UPDATE observations SET failed=1 WHERE signature='A'"); expect(() => db.oldest()).toThrow(/metadata/);
-      sql.exec("DELETE FROM observations WHERE signature='A'"); expect(() => db.oldest()).toThrow(/missing/);
+      sql.exec("UPDATE observations SET failed=1 WHERE signature='A'"); expect(() => db.next(1)).toThrow(/metadata/);
+      sql.exec("DELETE FROM observations WHERE signature='A'"); expect(() => db.next(1)).toThrow(/missing/);
       expect(db.snapshot().cursor).toBeUndefined(); expect(db.finish()).toBe(false);
     } finally { sql.close(); }
   });
@@ -32,8 +32,8 @@ describe("durable notification delivery", () => {
     const url = `http://127.0.0.1:${(receiver.address() as { port: number }).port}`, notifier = new WebhookNotifier(url);
     try {
       const first = w.watcher(undefined, notifier); await expect(first.tick()).rejects.toThrow(/delivery failed/);
-      expect(first.state.snapshot().cursor).toBeUndefined(); expect(first.state.delivery()?.next).toBe(0);
-      const saved = first.state.delivery()!.alerts[0]!.body; first.close();
+      expect(first.state.snapshot().cursor).toBe("A"); expect(first.state.undelivered()).toBe(1); // Progress and its alert are saved together.
+      const saved = first.state.outbox()[0]!.body; first.close();
       w.chain.getTransaction.mockRejectedValue(new Error("RPC cannot reconstruct old delivery"));
       const restarted = w.watcher(undefined, notifier); await restarted.tick();
       expect(received).toHaveLength(2); expect(received[1]).toEqual(received[0]);
@@ -50,25 +50,25 @@ describe("durable notification delivery", () => {
       import { readFileSync } from 'node:fs'; import { WatcherState } from ${JSON.stringify(module)};
       const f = JSON.parse(readFileSync(process.argv[1])); const db = new WatcherState(f.path, Buffer.from(f.key,'hex'), f.scope);
       db.begin(1); db.page(undefined,[{signature:'A',slot:1,err:null}],1000);
-      const d=db.prepare(db.oldest(),[[f.pocket,'100']],[{subject:'first',body:{pocket:f.pocket}},{subject:'second',body:{pocket:f.pocket}}]);
-      db.acknowledge(d.alerts[0].body.eventId); process.exit(23);
+      db.record([{observation:db.next(1)[0],pending:[[f.pocket,'100']],alerts:[{subject:'first',body:{pocket:f.pocket}},{subject:'second',body:{pocket:f.pocket}}]}]);
+      db.acknowledge(db.outbox()[0]); process.exit(23);
     `, fixture], { timeout: 5000, encoding: "utf8" });
     expect(child.status, child.stderr).toBe(23); expect(() => w.open()).toThrow(/owned/);
-    w.advance(120_000); const db = w.open(), remaining = db.delivery()!.alerts[1]!;
+    w.advance(120_000); const db = w.open(), [remaining] = db.outbox(); w.chain.getSignaturesForAddress.mockResolvedValue([info("A")]);
     const notify = vi.fn(async () => {}), watcher = w.watcher(db, { notify }); await watcher.tick();
-    expect(notify).toHaveBeenCalledExactlyOnceWith(remaining.subject, remaining.body); expect(w.chain.getTransaction).not.toHaveBeenCalled();
-    expect(db.snapshot().cursor).toBe("A"); expect(db.delivery()).toBeUndefined(); expect(watcher.pending.size).toBe(1);
+    expect(notify).toHaveBeenCalledExactlyOnceWith("second", remaining!.body); expect(w.chain.getTransaction).not.toHaveBeenCalled();
+    expect(db.snapshot().cursor).toBe("A"); expect(db.undelivered()).toBe(0); expect(watcher.pending.size).toBe(1);
   });
   it("fences stale acknowledgments and authenticates encrypted records against receiver scope", () => {
     const w = setup(), old = w.open(); old.begin(1); old.page(undefined, [info("A")], 1000);
-    const delivery = old.prepare(old.oldest()!, [], [{ subject: "first", body: {} }]);
-    w.advance(90_001); const replacement = w.open(); expect(() => old.acknowledge(String(delivery.alerts[0]!.body.eventId))).toThrow(/ownership/);
+    old.record([{ observation: old.next(1)[0]!, pending: [], alerts: [{ subject: "first", body: {} }] }]); const [alert] = old.outbox();
+    w.advance(90_001); const replacement = w.open(); expect(() => old.acknowledge(alert!)).toThrow(/ownership/);
     const otherPath = join(w.directory, "other.sqlite"), other = w.open({ ...w.scope, receiver: "other" }, otherPath);
-    other.begin(1); other.page(undefined, [info("A")], 1000); other.prepare(other.oldest()!, [], [{ subject: "other", body: {} }]);
+    other.begin(1); other.page(undefined, [info("A")], 1000); other.record([{ observation: other.next(1)[0]!, pending: [], alerts: [{ subject: "other", body: {} }] }]);
     const a = new DatabaseSync(w.path), b = new DatabaseSync(otherPath);
-    try { b.prepare("UPDATE state SET data=? WHERE name='delivery'").run(a.prepare("SELECT data FROM state WHERE name='delivery'").get()!.data!); }
+    try { b.prepare("UPDATE outbox SET data=?").run(a.prepare("SELECT data FROM outbox").get()!.data!); }
     finally { a.close(); b.close(); }
-    expect(() => other.delivery()).toThrow(); replacement.acknowledge(String(delivery.alerts[0]!.body.eventId)); replacement.complete("A");
+    expect(() => other.outbox()).toThrow(); replacement.acknowledge(alert!); expect(replacement.undelivered()).toBe(0);
   });
   it("refuses capacity overflow atomically and keeps readiness false on stale head and drain", async () => {
     const w = setup(), db = w.open(w.scope, w.path, 1);

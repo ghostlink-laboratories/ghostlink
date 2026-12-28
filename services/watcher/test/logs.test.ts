@@ -49,8 +49,9 @@ describe("pocket transactions with a cut log", () => {
     const other = Keypair.generate().publicKey, intent = { nonce: 1n, inMint: payer, inMax: 5n, outMint: other, outMin: 1n, deadlineSlot: 9n, policyHash: new Uint8Array(32) };
     const w = setup([propose(pocket), executeChangeIx(payer, pocket), fillEndIx({ solver: payer, pocket: other, pocketOut: payer, intent })], [...proposalLogs, "Log truncated"]);
     const watcher = w.start(); await watcher.tick();
-    expect(w.alerts.map(a => a.subject)).toEqual([expect.stringContaining("proposed"), expect.stringContaining("executed"), expect.stringContaining("unknown value")]);
-    expect(w.alerts[2]!.body).toMatchObject({ pocket: other.toBase58(), inMint: payer.toBase58(), inMax: "5" }); expect(watcher.pending.size).toBe(0);
+    const about = (key: string) => w.alerts.filter(a => a.body.pocket === key);
+    expect(about(address).map(a => a.subject)).toEqual([expect.stringContaining("proposed"), expect.stringContaining("executed")]);
+    expect(about(other.toBase58())).toEqual([{ subject: expect.stringContaining("unknown value"), body: expect.objectContaining({ inMint: payer.toBase58(), inMax: "5" }) }]); expect(watcher.pending.size).toBe(0);
     expect(w.chain.getAccountInfoAndContext).not.toHaveBeenCalled();
   });
   it("keeps the transaction queued while the pocket account cannot be read", async () => {

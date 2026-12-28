@@ -88,17 +88,17 @@ it("refuses a deleted cumulative spending record instead of treating prior spend
   expect(check.prepare("SELECT * FROM spending").all()).toHaveLength(0); check.close();
 });
 
-it("preserves the delivery checkpoint and refuses a wrong pin before claiming ownership", async () => {
+it("preserves undelivered alerts and refuses a wrong pin before claiming ownership", async () => {
   const w = await fixture(), scope = { ...w.stateScope, payer: null }, state = new WatcherState(w.path, w.key, scope);
   const stateId = state.instanceId!;
   state.begin(10); state.page(undefined, [{ signature: "A", slot: 1, err: null, memo: null, blockTime: null }], 1000);
-  const delivery = state.prepare(state.oldest()!, [], [{ subject: "first", body: {} }, { subject: "second", body: {} }]);
-  state.acknowledge(String(delivery.alerts[0]!.body.eventId)); state.close();
+  state.record([{ observation: state.next(1)[0]!, pending: [], alerts: [{ subject: "first", body: {} }, { subject: "second", body: {} }] }]);
+  const [first, second] = state.outbox(); state.acknowledge(first!); state.close();
   expect(() => WatcherState.openExisting(w.path, w.key, scope, "ff".repeat(32))).toThrow(/identity/);
   const inspect = new DatabaseSync(w.path, { readOnly: true });
   expect(inspect.prepare("SELECT name FROM state WHERE name='lease'").all()).toHaveLength(0); inspect.close();
   const opened = WatcherState.openExisting(w.path, w.key, scope, stateId);
-  expect(opened.delivery()).toEqual({ ...delivery, next: 1 }); expect(opened.snapshot().cursor).toBeUndefined(); opened.close();
+  expect(opened.outbox()).toEqual([second]); expect(opened.snapshot().cursor).toBe("A"); opened.close();
   expect((await w.start({ GHOSTLINK_WATCHER_KEYPAIR: "", WATCHER_STATE_ID: "ff".repeat(32) })).code).toBe(1);
   expect((await w.start({ GHOSTLINK_WATCHER_KEYPAIR: "", WATCHER_STATE_ID: "" })).code).toBe(1);
   const otherPath = join(w.dir, "other.sqlite"), other = new WatcherState(otherPath, w.key, scope); other.close();
@@ -108,8 +108,8 @@ it("preserves the delivery checkpoint and refuses a wrong pin before claiming ow
 
 it("refuses deleted observation markers, checkpoint records and schema without recreating them", async () => {
   const w = await fixture(), scope = { ...w.stateScope, payer: null };
-  for (const [name, sql] of Object.entries({ snapshot: "DELETE FROM state WHERE name='snapshot'", through: "DELETE FROM state WHERE name='through'",
-    identity: "DELETE FROM metadata WHERE name='watcher-instance-v1'", schema: "DROP TABLE observations" })) {
+  for (const [name, sql] of Object.entries({ progress: "DELETE FROM state WHERE name='progress'", through: "DELETE FROM state WHERE name='through'",
+    identity: "DELETE FROM metadata WHERE name='watcher-instance-v1'", schema: "DROP TABLE observations", outbox: "DROP TABLE outbox" })) {
     const path = join(w.dir, name + ".sqlite"), state = new WatcherState(path, w.key, scope), id = state.instanceId!; state.close();
     const changed = new DatabaseSync(path); changed.exec(sql); changed.close();
     expect(() => WatcherState.openExisting(path, w.key, scope, id)).toThrow();
@@ -117,7 +117,8 @@ it("refuses deleted observation markers, checkpoint records and schema without r
     expect(result.code).toBe(1);
     const check = new DatabaseSync(path, { readOnly: true });
     expect(check.prepare("SELECT name FROM state WHERE name='lease'").all()).toHaveLength(0);
-    const count = name === "schema" ? check.prepare("SELECT name FROM sqlite_master WHERE name='observations'").all().length :
+    const table = name === "schema" ? "observations" : name;
+    const count = ["schema", "outbox"].includes(name) ? check.prepare("SELECT name FROM sqlite_master WHERE name=?").all(table).length :
       name === "identity" ? check.prepare("SELECT name FROM metadata WHERE name='watcher-instance-v1'").all().length :
       check.prepare("SELECT name FROM state WHERE name=?").all(name).length;
     expect(count).toBe(0); check.close();

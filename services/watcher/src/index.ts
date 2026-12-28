@@ -11,8 +11,9 @@
  * change applied (the instruction is permissionless; authorization
  * happened at propose time).
  *
- * A transaction counts as handled only once every notification for it
- * was delivered; a webhook outage means retrying, never forgetting.
+ * Every alert is saved with the progress that produced it and is retried
+ * until the receiver accepts it. An outage means retrying, never forgetting,
+ * and an alert that is refused holds back only later alerts for its own pocket.
  *
  * Environment:
  *   RPC_URL (default http://127.0.0.1:8899)
@@ -44,7 +45,7 @@ import {
 } from "@ghostlink/service-kit/startup";
 import { CrankJournal } from "./journal.js";
 import { DurableCranker } from "./crank.js";
-import { WatcherState } from "./state.js";
+import { OUTBOX_CAPACITY, WatcherState, type QueuedAlert, type Step } from "./state.js";
 import { observeTransaction, type PocketObservation } from "./logs.js";
 export { CrankJournal, DurableCranker, WatcherState };
 
@@ -170,11 +171,25 @@ export class PendingChanges {
   }
 }
 
-interface WatcherLimits { maximumPages?: number; maximumTransactions?: number; maximumDeliveries?: number; maximumTickMs?: number; pageSize?: number }
+interface WatcherLimits {
+  maximumPages?: number; maximumTransactions?: number; maximumDeliveries?: number; maximumTickMs?: number; pageSize?: number;
+  /** Transactions read from the RPC at the same time. */
+  fetchConcurrency?: number;
+}
 export interface WatcherOptions extends WatcherLimits {
   /** Operator-supplied events for transactions no provider returns whole (`parseLogOverrides`). */
   logOverrides?: ReadonlyMap<string, GhostLinkEvent[]>;
 }
+/** Pockets whose alerts are sent at the same time. */
+const DELIVERY_WORKERS = 8;
+/** An alert waits 5 s after its first failure, then twice as long each time, up to 5 minutes. */
+const retryDelay = (failures: number) => Math.min(5000 * 2 ** (failures - 1), 300_000);
+/** An alert older than this makes the service unready, so its operator learns that an owner was not told. */
+const OVERDUE_MS = 300_000;
+export class UndeliveredAlertsError extends Error {
+  constructor(readonly count: number) { super(`notification delivery failed for ${count} alert${count === 1 ? "" : "s"}; saved for retry`); this.name = "UndeliveredAlertsError"; }
+}
+
 export class Watcher {
   private busy = false;
   private stopping = false;
@@ -183,15 +198,19 @@ export class Watcher {
   readonly pending = new PendingChanges();
   readonly state: WatcherState;
   readonly status = { lastSuccessAt: null as string | null, lastHeadAdvancedAt: null as string | null,
-    lastError: null as string | null, catchingUp: true, pendingTransactions: 0, appliedThroughSlot: 0 };
+    lastError: null as string | null, catchingUp: true, pendingTransactions: 0, appliedThroughSlot: 0,
+    undeliveredAlerts: 0, oldestUndeliveredAt: null as string | null };
+  /** Failed attempts per `eventId`. Kept in memory only, so a restart tries every saved alert at once. */
+  private readonly retries = new Map<string, { failures: number; at: number }>();
+  private parallel: number;
   private readonly limits: Required<WatcherLimits>;
   private readonly logOverrides: ReadonlyMap<string, GhostLinkEvent[]>;
   constructor(private readonly connection: Connection, private readonly notifier: Notifier, private readonly largeFillUsdE6: bigint,
     cranker?: Keypair, state?: WatcherState, private readonly journal?: CrankJournal, { logOverrides, ...options }: WatcherOptions = {}) {
     this.logOverrides = logOverrides ?? new Map();
     if (largeFillUsdE6 < 0n || largeFillUsdE6 > 0xffffffffffffffffn) throw new Error("invalid watcher alert threshold");
-    this.limits = { maximumPages: 4, maximumTransactions: 32, maximumDeliveries: 32, maximumTickMs: 10_000, pageSize: 1000, ...options };
-    for (const [name, maximum] of Object.entries({ maximumPages: 100, maximumTransactions: 1000, maximumDeliveries: 256, maximumTickMs: 30_000, pageSize: 1000 })) {
+    this.limits = { maximumPages: 4, maximumTransactions: 1000, maximumDeliveries: 256, maximumTickMs: 10_000, pageSize: 1000, fetchConcurrency: 16, ...options };
+    for (const [name, maximum] of Object.entries({ maximumPages: 100, maximumTransactions: 10_000, maximumDeliveries: 1000, maximumTickMs: 30_000, pageSize: 1000, fetchConcurrency: 32 })) {
       const value = this.limits[name as keyof WatcherLimits];
       if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new Error("invalid watcher work limits");
     }
@@ -202,7 +221,8 @@ export class Watcher {
       pocketProgram: POCKET.toBase58(), payer: null, receiver: "fixture", threshold: largeFillUsdE6.toString() });
     if (this.state.scope.pocketProgram !== POCKET.toBase58() || this.state.scope.payer !== (cranker?.publicKey.toBase58() ?? null) ||
       this.state.scope.threshold !== largeFillUsdE6.toString()) throw new Error("watcher state configuration mismatch");
-    this.pending.restore(this.state.snapshot().pending);
+    this.parallel = this.limits.fetchConcurrency;
+    this.pending.restore(this.state.snapshot().pending); this.reportOutbox();
     if (cranker) this.durableCranker = new DurableCranker(connection, cranker, journal!);
   }
   get idle(): boolean { return !this.busy; }
@@ -211,18 +231,30 @@ export class Watcher {
   ready(): boolean {
     try { this.state.assertOwned(); } catch { return false; }
     const fresh = (time: string | null) => time !== null && Date.now() - Date.parse(time) >= 0 && Date.now() - Date.parse(time) < 30_000;
+    const oldest = this.status.oldestUndeliveredAt;
+    if (oldest !== null && Date.now() - Date.parse(oldest) >= OVERDUE_MS) return false;
     return !this.stopping && !this.status.catchingUp && this.status.lastError === null && fresh(this.status.lastSuccessAt) && fresh(this.status.lastHeadAdvancedAt);
   }
   async tick(): Promise<void> {
     if (this.busy || this.stopping) return;
     this.busy = true;
-    const deadline = Date.now() + this.limits.maximumTickMs, available = () => !this.stopping && Date.now() < deadline;
-    let delivered = 0, processed = 0;
+    // Reading, sending and cranking each get their own time, so a long history cannot hold back saved alerts.
+    const budget = () => { const deadline = Date.now() + this.limits.maximumTickMs; return () => !this.stopping && Date.now() < deadline; };
+    let complete = false, undelivered = 0;
+    try {
+      try { complete = await this.ingest(budget()); }
+      finally { undelivered = await this.deliver(budget()); } // Saved alerts go out even while the chain cannot be read.
+      if (complete && this.durableCranker && !this.stopping) await this.crank(budget());
+    } finally { this.busy = false; }
+    if (undelivered) throw new UndeliveredAlertsError(undelivered);
+  }
+  /** Reads the chain and saves progress together with the alerts it raises. True once the scan is finished. */
+  private async ingest(available: () => boolean): Promise<boolean> {
     try {
       this.state.renew();
       if (!this.state.scan()) {
         const head = await this.connection.getSlot("confirmed");
-        if (!available()) return;
+        if (!available()) return false;
         if (head > this.head) { this.head = head; this.status.lastHeadAdvancedAt = new Date().toISOString(); }
         this.state.begin(head);
       }
@@ -231,36 +263,72 @@ export class Watcher {
         const page = await this.connection.getSignaturesForAddress(POCKET, { limit: this.limits.pageSize, before: scan.before, minContextSlot: scan.upperSlot }, "confirmed");
         this.state.page(scan.before, page, this.limits.pageSize);
       }
-      while (processed < this.limits.maximumTransactions && available()) {
-        const observation = this.state.oldest(); if (!observation) break;
-        let delivery = this.state.delivery();
-        if (!delivery) {
-          const events = observation.failed ? [] : await this.read(observation);
-          const candidate = new PendingChanges(); candidate.restore(this.state.snapshot().pending); candidate.observe(events);
-          delivery = this.state.prepare(observation, candidate.snapshot(), eventsToNotifications(events, this.largeFillUsdE6));
-        }
-        while (delivery.next < delivery.alerts.length && delivered < this.limits.maximumDeliveries && available()) {
-          const alert = delivery.alerts[delivery.next]!;
-          this.state.renew();
-          // One admitted attempt per alert per tick. Failures retry the exact durable body/ID on the next tick.
-          await this.notifier.notify(alert.subject, structuredClone(alert.body));
-          this.state.acknowledge(String(alert.body.eventId)); delivered++; delivery = this.state.delivery()!;
-        }
-        if (delivery.next < delivery.alerts.length) break;
-        this.state.complete(observation.signature); this.pending.restore(this.state.snapshot().pending); processed++;
+      let full = false;
+      for (let processed = 0; processed < this.limits.maximumTransactions && available();) {
+        if ((full = this.state.undelivered() >= OUTBOX_CAPACITY)) break;
+        const count = await this.process(Math.min(this.parallel, this.limits.maximumTransactions - processed)); if (!count) break;
+        processed += count;
       }
       const complete = this.state.finish();
       this.status.catchingUp = !complete; this.status.pendingTransactions = this.state.count(); this.status.appliedThroughSlot = this.state.through();
-      if (complete) {
-        this.status.lastSuccessAt = new Date().toISOString();
-        if (this.durableCranker && available()) await this.crank(available);
-      }
-      this.status.lastError = null;
+      if (complete) this.status.lastSuccessAt = new Date().toISOString();
+      this.status.lastError = full ? "undelivered alerts reached capacity; reading continues once the receiver accepts them" : null;
+      return complete;
     } catch (error) {
       this.status.catchingUp = true;
       this.status.lastError = error instanceof UnreadableTransactionError ? error.message : "watcher progress failed; preserving durable work";
       throw error;
-    } finally { this.busy = false; }
+    }
+  }
+  /** Reads the next transactions in parallel and saves, in order, those before the first one that failed. */
+  private async process(limit: number): Promise<number> {
+    const observations = this.state.next(limit); if (!observations.length) return 0;
+    const reads = await Promise.allSettled(observations.map(async observation => observation.failed ? [] : this.read(observation)));
+    const steps: Step[] = [], candidate = new PendingChanges(); candidate.restore(this.state.snapshot().pending);
+    let failure: PromiseRejectedResult | undefined;
+    for (const [n, read] of reads.entries()) {
+      if (read.status === "rejected") { failure = read; break; }
+      candidate.observe(read.value);
+      steps.push({ observation: observations[n]!, pending: candidate.snapshot(), alerts: eventsToNotifications(read.value, this.largeFillUsdE6) });
+    }
+    this.state.renew(); this.state.record(steps); this.pending.restore(this.state.snapshot().pending);
+    // A provider that refuses this much parallel work is asked for less next time.
+    this.parallel = failure ? Math.max(1, this.parallel >> 1) : Math.min(this.limits.fetchConcurrency, this.parallel * 2);
+    if (failure) throw failure.reason;
+    return steps.length;
+  }
+  /**
+   * One pass over the saved alerts. Alerts of one pocket go out in order; different pockets do not wait
+   * for each other. Every attempt repeats the exact saved body and `eventId`. Returns the failed attempts.
+   */
+  private async deliver(available: () => boolean): Promise<number> {
+    const queues = new Map<string, QueuedAlert[]>(), id = (alert: QueuedAlert) => String(alert.body.eventId), now = Date.now();
+    const alerts = this.state.outbox(), waiting = new Set(alerts.map(id));
+    for (const alert of alerts) { const pocket = String(alert.body.pocket); queues.set(pocket, [...queues.get(pocket) ?? [], alert]); }
+    for (const eventId of this.retries.keys()) if (!waiting.has(eventId)) this.retries.delete(eventId);
+    const retryAt = (queue: QueuedAlert[]) => this.retries.get(id(queue[0]!))?.at ?? 0;
+    const due = [...queues.values()].filter(queue => retryAt(queue) <= now).sort((a, b) => retryAt(a) - retryAt(b) || a[0]!.sequence - b[0]!.sequence);
+    let attempts = 0, failed = 0;
+    const worker = async () => {
+      for (let queue = due.shift(); queue; queue = due.shift()) for (const alert of queue) {
+        if (attempts >= this.limits.maximumDeliveries || !available()) return;
+        attempts++; this.state.renew();
+        try { await this.notifier.notify(alert.subject, structuredClone(alert.body)); }
+        catch {
+          const failures = (this.retries.get(id(alert))?.failures ?? 0) + 1;
+          this.retries.set(id(alert), { failures, at: Date.now() + retryDelay(failures) }); failed++; break;
+        }
+        this.state.acknowledge(alert); this.retries.delete(id(alert));
+      }
+    };
+    const results = await Promise.allSettled(Array.from({ length: DELIVERY_WORKERS }, worker));
+    this.reportOutbox();
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    return failed;
+  }
+  private reportOutbox(): void {
+    const alerts = this.state.outbox(); this.status.undeliveredAlerts = alerts.length;
+    this.status.oldestUndeliveredAt = alerts.length ? new Date(Math.min(...alerts.map(alert => alert.queuedAt))).toISOString() : null;
   }
   private async read(listed: { signature: string; slot: number }): Promise<PocketObservation[]> {
     const supplied = this.logOverrides.get(listed.signature);
@@ -272,6 +340,8 @@ export class Watcher {
     this.state.renew(); this.pending.restore(this.state.snapshot().pending);
     const slot = BigInt(await this.connection.getSlot("confirmed"));
     const pockets = new Set([...this.journal!.outstanding(), ...this.pending.due(slot)]);
+    // Never help execute a change whose alert has not reached the receiver.
+    for (const alert of this.state.outbox()) pockets.delete(String(alert.body.pocket));
     let admitted = 0;
     for (const pocket of pockets) {
       if (!available() || admitted++ >= this.limits.maximumTransactions) break;
@@ -280,16 +350,24 @@ export class Watcher {
       catch { console.error("watcher crank not confirmed; retaining pending change"); }
     }
   }
-  start(intervalMs = 5000): NodeJS.Timeout {
+  /** Ticks at once and then every `intervalMs`; while history remains to be read, the next tick follows directly. */
+  start(intervalMs = 5000): { stop(): void } {
     if (!Number.isSafeInteger(intervalMs) || intervalMs < 100 || intervalMs > 30_000) throw new Error("invalid watcher polling interval");
-    return setInterval(() => { void this.tick().catch(reportPollFailure); }, intervalMs);
+    let timer: NodeJS.Timeout | undefined, stopped = false;
+    const run = async () => {
+      const started = Date.now(); let backlog = false;
+      try { await this.tick(); backlog = this.status.catchingUp && this.status.lastError === null; } catch (error) { reportPollFailure(error); }
+      if (!stopped) timer = setTimeout(run, backlog ? 0 : Math.max(0, intervalMs - (Date.now() - started)));
+    };
+    timer = setTimeout(run, 0);
+    return { stop: () => { stopped = true; clearTimeout(timer); } };
   }
 }
 
 /** Provider and receiver errors can carry credentials; only our own diagnosis of a transaction is printed. */
 function reportPollFailure(error: unknown): void {
   console.error(error instanceof UnreadableTransactionError ? `watcher stopped at an unreadable transaction: ${error.message}; see "Unreadable transactions" in docs/WATCHER-OPERATIONS.md` :
-    "watcher poll failed; preserving saved progress");
+    error instanceof UndeliveredAlertsError ? `watcher ${error.message}` : "watcher poll failed; preserving saved progress");
 }
 
 function readLogOverrides(path: string | undefined): Map<string, GhostLinkEvent[]> {
@@ -347,21 +425,22 @@ async function main() {
     } finally { key.fill(0); }
     const watcher = new Watcher(rpc.connection, notifier, threshold, cranker, state, journal, {
       logOverrides: readLogOverrides(env.WATCHER_LOG_OVERRIDES_PATH),
-      maximumPages: Number(env.WATCHER_PAGES_PER_TICK ?? 4), maximumTransactions: Number(env.WATCHER_TRANSACTIONS_PER_TICK ?? 32),
-      maximumDeliveries: Number(env.WATCHER_DELIVERIES_PER_TICK ?? 32), maximumTickMs: Number(env.WATCHER_TICK_BUDGET_MS ?? 10_000),
+      maximumPages: Number(env.WATCHER_PAGES_PER_TICK ?? 4), maximumTransactions: Number(env.WATCHER_TRANSACTIONS_PER_TICK ?? 1000),
+      fetchConcurrency: Number(env.WATCHER_FETCH_CONCURRENCY ?? 16),
+      maximumDeliveries: Number(env.WATCHER_DELIVERIES_PER_TICK ?? 256), maximumTickMs: Number(env.WATCHER_TICK_BUDGET_MS ?? 10_000),
     });
     server.requestTimeout = 5000; server.headersTimeout = 5000; server.keepAliveTimeout = 1000; server.maxConnections = 64;
     server.on("request", (req, res) => {
       const route = req.method === "GET" && (req.url === "/ready" || req.url === "/health");
       const ready = watcher.ready(); res.writeHead(route ? (req.url === "/ready" && !ready ? 503 : 200) : 404, { "content-type": "application/json" });
-      res.end(JSON.stringify(route ? { ready } : { error: "not found" }));
+      res.end(JSON.stringify(route ? { ready, undeliveredAlerts: watcher.status.undeliveredAlerts, oldestUndeliveredAt: watcher.status.oldestUndeliveredAt } : { error: "not found" }));
     });
     await listen(server, port, portName);
-    const timer = watcher.start(interval);
+    const polling = watcher.start(interval);
     let stopping = false;
     const shutdown = (failed = false) => {
       if (stopping) return;
-      stopping = true; clearInterval(timer); clearInterval(lease); watcher.drain(); server.close();
+      stopping = true; polling.stop(); clearInterval(lease); watcher.drain(); server.close();
       const deadline = setTimeout(() => { server.closeAllConnections(); rpc.close(); state?.close(); journal?.close(); process.exit(1); }, 30_000); deadline.unref();
       const drain = setInterval(() => {
         if (!watcher.idle) return;
@@ -371,7 +450,6 @@ async function main() {
     };
     const lease = setInterval(() => { try { state!.renew(); } catch { shutdown(true); } }, 15_000);
     process.once("SIGTERM", () => shutdown()); process.once("SIGINT", () => shutdown());
-    void watcher.tick().catch(reportPollFailure);
     console.log(`ghostlink watcher running on :${port}`);
   } catch (error) { server.close(); rpc.close(); state?.close(); journal?.close(); throw error; }
 }

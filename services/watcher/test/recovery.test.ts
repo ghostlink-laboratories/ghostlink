@@ -37,8 +37,9 @@ describe("watcher recovery", () => {
     await watcher.tick(); expect(delivered).toEqual([]); expect(w.chain.getSignaturesForAddress).toHaveBeenCalledTimes(2);
     watcher.close(); db = w.open(); watcher = w.watcher(db, { notify }, limits);
     for (let n = 0; n < 80 && watcher.status.catchingUp; n++) { const before = delivered.length; await watcher.tick(); expect(delivered.length - before).toBeLessThanOrEqual(2); }
+    expect(w.chain.getSlot).toHaveBeenCalledOnce(); while (db.undelivered()) await watcher.tick();
     expect(watcher.status.catchingUp).toBe(false); expect(db.snapshot().cursor).toBe("S60");
-    expect(delivered).toEqual(Array.from({ length: 60 }, (_, n) => `S${n + 1}`)); expect(w.chain.getSlot).toHaveBeenCalledOnce();
+    expect(delivered).toEqual(Array.from({ length: 60 }, (_, n) => `S${n + 1}`));
   });
   it("does not alert or schedule a consistently failed transaction", async () => {
     const w = setup(), notify = vi.fn(async () => {}), db = w.open();
