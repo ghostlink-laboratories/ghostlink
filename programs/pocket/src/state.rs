@@ -27,6 +27,11 @@ pub const MAX_ORACLE_CONF_BPS: u64 = 100;
 /// whole life. A nonce below the window is treated as used.
 pub const NONCE_BITMAP_BYTES: usize = 256;
 pub const NONCE_WINDOW: u64 = (NONCE_BITMAP_BYTES * 8) as u64;
+/// How far past the window one fill may move it. Nonces come from a counter
+/// that starts at `nonce_base`, so an honest signer never gets near this;
+/// without a bound, one signed intent with a huge nonce would use up every
+/// nonce the pocket will ever have.
+pub const MAX_NONCE_AHEAD: u64 = 1 << 20;
 
 pub const SESSION_KIND_ED25519: u8 = 0;
 pub const SESSION_KIND_P256: u8 = 1;
@@ -169,6 +174,10 @@ impl PocketV3 {
         nonce_window::is_used(self.nonce_base, &self.nonce_bitmap, nonce)
     }
 
+    pub fn nonce_too_far(&self, nonce: u64) -> bool {
+        nonce_window::is_too_far(self.nonce_base, nonce)
+    }
+
     pub fn mark_nonce(&mut self, nonce: u64) {
         nonce_window::mark(&mut self.nonce_base, &mut self.nonce_bitmap, nonce)
     }
@@ -189,7 +198,7 @@ impl PocketV3 {
 /// The sliding nonce window over a fixed bitmap: bit `nonce % NONCE_WINDOW`
 /// belongs to `nonce` while `nonce_base <= nonce < nonce_base + NONCE_WINDOW`.
 pub mod nonce_window {
-    use super::{NONCE_BITMAP_BYTES, NONCE_WINDOW};
+    use super::{MAX_NONCE_AHEAD, NONCE_BITMAP_BYTES, NONCE_WINDOW};
 
     fn bit(bits: &[u8; NONCE_BITMAP_BYTES], nonce: u64) -> bool {
         let i = (nonce % NONCE_WINDOW) as usize;
@@ -214,6 +223,12 @@ pub mod nonce_window {
             return false;
         }
         bit(bits, nonce)
+    }
+
+    /// More than `MAX_NONCE_AHEAD` values past the window: refused, so no
+    /// single fill can retire the nonces a pocket still needs.
+    pub fn is_too_far(base: u64, nonce: u64) -> bool {
+        nonce >= base.saturating_add(NONCE_WINDOW + MAX_NONCE_AHEAD)
     }
 
     /// Marks `nonce` used, sliding the window forward first if needed.
@@ -271,6 +286,18 @@ pub mod nonce_window {
             for v in base..1_000_000 {
                 assert!(!is_used(base, &bits, v));
             }
+        }
+
+        #[test]
+        fn one_fill_moves_the_window_a_bounded_distance() {
+            for base in [0, 1, 5_000, u64::MAX / 2] {
+                let last = base + NONCE_WINDOW + MAX_NONCE_AHEAD - 1;
+                assert!(!is_too_far(base, base) && !is_too_far(base, last));
+                assert!(is_too_far(base, last + 1) && is_too_far(base, u64::MAX));
+            }
+            // Below the window is "used", never "too far", and the sum saturates.
+            assert!(!is_too_far(5_000, 7));
+            assert!(!is_too_far(u64::MAX - 1, u64::MAX - 1) && is_too_far(u64::MAX - 1, u64::MAX));
         }
 
         #[test]
@@ -475,4 +502,6 @@ pub enum PocketError {
     OracleNotCanonical,
     #[msg("oracle confidence interval is too wide")]
     OracleConfidence,
+    #[msg("nonce is too far ahead of the pocket's nonce window")]
+    NonceTooFar,
 }

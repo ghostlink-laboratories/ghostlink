@@ -663,10 +663,19 @@ fn nonce_window_slides() {
     let err = fill(&mut w, 5000).unwrap_err();
     assert!(err.contains("Custom(6016)") || err.contains("NonceUsed"), "{err}");
 
-    fill(&mut w, u64::MAX).expect("the last u64 nonce is valid once");
+    // One fill moves the window a bounded distance only: a nonce that would
+    // use up the pocket's remaining nonces is refused...
+    let limit = 2953 + 2048 + (1 << 20);
+    for far in [limit, u64::MAX] {
+        let err = fill(&mut w, far).unwrap_err();
+        assert!(err.contains("Custom(6050)") || err.contains("NonceTooFar"), "{err}");
+    }
+    // ...and trading goes on from the counter as before.
+    fill(&mut w, 5001).expect("the next nonce after a refused jump");
     refill(&mut w);
-    let err = fill(&mut w, u64::MAX).unwrap_err();
-    assert!(err.contains("Custom(6016)") || err.contains("NonceUsed"), "{err}");
+    fill(&mut w, limit).expect("the furthest nonce the moved window accepts");
+    refill(&mut w);
+    fill(&mut w, limit + 1).expect("and the one after it");
 }
 
 #[test]

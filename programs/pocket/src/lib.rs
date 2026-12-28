@@ -282,6 +282,7 @@ pub mod ghostlink_pocket {
         require!(clock.slot < pocket.session_expiry_slot, PocketError::SessionExpired);
         require!(clock.slot <= args.deadline_slot, PocketError::DeadlinePassed);
         require!(!pocket.nonce_used(args.nonce), PocketError::NonceUsed);
+        require!(!pocket.nonce_too_far(args.nonce), PocketError::NonceTooFar);
         require!(
             args.policy_hash == pocket.policy.hash(),
             PocketError::PolicyHashMismatch
