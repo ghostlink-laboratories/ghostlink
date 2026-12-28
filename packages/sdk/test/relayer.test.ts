@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { RelayerClient, RelayerOperationFailedError, RelayerOperationPendingError, RelayerRequestError, prepareRelayerOperation } from "../src/relayer.js";
+import {
+  RelayerClient, RelayerOperationExpiredError, RelayerOperationFailedError, RelayerOperationPendingError, RelayerRequestError, prepareRelayerOperation,
+} from "../src/relayer.js";
 import { relayerRequestDigest } from "@ghostlink/common";
 
 const id = "01".repeat(32);
@@ -125,6 +127,32 @@ describe("relayer errors and settlement", () => {
     const late = await new RelayerClient("https://relayer.test", send).settle(operation(), { timeoutMs: 20, pollMs: 5 }).catch((e: unknown) => e);
     expect(late).toBeInstanceOf(RelayerOperationPendingError);
     expect(late).toMatchObject({ code: "simulation_failed", operation: operation() });
+  });
+
+  it("ends at once when the relayer proves the packet never landed, and only then", async () => {
+    const pending = { requestIdHex: id, state: "pending", signature: "1".repeat(64) };
+    const unknown = (reason?: string) => ({ requestIdHex: id, state: "unknown", signature: "1".repeat(64), reason });
+    const answers = (post: object, get: object) => vi.fn(async (_url: unknown, init?: RequestInit) =>
+      Response.json(init?.method === "POST" ? post : get, { status: 202 }));
+    const settle = (send: typeof fetch) => new RelayerClient("https://relayer.test", send).settle(operation(), { timeoutMs: 40, pollMs: 5 }).catch((e: unknown) => e);
+    // Known on the first answer: this call sent nothing.
+    const known = answers(unknown("expired_without_landing"), {});
+    const first = await settle(known);
+    expect(first).toBeInstanceOf(RelayerOperationExpiredError);
+    expect(first).not.toBeInstanceOf(RelayerOperationPendingError);
+    expect(first).toMatchObject({ name: "RelayerOperationExpiredError", operation: operation(), receipt: unknown("expired_without_landing"), alreadyExpired: true });
+    expect(known).toHaveBeenCalledOnce();
+    // Found out while waiting.
+    const later = await settle(answers(pending, unknown("expired_without_landing")));
+    expect(later).toMatchObject({ name: "RelayerOperationExpiredError", operation: operation(), alreadyExpired: false });
+    // Without that proof it may still land, or may have landed: the operation stays pending.
+    for (const reason of [undefined, "blockhash_expired_outcome_unavailable", "rpc_or_journal_evidence_unavailable"]) {
+      for (const send of [answers(unknown(reason), unknown(reason)), answers(pending, unknown(reason))]) {
+        expect(await settle(send), reason).toBeInstanceOf(RelayerOperationPendingError);
+      }
+    }
+    // The reason counts only on an unknown receipt.
+    expect(await settle(answers({ ...pending, reason: "expired_without_landing" }, { ...pending, reason: "expired_without_landing" }))).toBeInstanceOf(RelayerOperationPendingError);
   });
 
   it("gives up on an unanswered submission without losing it, and accepts a trailing slash", async () => {

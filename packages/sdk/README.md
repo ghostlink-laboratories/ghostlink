@@ -182,6 +182,7 @@ await client.register({ identity, wallet: walletPublicKey, signMessage });
 - The registry accepts one registration per wallet and has no update. Register only an identity you can reproduce. With a `chain` reader configured, `register` refuses a wallet that is already registered and says whether it was this identity.
 - The registry checks a cluster tag in the registration message: its default build, which a local validator runs, expects `devnet`, and the `mainnet` build expects `mainnet-beta`. `register` picks the tag from the deployment (`registrationClusterTag`).
 - `register` waits until the relayer reports the transaction confirmed (see [Relayer calls](#relayer-calls)). Its request ID is the request's digest, so calling it again after a lost reply reconciles the same operation.
+- A registration that never lands expires after a minute or two. Once the relayer has proved that, `register` sends the same registration once more under a fresh request ID; the wallet is not asked again. It never does so while the first one could still land. If the second one expires too, it throws `RelayerOperationExpiredError`: nothing was registered, and you can call it again. Pass a `timeoutMs` of a few minutes to see both through in one call. After a shorter one, the next call carries on where this one stopped.
 
 ### 3. Snapshot a holding
 
@@ -326,6 +327,7 @@ await client.submitOwnerAction(await client.proveOwnerAction({ identity, witness
 - A sweep returns the complete balance of each named token account and the pocket's surplus SOL, only to the home stored on chain. At most two token accounts per request are tested to fit a transaction. Destination rules and lost-reply handling are in [owner recovery](../../docs/OWNER-RECOVERY.md).
 - With a `chain` reader, `submitOwnerAction` believes the chain, not the relayer: after a revoke it waits until the pocket has no session, after a sweep until the named accounts are empty. If the relayer says "confirmed" and the chain does not show it in time, it throws `OwnerActionUnconfirmedError`: treat the bot as still active and look again.
 - After a lost reply, call `submitOwnerAction` again with the same authorization: its request ID is the request digest, so it reconciles the same operation. Do not prove again because a response was lost; check the chain first.
+- `RelayerOperationExpiredError` is different: the action never landed, nothing changed, and that request ID is spent. Call `submitOwnerAction` again with the same authorization and a fresh `requestIdHex` (32 random bytes as hex). Prove again only if the pocket changed meanwhile, or if the proof is more than about an hour old and its root is no longer accepted.
 - The reference relayer submits home changes only. Send a policy change, `{ policy }`, with `ownerActionInstructions` in your own transaction (next section). A staged change executes once `pocketState(pocket.address).pending.executableAfterSlot` has passed; anyone may send `executeChangeInstructions(pocket.address, payer)`, and the watcher service does so automatically. A policy change cannot execute while speculative positions are open.
 
 ## Reading the chain
@@ -391,7 +393,7 @@ const proposeTransactionInstructions = toWeb3(client.ownerActionInstructions(tig
 
 ## Relayer calls
 
-`register`, `snapshot`, `openSession` and `submitOwnerAction` submit through the relayer and settle: they reconcile a pending operation, resubmitting only the same request, until it is confirmed, it fails, or `timeoutMs` passes (default 60 000; `0` submits once). Each takes `{ save, requestIdHex, timeoutMs, pollMs }`. `save(operation)` is called before anything is sent: persist the operation (encrypted) so that after a crash you finish it instead of sending another:
+`register`, `snapshot`, `openSession` and `submitOwnerAction` submit through the relayer and settle: they reconcile a pending operation, resubmitting only the same request, until it is confirmed, it fails, it is proved never to have landed, or `timeoutMs` passes (default 60 000; `0` submits once). Each takes `{ save, requestIdHex, timeoutMs, pollMs }`. `save(operation)` is called before anything is sent: persist the operation (encrypted) so that after a crash you finish it instead of sending another:
 
 ```ts
 import { RelayerClient, RelayerOperationPendingError, type PreparedRelayerOperation } from "@ghostlink/sdk";
@@ -414,6 +416,7 @@ try {
 | --- | --- | --- |
 | `RelayerRequestError` | The relayer refused (HTTP 4xx). Nothing was reserved or sent. Carries `status`, `code`, `serverMessage` and the `operation`. | Branch on `code` (table below). |
 | `RelayerOperationPendingError` | Outcome unknown: transport failure, HTTP 5xx, an invalid receipt, or the deadline passed. Carries `operation`, and `status`, `code` and `serverMessage` when the relayer answered. | Keep `error.operation`; finish it with `RelayerClient.settle`. |
+| `RelayerOperationExpiredError` | The relayer proved that the transaction never landed and never can (reason `expired_without_landing`). Nothing changed on chain. Carries `operation`, `receipt` and `alreadyExpired`, which is true when the relayer knew it on the first answer. | The request ID is spent. `register` has already tried a second one; call it again. For the others, call `snapshot` again, pass `submitOwnerAction` a fresh `requestIdHex`, or make a new authorization for `openSession`. Callers that build requests use `prepareRelayerOperation(error.operation.route, error.operation.request)`. |
 | `RelayerOperationFailedError` | The transaction landed and failed on chain. Carries `receipt`. | Resubmitting returns the same failure: fix the cause, then prepare a new operation (for a session or owner action, a new proof). |
 | `WitnessPendingError` | The leaf's root bucket has not ended. Carries `completesAfterSlot`. | Retry after that slot, or pass `wait` to `witness`. |
 | `IndexerRequestError` | The indexer answered with an error. Carries `path`, `status`, `serverMessage`. A 404 on `witness` means not registered or not snapshotted (yet). 429 and 503 were already retried. | Register or snapshot first, or wait. |

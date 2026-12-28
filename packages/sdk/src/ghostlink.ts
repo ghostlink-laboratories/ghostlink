@@ -96,6 +96,7 @@ import {
 } from "./pocket.js";
 import {
   RelayerClient,
+  RelayerOperationExpiredError,
   prepareRelayerOperation,
   type PreparedRelayerOperation,
   type SettleOptions,
@@ -504,10 +505,29 @@ export class GhostLink {
    * Returns the confirmed receipt (see `RelayOptions` for timeouts and
    * persistence; by default the request ID is the request digest, so
    * calling again after a lost reply reconciles the same operation).
+   *
+   * If the relayer proves that the transaction never landed, this sends the
+   * registration once more under a new request ID, within the same
+   * `timeoutMs`, and calls `save` for it too. When that one expires as well
+   * it throws `RelayerOperationExpiredError`: nothing was registered, and
+   * you may call again. Call again after any other error too: it continues
+   * whichever registration can still land and never starts a second one
+   * beside it.
    */
   async register(params: RegistrationParams, options: RelayOptions = {}): Promise<RelayerReceipt> {
     const request = await this.#registration(params);
-    return this.#relay("/register", request, options, relayerRequestDigest("/register", request));
+    const deadline = Date.now() + (options.timeoutMs ?? 60_000);
+    let attempt: RelayOptions = { ...options, requestIdHex: options.requestIdHex ?? relayerRequestDigest("/register", request) };
+    for (let expired = 1, retried = false; ; expired++) {
+      try { return await this.#relay("/register", request, attempt); }
+      catch (error) {
+        if (!(error instanceof RelayerOperationExpiredError) || retried || expired >= MAX_EXPIRED_REGISTRATIONS) throw error;
+        // One that had expired before this call was not sent by it, so it does not use up the retry.
+        retried = !error.alreadyExpired;
+        await this.#assertUnregistered(params.identity, params.wallet);
+        attempt = { ...attempt, requestIdHex: nextRequestId(error.operation.requestIdHex), timeoutMs: Math.max(0, deadline - Date.now()) };
+      }
+    }
   }
 
   /**
@@ -523,14 +543,19 @@ export class GhostLink {
     ];
   }
 
-  async #registration(params: RegistrationParams) {
-    const { identity, wallet, signMessage } = params;
-    if (!(wallet instanceof Uint8Array) || wallet.length !== 32) throw new Error("wallet must be a 32-byte public key");
+  /** With a chain reader: refuses a wallet the registry already holds. */
+  async #assertUnregistered(identity: DerivedIdentity, wallet: Uint8Array): Promise<void> {
     const registered = this.config.chain ? await this.registeredCommitment(wallet) : null;
     if (registered !== null) {
       throw new Error(registered === identity.commitment ? "this wallet is already registered with this identity" :
         "this wallet is already registered with a different identity; a registration can never be replaced");
     }
+  }
+
+  async #registration(params: RegistrationParams) {
+    const { identity, wallet, signMessage } = params;
+    if (!(wallet instanceof Uint8Array) || wallet.length !== 32) throw new Error("wallet must be a 32-byte public key");
+    await this.#assertUnregistered(identity, wallet);
     const { message, signature } = await buildRegistration(identity, wallet, base58(this.deployment.registryProgram),
       this.deployment.cluster, signMessage);
     if (!(signature instanceof Uint8Array) || signature.length !== 64 ||
@@ -1303,6 +1328,18 @@ function expectedClaim(claim: ProvenClaim | null | LegacyClaimFields): ProvenCla
   if (claim === null) return null;
   if ("claim" in claim) return claim.claim ? { mint: claim.mint, threshold: claim.threshold, minSlot: claim.minSlot } : null;
   return claim;
+}
+
+/** How many expired registrations one `register` call steps over, so a relayer that calls everything expired cannot keep it busy. */
+const MAX_EXPIRED_REGISTRATIONS = 20;
+
+/**
+ * The request ID that follows one that expired. Every expired ID has exactly
+ * one successor, so a later call, a reloaded page or another tab finds the
+ * registration that is still under way instead of sending another beside it.
+ */
+function nextRequestId(expiredIdHex: string): string {
+  return bytesToHex(sha256(new TextEncoder().encode(`ghostlink:relayer:next:v1\n${expiredIdHex}`)));
 }
 
 function holdingOf(params: SnapshotParams): Uint8Array {

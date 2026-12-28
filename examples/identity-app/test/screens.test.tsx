@@ -6,7 +6,9 @@ import { config, derive, pageContext, secrets, wallet } from "./context";
 
 vi.mock("react", async (original) => (await import("./hooks")).withHooks(await original()));
 
-const { HANDOFF_FAILURE_TEXT, HANDOFF_PROTOCOL, HANDOFF_VERSION, IndexerRequestError, OwnerActionUnconfirmedError } = await import("@ghostlink/sdk");
+const {
+  HANDOFF_FAILURE_TEXT, HANDOFF_PROTOCOL, HANDOFF_VERSION, IndexerRequestError, OwnerActionUnconfirmedError, RelayerOperationExpiredError, RelayerOperationPendingError,
+} = await import("@ghostlink/sdk");
 const { bytesToHex } = await import("@ghostlink/common");
 const { ed25519 } = await import("@noble/curves/ed25519");
 const { Handoff } = await import("../components/handoff");
@@ -250,5 +252,48 @@ describe("choosing a passkey", () => {
     await settle();
     expect(plain.confirmPasskey).not.toHaveBeenCalled();
     expect(register).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("registering", () => {
+  async function press(error?: Error) {
+    const register = vi.fn(async (_params: unknown, _options?: { timeoutMs?: number }) => { if (error) throw error; });
+    const page = pageContext({ identity: await derive(), registered: null,
+      client: vi.fn(async () => ({ witness: async () => { throw new IndexerRequestError("/registry", 404, ""); }, register }) as never) });
+    mount(page);
+    render(Registration);
+    await settle();
+    button(render(Registration), "Register this identity").props.onClick!();
+    await settle();
+    return { page, register, screen: flat(render(Registration)) };
+  }
+  const operation = { route: "/register", requestIdHex: "ab".repeat(32), request: { walletPubkey: wallet.address } } as never;
+  const receipt = { requestIdHex: "ab".repeat(32), state: "unknown", reason: "expired_without_landing" } as never;
+
+  it("waits long enough for a lost registration to be sent again", async () => {
+    const { page, register, screen } = await press();
+    expect(register.mock.calls[0]![1]!.timeoutMs).toBeGreaterThanOrEqual(180_000);
+    expect(page.errors).toEqual([]);
+    expect(screen).toContain("Registered. It can be used within a minute.");
+  });
+
+  it("says in plain words that nothing was registered, or that it is still under way", async () => {
+    for (const [error, text] of [
+      [new RelayerOperationExpiredError(operation, receipt, false), "The registration did not go through, and nothing was registered. Try again in a moment."],
+      [new RelayerOperationPendingError(operation), "The registration was sent but is not confirmed yet. Press “Register this identity” again to keep waiting for it."],
+    ] as const) {
+      const { page } = await press(error);
+      expect(page.errors).toEqual([text]);
+      expect(page.setRegistered).not.toHaveBeenCalled();
+    }
+  });
+
+  it("counts one that landed after the page stopped waiting as registered, and another identity's as an error", async () => {
+    const late = await press(new Error("this wallet is already registered with this identity"));
+    expect(late.page.errors).toEqual([]);
+    expect(late.screen).toContain("Registered. It can be used within a minute.");
+    const other = await press(new Error("this wallet is already registered with a different identity; a registration can never be replaced"));
+    expect(other.page.errors).toEqual([expect.stringContaining("a different identity")]);
+    expect(other.page.setRegistered).not.toHaveBeenCalled();
   });
 });

@@ -26,6 +26,7 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - `verifyLogin` accepts your deployment manifest (`deployment`) and says when the verifying key is not that deployment's. The Next.js starter takes both from `GHOSTLINK_DEPLOYMENT` and `LOGIN_VERIFYING_KEY`.
 - `client.witness` accepts paths from `client.localWitness` (`registry`, `census`), so the indexer need not be asked for a particular wallet.
 - `client.registeredCommitment(wallet)` reads which identity a wallet registered.
+- `RelayerOperationExpiredError` in `@ghostlink/sdk`: the relayer proved that the operation never landed, so nothing changed on chain. `settle` throws it as soon as it knows, instead of waiting for the deadline and throwing `RelayerOperationPendingError`.
 - `policyCanTrade` and `assertPolicyCanTrade`, `formatTokenAmount` and `mintDecimals` in `@ghostlink/common`.
 - **The reference identity app offers a passkey as a second factor** before the wallet registers, with a plain warning about losing it. It cannot be added later.
 - The identity app has tests for its screens, its settings and what it tells a site when a sign-in fails.
@@ -79,6 +80,7 @@ Also changed:
 - An alert that the receiver refuses no longer holds back other alerts. It is retried with growing delays. When 10,000 alerts are waiting, the oldest one refused for at least 24 hours is written to the log in full and given up, so that it cannot stop the watcher for every pocket.
 - The watcher sends a dropped timelock transaction again and replaces an expired one. It used to wait for a finalized answer at a slot that was only processed.
 - A sign-in no longer fails because the indexer was checking its history for a moment.
+- A registration that never landed could not be tried again for a day. `register` now sends it once more under a new request ID, and never while the first one could still land. The identity app says in plain words whether nothing was registered or the registration is still under way.
 - `settle` keeps a sent operation after any later failure, so it can be continued instead of sent again.
 - The freshness bound in the examples no longer goes below zero on a new validator (`slotsAgo`).
 - The identity app keeps "registered", "revoked" and "swept" messages on screen, and shows amounts in whole tokens when it knows the decimals.

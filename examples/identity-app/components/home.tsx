@@ -5,7 +5,9 @@
  * any site (revoke its session, sweep its funds home).
  */
 import { useEffect, useState } from "react";
-import { IndexerRequestError, WitnessPendingError, webDomainStore } from "@ghostlink/sdk";
+import {
+  IndexerRequestError, RelayerOperationExpiredError, RelayerOperationPendingError, WitnessPendingError, webDomainStore,
+} from "@ghostlink/sdk";
 import { pk, toBase58 } from "@ghostlink/common";
 import { NATIVE_MINT, snapshotFor } from "../lib/approve";
 import { lookupPocket, ownerActionThenLook, type PocketView } from "../lib/owner";
@@ -14,6 +16,18 @@ import { useIdentity } from "./identity";
 import { Button, Frame, PASSKEY_WARNING, WalletPanel } from "./ui";
 
 const VISITED = "identity-app:visited-origins";
+
+/** Long enough for a registration that never lands to expire, which takes a minute or two, and for the one sent in its place. */
+const REGISTER_TIMEOUT_MS = 240_000;
+
+/** What the user reads when a registration did not finish. */
+function registrationProblem(error: unknown): unknown {
+  if (error instanceof RelayerOperationExpiredError) return new Error("The registration did not go through, and nothing was registered. Try again in a moment.");
+  if (error instanceof RelayerOperationPendingError) {
+    return new Error("The registration was sent but is not confirmed yet. Press “Register this identity” again to keep waiting for it.");
+  }
+  return error;
+}
 
 export function Home() {
   const { config, wallet, identity } = useIdentity();
@@ -54,7 +68,12 @@ export function Registration() {
       throw new Error("The passkey gave another answer than before, so it could not open this identity again. Nothing was registered.");
     }
     const gl = await client();
-    await gl.register({ identity: identity!, wallet: wallet!.publicKey, signMessage: wallet!.signer.signMessage });
+    try {
+      await gl.register({ identity: identity!, wallet: wallet!.publicKey, signMessage: wallet!.signer.signMessage }, { timeoutMs: REGISTER_TIMEOUT_MS });
+    } catch (e) {
+      // One sent earlier landed after this page stopped waiting for it.
+      if (!/already registered with this identity/.test(e instanceof Error ? e.message : "")) throw registrationProblem(e);
+    }
     setRegistered(identity!.commitment);
     setStatus("Registered. It can be used within a minute.");
   });

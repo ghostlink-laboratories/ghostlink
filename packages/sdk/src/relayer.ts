@@ -106,6 +106,27 @@ export class RelayerOperationFailedError extends Error {
   }
 }
 
+/**
+ * The relayer proved that this operation never landed and never can: its
+ * transaction expired, and the finalized chain does not hold it. Nothing
+ * changed on chain, so the same request may be sent again, but only under a
+ * new request ID (`prepareRelayerOperation(operation.route, operation.request)`):
+ * this one is spent, and asking for it again returns this same answer.
+ */
+export class RelayerOperationExpiredError extends Error {
+  /**
+   * `alreadyExpired`: the relayer knew it on the first answer, so this call sent nothing.
+   * False when the operation expired while this call was waiting for it.
+   */
+  constructor(readonly operation: PreparedRelayerOperation, readonly receipt: RelayerReceipt, readonly alreadyExpired: boolean) {
+    super("Relayer operation expired without landing: nothing changed on chain; send the request again under a new request ID");
+    this.name = "RelayerOperationExpiredError";
+  }
+}
+
+/** The one `unknown` receipt that is final. Any other reason means the packet may still land, or may have landed. */
+const neverLanded = (receipt: RelayerReceipt) => receipt.state === "unknown" && receipt.reason === "expired_without_landing";
+
 export interface SettleOptions {
   /**
    * How long to keep reconciling a pending operation, in milliseconds.
@@ -166,7 +187,8 @@ export class RelayerClient {
    * Submits the operation and reconciles it until it is confirmed or
    * finalized, it fails, or `timeoutMs` passes. Returns the confirmed
    * receipt. Throws `RelayerOperationFailedError` for a final on-chain
-   * failure, `RelayerRequestError` when the relayer refuses the first send,
+   * failure, `RelayerOperationExpiredError` when the relayer proved that it
+   * never landed, `RelayerRequestError` when the relayer refuses the first send,
    * and `RelayerOperationPendingError` (keep `error.operation`, call
    * `settle` again later) when the deadline passes first. After the first
    * send, a lost, refused or "not found" status check leaves the outcome
@@ -180,7 +202,9 @@ export class RelayerClient {
     const saved = JSON.parse(JSON.stringify(operation)) as PreparedRelayerOperation;
     let receipt = await this.submit(saved);
     let failure: RelayerHttpFailure | undefined;
+    if (neverLanded(receipt)) throw new RelayerOperationExpiredError(saved, receipt, true);
     while (!["confirmed", "finalized", "failed"].includes(receipt.state)) {
+      if (neverLanded(receipt)) throw new RelayerOperationExpiredError(saved, receipt, false);
       if (Date.now() >= deadline) throw new RelayerOperationPendingError(saved, receipt, failure);
       await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
       try {
