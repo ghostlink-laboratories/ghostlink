@@ -695,15 +695,18 @@ async function main() {
   }
 
   // Exercise ingestion after trading too: an old Filled decoder used to silently drop current program events.
+  const target = await connection.getSlot("confirmed");
   if (finalizedIndexer) {
-    const target = await connection.getSlot("confirmed"), deadline = Date.now() + 60_000;
+    const deadline = Date.now() + 60_000;
     while (await connection.getSlot("finalized") < target) {
       if (Date.now() > deadline) throw new Error("recovery history did not finalize for indexer verification");
       await new Promise(resolve => setTimeout(resolve, 500));
     }
   }
-  for (let tick = 0; tick < 100; tick++) { await poller.tick(); if (!poller.status.catchingUp) break; }
-  if (poller.status.catchingUp || !store.activity.some(item => item.pocket === pocket.toBase58() && item.kind === "Filled" &&
+  // A scan that was under way before the trade ends without it, so wait for one that reaches this slot.
+  const behind = () => poller.status.catchingUp || poller.status.appliedThroughSlot < target;
+  for (let tick = 0; tick < 200 && behind(); tick++) await poller.tick();
+  if (behind() || !store.activity.some(item => item.pocket === pocket.toBase58() && item.kind === "Filled" &&
       ["0", "1", "2"].includes(item.detail.mode ?? "") && /^[0-9]+$/.test(item.detail.releasedCostUsdE6 ?? "")) ||
       store.pockets.get(pocket.toBase58())?.sweptHomeTo !== wallet.publicKey.toBase58()) {
     throw new Error("indexer did not retain actual trade mode/cost and owner recovery history");
