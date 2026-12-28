@@ -24,7 +24,7 @@ A legacy `CLUSTER` label that differs from the manifest's cluster is refused. An
 Before returning a transaction it:
 
 1. Requires cached readiness and verifies the approved chain again.
-2. Fetches the pocket, mint and canonical token accounts in one confirmed contextual snapshot (only the pocket for a native SOL deposit).
+2. Fetches the pocket, mint and canonical token accounts in one confirmed contextual snapshot (only the pocket for a native SOL deposit). The request asks for no more bytes than a pocket holds, so naming a very large account as the mint is a plain 400.
 3. Fully decodes the current PocketV3 layout, program owner, app ID and derived address; prefunded system addresses and truncated/unsupported pockets are refused.
 4. For tokens, requires an initialized classic SPL mint and a matching initialized, unfrozen source account with enough units. An existing destination must match the pocket/mint, be unfrozen, have no delegate and have no outside close authority. A missing or empty system-owned canonical destination can be created idempotently. Token-2022 is refused.
 5. Obtains a blockhash at least as recent as the account context and rechecks freshness before returning unsigned bytes. A process-wide context floor prevents concurrent requests from accepting older evidence after newer evidence was observed.
@@ -37,7 +37,7 @@ State can change between construction and wallet execution. Clients must indepen
 
 `GET /health` is diagnostic liveness. `GET /ready` returns 200 only when cached chain, freshness, progress, admission and capacity checks pass, otherwise 503. HTTP health/metadata polls do not trigger RPC calls. A background probe runs every two seconds, requires two advancing confirmed head samples, expires evidence after ten seconds and refuses a head that has not advanced within fifteen seconds. A probe times out after seven seconds; a still-running transport retains its probe slot until settlement, and late success cannot restore readiness.
 
-The shared HTTP router bounds bodies, active handlers and connections. Deposit preparation has its own concurrency limit plus a 30-per-minute IP quota. These are per-process controls, not a distributed quota or a throughput guarantee. GET metadata remains available during refusal, with `disabled: true`.
+The shared HTTP router bounds bodies, active handlers and connections. A body must arrive within 10 seconds, one client can have at most 8 unfinished bodies, and one address at most 64 connections (not applied with `TRUST_PROXY=1`: limit connections per client at the proxy). `/health` and `/ready` are answered whatever the load. Deposit preparation has its own concurrency limit plus a 30-per-minute quota per IPv4 address or IPv6 `/64`. These are per-process controls, not a distributed quota or a throughput guarantee. GET metadata remains available during refusal, with `disabled: true`.
 
 The private `/metrics` listener exposes fixed readiness labels, active/accepted/rejected/completed preparation counts and bounded provider indices. It includes no wallet/pocket identifiers, signatures, URLs, tokens or key paths. Completion means the handler finished; it does not mean a deposit settled. Configure actual monitoring and alerts separately.
 

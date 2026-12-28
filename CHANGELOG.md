@@ -21,6 +21,28 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 ### Security
 
 - `scripts/selfhost.sh` no longer puts RPC URLs, webhook secrets or other settings on command lines, where other users of the machine could read them. If other people use your server, stop and start the services with this version and replace the RPC key and webhook secrets.
+- **The relayer keeps part of its budget for emergencies.** By default one tenth of the daily budget and 1,000 journal records can only be used by revoke, cancel and sweep, so new pockets can no longer use up what an owner needs. Set it with `RELAYER_OWNER_RESERVE_LAMPORTS`. `/ready` reports `ownerActionsOnly` when only those still fit. With the defaults, creating pockets now needs a payer balance of 0.25 SOL plus the cost, up from 0.05 SOL.
+- Rent for home token accounts that sweeps create has its own daily limit, `RELAYER_SWEEP_RENT_BUDGET_LAMPORTS` (default 0.1 SOL).
+- The solver settles and removes finished journal records after 24 hours, once they can no longer lead to a trade.
+- The receipt reason `expired_without_landing`, the error code `duplicate_request` and the reconcile outcome `verified-expired` on the relayer.
+
+### Changed
+
+- **Sweeps** no longer pay to create a home account for an empty token account: such a source is refused, by name. The most token pairs in one sweep is 15, and a request that does not fit in one transaction is refused with the number that does.
+- **The solver no longer pays more than the input is worth by default.** The default spread in the taker's favour is now 0, and prices older than 90 seconds are refused.
+- Relayer packets that are proven never to have landed release their charge and reservation. Before, they stayed reserved for good.
+- Only one unresolved request at a time may create a given pocket or registration, so repeats of one request under new IDs reserve money once.
+- `/health` on the relayer and solver returns 503 when their journal was closed after a failed rollback.
+- Rate limits count an IPv6 `/64` as one client.
+
+### Fixed
+
+- The relayer could save and charge a transaction without sending it when the confirmed chain lagged behind the processed one, which is normal on a public cluster.
+- Very long base58 input could block a service for seconds.
+- Clients that never finish a request body could make a service answer 503 to everyone.
+- One very large account, or one false slot number from a provider, could make every RPC provider look faulty.
+- Requests that would never land could use up another wallet's relayer quota.
+- The relayer decrypted its whole journal on every probe and request.
 
 ## 0.1.0 — 2026-11-10
 

@@ -33,6 +33,8 @@ Before its first send, the solver stores the exact serialized signed transaction
 
 ## Transaction preparation
 
+A priced intent is quoted only from fresh prices. A price published more than 90 seconds ago, or posted more than 900 slots ago, is refused with 503 before a route is planned; retry the identical signed intent once a newer price is posted. The program applies its own age limits when the fill lands. By default the solver delivers no more than the input is worth.
+
 The solver composes the reviewed plan with the signature check, `fill_begin` and `fill_end` in one version-0 transaction. Lookup tables supplied by a planner are fetched independently from the trusted RPC at **finalized** commitment. Their owner, active state, extension slot and complete address mapping must match. A missing, warming, deactivated, substituted or unfinalized mapping is refused. The finalized table read can precede the confirmed authority read, but never lowers the pocket's authorization floor. Provision/finalize tables ahead of trading. The supported envelope is one solver signer, at most 64 resolved accounts and a 1,232-byte packet.
 
 The complete unsigned message is simulated to estimate compute. A second simulation checks the exact final message with its adjusted compute limit. Before signing, the solver checks the message's network fee and remaining blockhash lifetime. Missing or failed simulation, inconsistent/stale context, an expired intent, excessive compute/fees or a near-expiry blockhash abort preparation. The solver owns compute-budget instructions; planners cannot add extra signers or override those fees. Preparation snapshots mutable inputs before asynchronous RPC calls.
@@ -49,7 +51,17 @@ This composer accepts instructions from a reviewed planner; simulation alone doe
 | `expired` | History search found no signature, the blockhash is invalid after finalized expiry, and a sufficiently recent finalized Pocket account shows the nonce unused. This saved packet is never refreshed. A new strategy decision requires a new quote/intent. |
 | `unknown` | RPC, context, history, journal or expiry evidence is unavailable/inconsistent. A consumed nonce without matching signature history is not proof that this particular intent succeeded. Do not create a second trade to compensate. |
 
-Missing signature history by itself is insufficient to declare expiry. Reconciliation checks history explicitly, rejects stale contexts, distinguishes confirmed and finalized block heights, and uses the nonce bitmap only to establish non-execution after finalized expiry. An unknown or consumed nonce is retained for investigation. Restarts do not automatically clear reservations, replay all transactions or initiate new trading activity. Callers poll/resubmit the recorded intent.
+Missing signature history by itself is insufficient to declare expiry. Reconciliation checks history explicitly, rejects stale contexts, distinguishes confirmed and finalized block heights, and uses the nonce bitmap only to establish non-execution after finalized expiry. An unknown or consumed nonce is retained for investigation.
+
+The solver settles and removes old records itself. Once a minute, while it is ready, it looks at one page of up to 500 records. It looks up the outcome of at most 10 packets that nobody has asked about for a minute (an hour for `unknown` ones), then deletes records that have not changed for 24 hours and can no longer lead to a trade:
+
+- **Finalized**: the pocket refuses that nonce from then on.
+- **Failed at finalized commitment, or `expired`**: the nonce is still unused, so the record stays until a finalized slot is past the intent's own `deadlineSlot`. After that the program refuses the intent.
+- **`preparing` without a saved packet**: nothing was ever sent.
+
+`unknown` records are never deleted. A failed or expired record written before this version has no saved deadline and also stays. After removal, `GET /intents/:intentHashHex` returns 404 and the same signed intent is refused as not authorized (or, if it was never sent, prepared as new). The pocket's authorization floor is kept. Callers must keep their own result: a 404 is not proof that a trade never happened. This pass never signs or sends anything.
+
+Restarts do not automatically clear reservations, replay all transactions or initiate new trading activity. Callers poll/resubmit the recorded intent.
 
 RPC send/confirmation exceptions preserve the locally computed signature. A returned RPC signature that disagrees with the signed packet is reported as unknown. Confirmation waits and individual coordinator operations are bounded; operators must also configure transport-level cancellation/timeouts, RPC health/failover and end-to-end latency limits. Unknown outcomes must remain visible during outages.
 
