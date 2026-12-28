@@ -32,8 +32,9 @@ describe("SDK instructions match the services' on-chain-tested builders", async 
   const kitProof = { proofA: proof.a, proofB: proof.b, proofC: proof.c, registryRoot: fieldToBytes32(registryRoot) };
   const authorization = (action: OwnerAuthorization["action"], extra: Partial<OwnerAuthorization> = {}): OwnerAuthorization =>
     ({ action, pocket: pocket.toBytes(), appId: 1n, ownerActionNonce: 0n, registryRoot, proof, ...extra });
-  const policy: Policy = { ...conservativePolicy(), allowedOutMints: [bytes(32, 4)],
-    oracleFeeds: [{ mint: bytes(32, 4), feedId: bytes(32, 5), decimals: 6 }],
+  const oracleFeeds = [{ mint: bytes(32, 4), feedId: bytes(32, 5), decimals: 6 }];
+  const policy: Policy = { ...conservativePolicy({ oracleFeeds: [...oracleFeeds, { mint: bytes(32, 7), feedId: bytes(32, 8), decimals: 6 }] }),
+    allowedOutMints: [bytes(32, 4)], oracleFeeds,
     speculative: { dailyBuyCapUsdE6: 3n, maxCostExposureUsdE6: 2n, maxPositions: 1, baseMints: [bytes(32, 4)] } };
 
   it("registration and snapshot", async () => {

@@ -14,6 +14,9 @@ import { conservativePolicy } from "@ghostlink/common";
 import { readFileSync, readdirSync } from "node:fs";
 import { buildServer, relayerErrorCode, type RelayerDeps } from "../src/server.js";
 
+/** The policies below need price feeds to be able to trade. */
+const FEEDS = [1, 2].map(b => ({ mint: new Uint8Array(32).fill(b), feedId: new Uint8Array(32).fill(b + 2), decimals: 6 }));
+
 const payer = Keypair.generate();
 const genesisHash = Keypair.generate().publicKey.toBase58();
 /** The census config account: discriminator, fee u64, bump. */
@@ -81,7 +84,7 @@ const ownerAction = (action: string, extra: object = {}) => ({ action, pocket: K
 function sweepable(connection: ReturnType<typeof rpc>) {
   const home = Keypair.generate().publicKey, appId = randomBytes(32), pocket = pocketPda(appId), accounts = new Map<string, unknown>();
   const account = (owner: PublicKey, data: Buffer) => ({ owner, data, executable: false, lamports: 2_039_280 });
-  accounts.set(pocket.toBase58(), account(POCKET, encodePocketAccount({ appId, home, policy: conservativePolicy(), bump: 255 })));
+  accounts.set(pocket.toBase58(), account(POCKET, encodePocketAccount({ appId, home, policy: conservativePolicy({ oracleFeeds: FEEDS }), bump: 255 })));
   const token = (owner: PublicKey, mint: PublicKey, amount: bigint) => {
     const data = Buffer.alloc(165); mint.toBuffer().copy(data); owner.toBuffer().copy(data, 32); data.writeBigUInt64LE(amount, 64); data[108] = 1;
     return account(TOKEN, data);

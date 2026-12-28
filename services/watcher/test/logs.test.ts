@@ -7,6 +7,9 @@ import { POCKET, REGISTRY, encodePocketAccount, eventDisc, executeChangeIx, fill
 import { info, pocket, proposalLogs, stateWorld } from "./state-fixture.js";
 import { confirmed, naming, payer, propose } from "./transaction-fixture.js";
 
+/** The policies below need price feeds to be able to trade. */
+const FEEDS = [1, 2].map(b => ({ mint: new Uint8Array(32).fill(b), feedId: new Uint8Array(32).fill(b + 2), decimals: 6 }));
+
 const clean: (() => void)[] = [];
 afterEach(() => { for (const fn of clean.reverse()) fn(); clean.length = 0; vi.restoreAllMocks(); });
 function setup(instructions: TransactionInstruction[], logs: string[] | null, signature = "A") {
@@ -18,7 +21,7 @@ function setup(instructions: TransactionInstruction[], logs: string[] | null, si
 }
 const cut = [`Program ${POCKET.toBase58()} invoke [1]`, "Log truncated"], address = pocket.toBase58();
 const account = (pending: bigint | undefined, slot = 1) => ({ context: { slot }, value: { owner: POCKET, executable: false, lamports: 1,
-  data: encodePocketAccount({ appId: randomBytes(32), home: payer, policy: conservativePolicy(), pending: pending === undefined ? undefined : { change: { home: payer }, executableAfterSlot: pending } }) } });
+  data: encodePocketAccount({ appId: randomBytes(32), home: payer, policy: conservativePolicy({ oracleFeeds: FEEDS }), pending: pending === undefined ? undefined : { change: { home: payer }, executableAfterSlot: pending } }) } });
 
 describe("transactions the watcher skips", () => {
   it.each([[["Log truncated"]], [["Program log: Memo (len 13): \"log truncated\""]], [null], [["x".repeat(70_000)]], [proposalLogs]])(

@@ -13,6 +13,9 @@ import { Watcher } from "../src/index.js";
 import { DurableCranker } from "../src/crank.js";
 import { confirmed, propose } from "./transaction-fixture.js";
 
+/** The policies below need price feeds to be able to trade. */
+const FEEDS = [1, 2].map(b => ({ mint: new Uint8Array(32).fill(b), feedId: new Uint8Array(32).fill(b + 2), decimals: 6 }));
+
 export function world(totalBudgetLamports = 20_000) {
   const directory = mkdtempSync(join(tmpdir(), "ghostlink-crank-test-")), path = join(directory, "crank.sqlite"), state = join(directory, "state.sqlite");
   const key = randomBytes(32), payer = Keypair.generate(), genesis = Keypair.generate().publicKey.toBase58(), appId = randomBytes(32);
@@ -23,7 +26,7 @@ export function world(totalBudgetLamports = 20_000) {
   const states: WatcherState[] = [];
   const open = () => { const j = new CrankJournal(path, key, scope, { maximumFeeLamports: 10_000, totalBudgetLamports }); stores.push(j); return j; };
   const account = () => {
-    const data = encodePocketAccount({ appId, domainHash: randomBytes(32), home, policy: conservativePolicy(),
+    const data = encodePocketAccount({ appId, domainHash: randomBytes(32), home, policy: conservativePolicy({ oracleFeeds: FEEDS }),
       pending: pending ? { change: { home: newHome }, executableAfterSlot: after } : undefined,
       bump: PublicKey.findProgramAddressSync([Buffer.from("pocket"), appId], POCKET)[1] });
     return { data, owner: POCKET, executable: false, lamports: 100_000_000 };

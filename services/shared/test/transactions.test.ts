@@ -10,6 +10,9 @@ import {
   UnreadableTransactionError, readListedTransaction, readTransaction, registerIx, revokeSessionIx, setSnapshotFeeIx, snapshotIx, sweepHomeIx, withdrawSnapshotFeesIx,
 } from "../src/index.js";
 
+/** The policies below need price feeds to be able to trade. */
+const FEEDS = [1, 2].map(b => ({ mint: new Uint8Array(32).fill(b), feedId: new Uint8Array(32).fill(b + 2), decimals: 6 }));
+
 const key = () => Keypair.generate().publicKey, payer = key(), blockhash = key().toBase58();
 const legacy = (instructions: TransactionInstruction[], logMessages: string[] | null = []) => ({
   transaction: { signatures: [], message: new Transaction({ feePayer: payer, recentBlockhash: blockhash }).add(...instructions).compileMessage() },
@@ -84,7 +87,7 @@ describe("facts read from an instruction", () => {
     expect(read(snapshotIx(payer, wallet, holding, 5n))).toEqual({ kind: "SnapshotTaken", payer: payer.toBase58(), wallet: wallet.toBase58(),
       holding: holding.toBase58(), feeVault: censusFeeVaultPda().toBase58() });
     expect(read(openSessionIx(payer, { ...proof, censusRoot: new Uint8Array(32), domainHash: new Uint8Array(32), appId, mint: key(), threshold: 1n, minSlot: 2n,
-      claimHoldings: true, sessionKind: 1, sessionKey: new Uint8Array(33), sessionExpirySlot: 987_654n, home, policy: conservativePolicy() })))
+      claimHoldings: true, sessionKind: 1, sessionKey: new Uint8Array(33), sessionExpirySlot: 987_654n, home, policy: conservativePolicy({ oracleFeeds: FEEDS }) })))
       .toEqual({ kind: "SessionOpened", pocket: pocketPda(appId).toBase58(), appId, sessionExpirySlot: 987_654n });
     const intent = { nonce: 7n, inMint: key(), inMax: 123n, outMint: key(), outMin: 1n, deadlineSlot: 9n, policyHash: new Uint8Array(32) };
     expect(read(fillBeginIx({ solver: payer, pocket, pocketIn: key(), solverIn: key(), pocketOut: key(), inPrice: key(), intent }))).toBeNull();

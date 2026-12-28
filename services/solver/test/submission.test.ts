@@ -14,6 +14,9 @@ import type { ValidatedIntent } from "../src/validate.js";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 
+/** The policies below need price feeds to be able to trade. */
+const FEEDS = [1, 2].map(b => ({ mint: new Uint8Array(32).fill(b), feedId: new Uint8Array(32).fill(b + 2), decimals: 6 }));
+
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const f of cleanup.reverse()) f(); cleanup.length = 0; });
 
@@ -27,7 +30,7 @@ function world() {
   cleanup.push(() => { for (const s of stores) s.close(); key.fill(0); });
   let now = 1_800_000_000_000;
   const journal = (file = path, encryptionKey = key) => { const j = new SubmissionJournal(file, encryptionKey, scope, () => now); stores.push(j); return j; };
-  const policy = conservativePolicy(), pocket = pocketPda(fieldToBytes32(23n));
+  const policy = conservativePolicy({ oracleFeeds: FEEDS }), pocket = pocketPda(fieldToBytes32(23n));
   const intent = { pocket: pocket.toBytes(), nonce: 7n, inMint: randomBytes(32), inMax: 10n,
     outMint: randomBytes(32), outMin: 9n, deadlineSlot: 900n, policyHash: policyHash(policy) };
   const v: ValidatedIntent = { intent, hash: intentHash(intent), sessionKind: 0, sessionKey: session.publicKey.toBytes(), signature: ed25519.sign(intentHash(intent), session.secretKey.subarray(0, 32)) };

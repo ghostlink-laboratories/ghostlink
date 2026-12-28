@@ -6,6 +6,9 @@ import { Keypair, PublicKey } from "@solana/web3.js";
 import { conservativePolicy } from "@ghostlink/common";
 import { POCKET, encodePocketAccount } from "@ghostlink/service-kit";
 
+/** The policies below need price feeds to be able to trade. */
+const FEEDS = [1, 2].map(b => ({ mint: new Uint8Array(32).fill(b), feedId: new Uint8Array(32).fill(b + 2), decimals: 6 }));
+
 const seed = (value: string) => createHash("sha256").update(`ghostlink watcher fixture:${value}`).digest();
 export function watcherGenesis() {
   return ["mature", "future"].map(kind => {
@@ -17,7 +20,7 @@ export function watcherGenesis() {
 
 export function writeWatcherGenesis(directory: string) {
   for (const fixture of watcherGenesis()) {
-    const data = encodePocketAccount({ appId: fixture.appId, home: fixture.home, policy: conservativePolicy(), bump: fixture.bump,
+    const data = encodePocketAccount({ appId: fixture.appId, home: fixture.home, policy: conservativePolicy({ oracleFeeds: FEEDS }), bump: fixture.bump,
       pending: { change: { home: fixture.newHome }, executableAfterSlot: fixture.after } });
     writeFileSync(join(directory, `watcher-${fixture.kind}.json`), JSON.stringify({ pubkey: fixture.pocket.toBase58(),
       account: { lamports: 100_000_000, data: [data.toString("base64"), "base64"], owner: POCKET.toBase58(), executable: false, rentEpoch: 0 } }));

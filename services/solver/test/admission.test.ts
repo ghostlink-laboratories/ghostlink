@@ -13,13 +13,16 @@ import { POCKET, encodePocketAccount, pocketPda } from "@ghostlink/service-kit";
 import { buildServer, MockPlanner } from "../src/server.js";
 import { SubmissionJournal } from "../src/journal.js";
 
+/** The policies below need price feeds to be able to trade. */
+const FEEDS = [1, 2].map(b => ({ mint: new Uint8Array(32).fill(b), feedId: new Uint8Array(32).fill(b + 2), decimals: 6 }));
+
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
 
 it("charges a pocket's request quota only for intents its current session authorized", async () => {
   let slot = 100;
   const genesis = Keypair.generate().publicKey.toBase58(), solver = Keypair.generate(), session = Keypair.generate();
-  const policy = conservativePolicy(), appId = fieldToBytes32(23n), pocket = pocketPda(appId);
+  const policy = conservativePolicy({ oracleFeeds: FEEDS }), appId = fieldToBytes32(23n), pocket = pocketPda(appId);
   const account = () => {
     const data = encodePocketAccount({ appId, domainHash: fieldToBytes32(domainHash("https://bot.example.com")),
       home: solver.publicKey, sessionKey: Buffer.concat([session.publicKey.toBuffer(), Buffer.alloc(1)]), sessionExpirySlot: 100_000n,

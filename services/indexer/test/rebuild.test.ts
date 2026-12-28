@@ -10,6 +10,9 @@ import {
 import { chain } from "./chain-fixture.js";
 import { finalized, frame, naming, payer, programData, withBalances } from "./transaction-fixture.js";
 
+/** The policies below need price feeds to be able to trade. */
+const FEEDS = [1, 2].map(b => ({ mint: new Uint8Array(32).fill(b), feedId: new Uint8Array(32).fill(b + 2), decimals: 6 }));
+
 afterEach(() => { vi.restoreAllMocks(); });
 const vault = censusFeeVaultPda().toBase58(), NATIVE = "So11111111111111111111111111111111111111112", FEE = 100_000;
 
@@ -86,7 +89,7 @@ describe("pocket transactions with a cut log", () => {
   it("records what their instructions show and marks what is unknown", async () => {
     const c = chain(), pocket = Keypair.generate().publicKey, other = Keypair.generate().publicKey, proof = { proofA: new Uint8Array(64), proofB: new Uint8Array(128), proofC: new Uint8Array(64), registryRoot: new Uint8Array(32) };
     const intent = { nonce: 1n, inMint: payer, inMax: 5n, outMint: other, outMin: 1n, deadlineSlot: 9n, policyHash: new Uint8Array(32) };
-    c.accounts.set(pocket.toBase58(), { owner: POCKET, executable: false, lamports: 1, data: encodePocketAccount({ appId: randomBytes(32), home: payer, policy: conservativePolicy(), pending: { change: { home: payer }, executableAfterSlot: 777n } }) });
+    c.accounts.set(pocket.toBase58(), { owner: POCKET, executable: false, lamports: 1, data: encodePocketAccount({ appId: randomBytes(32), home: payer, policy: conservativePolicy({ oracleFeeds: FEEDS }), pending: { change: { home: payer }, executableAfterSlot: 777n } }) });
     c.add("A", 1, finalized("A", 1, [fillEndIx({ solver: payer, pocket, pocketOut: payer, intent }), proposeChangeIx({ payer, pocket, change: { home: payer }, proof })], [...cut(POCKET)]));
     c.add("B", 2, finalized("B", 2, [revokeSessionIx({ payer, pocket, auth: {} }), executeChangeIx(payer, other)], [...cut(POCKET)]));
     c.connection.getSignaturesForAddress.mockImplementation(async program => program.equals(POCKET) ? [{ signature: "B", slot: 2, err: null }, { signature: "A", slot: 1, err: null }] : [] as any);

@@ -128,12 +128,11 @@ const expiry = BigInt(vectors.identity.expirySlot) + 1n;
 const p256Commitment = common.sessionCommitment(key32, expiry);
 
 const loginFx = vectors.circuits.login;
-const fixturePolicy = {
-  ...common.conservativePolicy(),
+const fixturePolicy = common.conservativePolicy({
   oracleFeeds: vectors.policyWithFeeds.feeds.map((f) => ({
     mint: common.hexToBytes(f.mint), feedId: common.hexToBytes(f.feedId), decimals: f.decimals,
   })),
-};
+});
 const p256Input = {
   ...loginFx.public,
   ...loginFx.private,

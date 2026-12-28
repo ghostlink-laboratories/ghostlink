@@ -19,6 +19,9 @@ import {
 } from "@ghostlink/service-kit";
 import { prepareRecoverySweep } from "../src/recovery.js";
 
+/** The policies below need price feeds to be able to trade. */
+const FEEDS = [1, 2].map(b => ({ mint: new Uint8Array(32).fill(b), feedId: new Uint8Array(32).fill(b + 2), decimals: 6 }));
+
 function world() {
   const payer = Keypair.generate(),
     home = Keypair.generate().publicKey,
@@ -29,7 +32,7 @@ function world() {
   const data = encodePocketAccount({
     appId: id,
     home,
-    policy: conservativePolicy(),
+    policy: conservativePolicy({ oracleFeeds: FEEDS }),
     bump: 255,
   });
   const info = (data: Buffer, owner = TOKEN): AccountInfo<Buffer> => ({
