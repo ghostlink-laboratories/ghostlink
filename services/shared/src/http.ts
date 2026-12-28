@@ -336,9 +336,13 @@ function send(
 /**
  * In-memory fixed-window limiter. Never evict an unexpired quota to admit a
  * new identity; reject new keys when full. Expiry order bounds cleanup work.
+ * The clients of one IPv6 /48 get at most a fortieth of the places; further
+ * ones share a single quota, so that one network cannot fill it.
  */
 export class RateLimiter {
   private hits = new Map<string, { count: number; windowStart: number }>();
+  /** Places held by the clients of each IPv6 /48. */
+  private readonly networks = new Map<string, number>();
   private latestTime = -Infinity;
 
   constructor(
@@ -357,18 +361,25 @@ export class RateLimiter {
     // Entries are inserted in window-start order; hits don't reorder them.
     for (const [oldKey, entry] of this.hits) {
       if (now - entry.windowStart < this.windowMs) break;
-      this.hits.delete(oldKey);
+      this.hits.delete(oldKey); this.count(oldKey, -1);
     }
-    const entry = this.hits.get(key);
+    let entry = this.hits.get(key);
+    if (!entry && (this.networks.get(networkOf(key)) ?? 0) >= Math.ceil(this.maxKeys / 40)) {
+      key = networkOf(key); entry = this.hits.get(key);
+    }
     if (!entry) {
       if (this.hits.size >= this.maxKeys) return false;
-      this.hits.set(key, { count: 1, windowStart: now });
+      this.hits.set(key, { count: 1, windowStart: now }); this.count(key, 1);
       return true;
     }
     entry.count = Math.min(this.max + 1, entry.count + 1);
     return entry.count <= this.max;
   }
-
+  private count(key: string, change: number): void {
+    const network = networkOf(key); if (network === key) return; // Not an IPv6 client.
+    const held = (this.networks.get(network) ?? 0) + change;
+    if (held) this.networks.set(network, held); else this.networks.delete(network);
+  }
 }
 
 /**

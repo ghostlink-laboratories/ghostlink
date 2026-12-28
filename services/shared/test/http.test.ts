@@ -301,6 +301,17 @@ describe("rate limiter and semaphore", () => {
     expect(limiter.allow("x".repeat(257), 1001)).toBe(false);
   });
 
+  it("keeps room for other clients when one large network uses many addresses", () => {
+    const limiter = new RateLimiter(2, 1000, 40), at = (network: number, client: number) => `2001:db8:${network}:${client.toString(16)}::/64`;
+    // One /48 fills its own share, a fortieth of the places; its other clients then count together.
+    const crowd = Array.from({ length: 100 }, (_, n) => limiter.allow(at(1, n), n));
+    expect(crowd.map((ok, n) => ok ? n : -1).filter(n => n >= 0)).toEqual([0, 1, 2]);
+    expect(limiter.allow(at(1, 0), 200)).toBe(true); // A client counted before keeps its own quota.
+    for (const other of [at(2, 0), "203.0.113.7", "a pocket or a user"]) expect(limiter.allow(other, 201), other).toBe(true);
+    // Everything of that network is forgotten with its window.
+    expect(limiter.allow(at(1, 50), 1300)).toBe(true); expect(limiter.allow(at(1, 50), 1301)).toBe(true); expect(limiter.allow(at(1, 50), 1302)).toBe(false);
+  });
+
   it("rejects excess queued work without executing it", async () => {
     const sem = new Semaphore(1, 1);
     let release!: () => void, ran = false;

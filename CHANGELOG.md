@@ -47,7 +47,7 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - Only one unresolved request at a time may create a given pocket or registration, so repeats of one request under new IDs reserve money once.
 - The relayer pays for one unresolved owner action per pocket and kind at a time, however the request is written or proved. Another one gets 409 `duplicate_request` until the first has landed or can no longer land.
 - `/health` on the relayer and solver returns 503 when their journal was closed after a failed rollback.
-- Rate limits count an IPv6 `/64` as one client.
+- Rate limits count an IPv6 `/64` as one client. When more than 250 of them from one `/48` arrive within a minute, the others of that network share one quota, so that a single network cannot use up the limiter for everyone.
 - **Indexer state of an earlier version is not read any more.** Create a new state directory with `initialize.js`; the indexer rebuilds it from chain history ([state](docs/INDEXER-OPERATIONS.md#configuration-and-migration)). Leaves, pockets and activity are now separate encrypted records, so saving a transaction no longer rewrites everything, and the 64 MiB limit is gone.
 - **The indexer keeps answering while it scans.** Reads return 503 only when no scan has matched the chain yet, when the last one that did is older than five minutes by default, or when the chain contradicts it.
 - The indexer and the watcher read transactions in parallel and go on at once while there is history left to read. `INDEXER_PAGES_PER_TICK` now defaults to 20, `INDEXER_TRANSACTIONS_PER_TICK` and `WATCHER_TRANSACTIONS_PER_TICK` to 1,000 and `WATCHER_DELIVERIES_PER_TICK` to 256.
