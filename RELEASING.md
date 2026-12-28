@@ -53,20 +53,18 @@ npm never allows a version number to be reused, even after unpublishing, so read
 
 ## Known advisories in an outside install
 
-Someone who installs our packages and runs `npm audit` sees advisories that this repository does not have. We override two packages deep in the tree in our own `package.json`, but npm, pnpm and Yarn apply overrides only from the project being installed. **Our overrides do not reach the people who install our packages.**
+Someone who installs our packages and runs `npm audit` sees advisories that this repository does not have. We override a package deep in the tree in our own `package.json`, but npm, pnpm and Yarn apply overrides only from the project being installed. **Our override does not reach the people who install our packages.**
 
 | Installed package | Reports | Through | Override that clears it |
 | --- | --- | --- | --- |
 | `bot`, `service-kit` | 4 moderate | `@solana/web3.js` 1.x → `jayson` 4 → `uuid` 8, `stream-json` 1 | `jayson` 5.0.0 below `@solana/web3.js` |
-| `verify`, `prover-wasm` | 3 high | `snarkjs` 0.7 → `bfj` → `jsonpath` → `underscore` 1.13.6 | `underscore` 1.13.8 |
 
-No 1.x release of `@solana/web3.js` fixes the first (checked on 2026-12-28 with 1.99.0). `snarkjs` 0.8 no longer has the second; moving to it is a change to the proof code and needs its own review. Until then, tell users to add this to the `package.json` of their own project:
+No 1.x release of `@solana/web3.js` fixes this (checked on 2026-12-28 with 1.99.0). Until one does, tell users to add this to the `package.json` of their own project:
 
 ```json
 {
   "overrides": {
-    "@solana/web3.js": { "jayson": "5.0.0" },
-    "underscore": "1.13.8"
+    "@solana/web3.js": { "jayson": "5.0.0" }
   }
 }
 ```
@@ -76,7 +74,7 @@ That is the npm form. For pnpm:
 ```json
 {
   "pnpm": {
-    "overrides": { "@solana/web3.js>jayson": "5.0.0", "underscore": "1.13.8" }
+    "overrides": { "@solana/web3.js>jayson": "5.0.0" }
   }
 }
 ```

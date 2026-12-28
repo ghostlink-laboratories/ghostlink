@@ -53,7 +53,7 @@
   "dependencies": {
     "@ghostlink/common": "workspace:*",
     "@noble/curves": "^1.7.0",
-    "snarkjs": "^0.7.5"
+    "snarkjs": "^0.8.1"
   },
   "devDependencies": {
     "@types/node": "^22",

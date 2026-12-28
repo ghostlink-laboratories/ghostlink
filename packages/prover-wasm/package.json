@@ -57,7 +57,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "snarkjs": "^0.7.5"
+    "snarkjs": "^0.8.1"
   },
   "devDependencies": {
     "@types/node": "^22",

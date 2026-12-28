@@ -20,7 +20,7 @@ Keys belong to one exact r1cs. Changing a `.circom` file, circomlib or the circo
 
 ## Requirements
 
-- This repository at the ceremony commit, with `pnpm install --frozen-lockfile` (pins snarkjs 0.7.6 and circomlib 2.0.5).
+- This repository at the ceremony commit, with `pnpm install --frozen-lockfile` (pins snarkjs 0.8.1 and circomlib 2.0.5).
 - Node.js 22, `curl`, `b2sum` and `sha256sum`.
 - circom 2.2.3, the version CI installs, for the coordinator and for verifiers. Contributors do not need it.
 

@@ -25,7 +25,7 @@ Some dependencies are not Apache-2.0. The ones that matter most:
 | [snarkjs](https://github.com/iden3/snarkjs) and its libraries (ffjavascript, wasmcurves, wasmbuilder, r1csfile, fastfile, @iden3/binfileutils) | GPL-3.0 | Runtime dependency of `@ghostlink/verify` and `@ghostlink/prover-wasm`; circuit builds and tests |
 | [circomlib](https://github.com/iden3/circomlib) | GPL-3.0 | Poseidon, comparator and bit-decomposition templates included by `circuits/*.circom` |
 
-The licences above are the ones the installed packages declare in their own `package.json` and `COPYING` files (snarkjs 0.7.6, ffjavascript 0.3.1). GhostLink's Apache-2.0 grant covers GhostLink's own code and does not relicense these components. If you distribute a bundle that contains them, or circuit artifacts compiled from circomlib templates, check the GPL-3.0 obligations for your distribution.
+The licences above are the ones the installed packages declare in their own `package.json` and `COPYING` files (snarkjs 0.8.1, ffjavascript 0.4.0). GhostLink's Apache-2.0 grant covers GhostLink's own code and does not relicense these components. If you distribute a bundle that contains them, or circuit artifacts compiled from circomlib templates, check the GPL-3.0 obligations for your distribution.
 
 ### What this means for an app that uses the packages
 

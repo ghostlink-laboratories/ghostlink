@@ -24,7 +24,6 @@ Copy the `common`, `sdk`, `service-kit` and `bot` archives and `SHA256SUMS` from
       "@ghostlink/sdk": "file:./ghostlink-sdk-0.1.0.tgz",
       "@ghostlink/service-kit": "file:./ghostlink-service-kit-0.1.0.tgz",
       "@ghostlink/bot": "file:./ghostlink-bot-0.1.0.tgz",
-      "underscore": "1.13.8",
       "@solana/web3.js>jayson": "5.0.0"
     }
   }

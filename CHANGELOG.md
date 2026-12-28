@@ -65,6 +65,7 @@ Also changed:
 
 - The READMEs and guides lead with signing in through an identity app. Proving with the identity in the page is described only for building an identity app.
 - The documentation and the consent screens say that snapshots and pockets are public, what a balance check can give away in a small group, and that a home address should be fresh.
+- `@ghostlink/verify` and `@ghostlink/prover-wasm` use snarkjs 0.8.1, which also checks that a proof's points are in the right subgroup. The packages no longer pull in `underscore`, so its three advisories are gone from `npm audit`.
 
 ### Fixed
 
