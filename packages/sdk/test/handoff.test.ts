@@ -552,7 +552,8 @@ describe("GhostLink.forOrigin and authorizeLogin", () => {
       expect: { session: { key32: body.key32, expirySlot: body.expirySlot, currentSlot: 4_000n } } });
     expect(result).toEqual({ ok: true, appId: login.appId });
     expect(await verifyLogin({ proof: body.proof, publicSignals: body.publicSignals, expectedDomain: EVIL,
-      roots: async () => ({ registry: [tree.root.toString()], census: [] }) })).toMatchObject({ ok: false, code: "wrong_domain" });
+      roots: async () => ({ registry: [tree.root.toString()], census: [] }),
+      expect: { session: { key32: body.key32, expirySlot: body.expirySlot, currentSlot: 4_000n } } })).toMatchObject({ ok: false, code: "wrong_domain" });
     expect(verifyLoginChallenge({ key32: body.key32, nonce, signature: body.signature })).toBe(true);
     // The site learned nothing it could use elsewhere: no secret, no wallet, no witness.
     const everything = JSON.stringify([h.popup.calls, h.site.calls, h.site.inbox.map((e) => e.data)]);

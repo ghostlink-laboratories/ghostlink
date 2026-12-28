@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bundledLoginVerificationKey, claimMintFields, holdingsClaim, loginChallengeDigest, verifyLogin, verifyLoginChallenge } from "../src/index.js";
-import { bytesToHex, conservativePolicy, developmentSessionDeployment, hexToBytes } from "@ghostlink/common";
+import { LOCALNET_DEPLOYMENT, bytesToHex, conservativePolicy, developmentSessionDeployment, hexToBytes } from "@ghostlink/common";
 import { ed25519 } from "@noble/curves/ed25519";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -35,11 +35,88 @@ describe.skipIf(!built)("verifyLogin", () => {
       publicSignals: f.publicSignals as string[],
       expectedDomain: vectors.identity.origin as string,
       roots,
+      // Most cases below are about something else; those about the session set expect.session.
+      allowUnboundSession: true,
     };
   };
+  const session = { key32: sessionKey32, expirySlot, currentSlot: expirySlot - 10n };
 
   it("ships the same verifying key the circuits produced", () => {
     expect(bundledLoginVerificationKey()).toEqual(JSON.parse(readFileSync(vkPath, "utf8")));
+  });
+
+  it("signs nobody in without the session, unless told it is only inspecting a proof", async () => {
+    const { allowUnboundSession: _opt, ...login } = base();
+    const missing = await verifyLogin(login);
+    expect(missing).toMatchObject({ ok: false, code: "invalid_expectation", reason: expect.stringMatching(/expect\.session is required/) });
+    expect(missing).not.toHaveProperty("appId");
+    expect(await verifyLogin({ ...login, expect: { minSlot: 0n } })).toMatchObject({ code: "invalid_expectation" });
+    expect(await verifyLogin({ ...login, allowUnboundSession: "yes" as never })).toMatchObject({ code: "invalid_expectation" });
+    expect(await verifyLogin({ ...login, expect: { session } })).toMatchObject({ ok: true });
+    expect(await verifyLogin({ ...login, allowUnboundSession: true })).toMatchObject({ ok: true });
+  });
+
+  it("refuses a malformed proof before asking the root source anything", async () => {
+    const source = vi.fn(roots), good = base().proof as { pi_a: string[]; pi_b: string[][]; pi_c: string[] };
+    const prime = "21888242871839275222246405745257275088696311157297823662689037894645226208583";
+    for (const proof of [null, [], {}, "x", { ...good, pi_a: [] }, { ...good, pi_a: [...good.pi_a, "1"] }, { ...good, pi_a: [1, 2, 1] },
+      { ...good, pi_a: [prime, good.pi_a[1], "1"] }, { ...good, pi_c: [good.pi_c[0], "0x1", "1"] }, { ...good, pi_c: [good.pi_c[0], good.pi_c[1], "2"] },
+      { ...good, pi_b: good.pi_b.slice(0, 2) }, { ...good, pi_b: [good.pi_b[0], good.pi_b[1], ["0", "1"]] },
+      { ...good, protocol: "plonk" }, { ...good, curve: "bls12381" }]) {
+      expect(await verifyLogin({ ...base(), proof: proof as never, roots: source })).toMatchObject({ ok: false, code: "malformed_proof" });
+    }
+    expect(await verifyLogin({ ...base(), roots: source, verificationKey: "key" as never })).toMatchObject({ code: "server_configuration" });
+    expect(source).not.toHaveBeenCalled();
+  });
+
+  describe("an indexer as root source", () => {
+    const served = { registry: { roots: [pub.registry_root] }, census: { roots: [pub.census_root] } };
+    const answer = (url: unknown) => Response.json(String(url).endsWith("/registry") ? served.registry : served.census);
+    const requests = { retryDelayMs: 1, timeoutMs: 50 };
+
+    it("repeats after the 503 an indexer gives while it checks its history", async () => {
+      let busy = 3;
+      const fetchFn = vi.fn(async (url: unknown) => busy-- > 0 ? Response.json({ error: "reconciling" }, { status: 503 }) : answer(url));
+      expect(await verifyLogin({ ...base(), roots: "https://indexer.test", requests, fetchFn: fetchFn as typeof fetch })).toMatchObject({ ok: true });
+      expect(fetchFn).toHaveBeenCalledTimes(5);
+    });
+
+    it("reports an indexer that never answers instead of waiting for ever", async () => {
+      const fetchFn = (() => new Promise(() => undefined)) as unknown as typeof fetch;
+      expect(await verifyLogin({ ...base(), roots: "https://indexer.test", requests, fetchFn })).toMatchObject({ ok: false, code: "roots_unavailable" });
+    });
+
+    it("accepts a trailing slash, and refuses plain http off this machine", async () => {
+      const fetchFn = vi.fn(async (url: unknown) => answer(url));
+      expect(await verifyLogin({ ...base(), roots: "https://indexer.test/v1/", fetchFn: fetchFn as typeof fetch })).toMatchObject({ ok: true });
+      expect(fetchFn.mock.calls.map(([url]) => url).sort()).toEqual(["https://indexer.test/v1/roots/census", "https://indexer.test/v1/roots/registry"]);
+      fetchFn.mockClear();
+      expect(await verifyLogin({ ...base(), roots: "http://indexer.internal:8787", fetchFn: fetchFn as typeof fetch }))
+        .toMatchObject({ ok: false, code: "server_configuration", reason: expect.stringMatching(/https.*pass roots as a function/) });
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(await verifyLogin({ ...base(), roots: "http://127.0.0.1:8787", fetchFn: fetchFn as typeof fetch })).toMatchObject({ ok: true });
+    });
+  });
+
+  it("says when the verifying key is not the deployment's, before any proof is tried", async () => {
+    expect(await verifyLogin({ ...base(), deployment: LOCALNET_DEPLOYMENT })).toMatchObject({ ok: true });
+    const other = { ...LOCALNET_DEPLOYMENT, verifyingKeys: { ...LOCALNET_DEPLOYMENT.verifyingKeys, login: "00".repeat(32) } };
+    const source = vi.fn(roots);
+    expect(await verifyLogin({ ...base(), roots: source, deployment: other }))
+      .toMatchObject({ ok: false, code: "server_configuration", reason: expect.stringMatching(/bundled login verifying key is not the one the deployment/) });
+    const key = { ...bundledLoginVerificationKey(), nPublic: 11 };
+    expect(await verifyLogin({ ...base(), roots: source, deployment: LOCALNET_DEPLOYMENT, verificationKey: key }))
+      .toMatchObject({ code: "server_configuration", reason: expect.stringMatching(/given login verifying key/) });
+    expect(await verifyLogin({ ...base(), roots: source, deployment: { cluster: "localnet" } as never }))
+      .toMatchObject({ code: "server_configuration", reason: expect.stringMatching(/invalid deployment manifest/) });
+    expect(source).not.toHaveBeenCalled();
+    // A pocket authorization is checked for the manifest's programs unless told otherwise.
+    const f = JSON.parse(readFileSync(join(root, "circuits/keys/login_proof.json"), "utf8"));
+    const pocket = { policy: fixturePolicy(), sessionKind: 0 };
+    const request = { ...base(), proof: f.proof, publicSignals: f.publicSignals, expect: { pocket } };
+    expect(await verifyLogin({ ...request, deployment: LOCALNET_DEPLOYMENT })).toMatchObject({ ok: true });
+    expect(await verifyLogin({ ...request, deployment: { ...LOCALNET_DEPLOYMENT, pocketProgram: LOCALNET_DEPLOYMENT.censusProgram, censusProgram: LOCALNET_DEPLOYMENT.pocketProgram } }))
+      .toMatchObject({ code: "wrong_authorization" });
   });
 
   it("separates website login from exact pocket policy and deployment consent", async () => {
