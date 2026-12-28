@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Transaction } from "@solana/web3.js";
 import bs58 from "bs58";
-import { world } from "./fixture.js";
+import { DUE, world } from "./fixture.js";
 
 const clean: (() => void)[] = [];
 afterEach(() => { for (const fn of clean.reverse()) fn(); clean.length = 0; });
@@ -13,7 +13,7 @@ afterEach(() => { for (const fn of clean.reverse()) fn(); clean.length = 0; });
 /** Slot and block height advance together here; `lag` is how far each level trails the processed one. */
 function cluster(lag = { processed: 0, confirmed: 2, finalized: 32 }) {
   const w = world(), pocket = w.pocket.toBase58(), sent: string[] = [], landed = new Map<string, number>(), blockhashes = new Map<string, number>();
-  let now = 1000, drop = false; clean.push(w.cleanup); w.after(500n);
+  let now = DUE + 900, drop = false; clean.push(w.cleanup);
   const at = (level: keyof typeof lag, minimum = 0) => {
     const slot = now - lag[level];
     if (slot < minimum) throw Object.assign(new Error("Minimum context slot has not been reached"), { code: -32016 });
@@ -21,7 +21,9 @@ function cluster(lag = { processed: 0, confirmed: 2, finalized: 32 }) {
   };
   const account = w.chain.getAccountInfoAndContext.getMockImplementation()!;
   w.chain.getSlot.mockImplementation((async (level: "confirmed") => at(level)) as any);
-  w.chain.getAccountInfoAndContext.mockImplementation((async (_: unknown, c: any) => ({ ...await account(), context: { slot: at(c.commitment, c.minContextSlot) } })) as any);
+  w.chain.getAccountInfoAndContext.mockImplementation((async (address: any, c: any) => {
+    const slot = at(c.commitment, c.minContextSlot); w.slot(slot); return { ...await account(address), context: { slot } }; // The clock account names that slot too.
+  }) as any);
   w.chain.getLatestBlockhashAndContext.mockImplementation((async (c: any) => {
     const slot = at(c.commitment, c.minContextSlot), blockhash = bs58.encode(Buffer.alloc(32, blockhashes.size + 1));
     blockhashes.set(blockhash, slot + 150); return { context: { slot }, value: { blockhash, lastValidBlockHeight: slot + 150 } };

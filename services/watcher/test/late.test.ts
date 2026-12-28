@@ -12,7 +12,7 @@ import { confirmed, naming, payer, propose } from "./transaction-fixture.js";
 const clean: (() => void)[] = [];
 afterEach(() => { for (const fn of clean.reverse()) fn(); clean.length = 0; });
 const executedLogs = frameAsProgramLogs(POCKET.toBase58(), ["Program data: " + Buffer.concat([eventDisc("ChangeExecuted"), pocket.toBuffer()]).toString("base64")]);
-const [PROPOSED, EXECUTED, OTHER] = ["Pocket change proposed — executable after the 24h timelock", "Pocket change executed after its timelock", "other"];
+const [PROPOSED, EXECUTED, OTHER] = ["Pocket change proposed — executable only after its timelock", "Pocket change executed after its timelock", "other"];
 /** Transactions as [signature, slot, what it does], oldest first; `hidden` ones are not listed yet. */
 function setup(...history: [string, number, string][]) {
   const w = stateWorld(), hidden = new Set<string>(), sent: string[] = [], head = { slot: 1000 }; clean.push(w.cleanup);

@@ -50,7 +50,7 @@ describe("durable notification delivery", () => {
       import { readFileSync } from 'node:fs'; import { WatcherState } from ${JSON.stringify(module)};
       const f = JSON.parse(readFileSync(process.argv[1])); const db = new WatcherState(f.path, Buffer.from(f.key,'hex'), f.scope);
       db.begin(1); db.page(undefined,[{signature:'A',slot:1,err:null}],1000);
-      db.record([{observation:db.next(1)[0],pending:[[f.pocket,'100']],alerts:[{subject:'first',body:{pocket:f.pocket}},{subject:'second',body:{pocket:f.pocket}}]}]);
+      db.record([{observation:db.next(1)[0],pending:[{pocket:f.pocket,changeId:'0',executableAt:'100',proposedSlot:'1'}],alerts:[{subject:'first',body:{pocket:f.pocket}},{subject:'second',body:{pocket:f.pocket}}]}]);
       db.acknowledge(db.outbox()[0]); process.exit(23);
     `, fixture], { timeout: 5000, encoding: "utf8" });
     expect(child.status, child.stderr).toBe(23); expect(() => w.open()).toThrow(/owned/);

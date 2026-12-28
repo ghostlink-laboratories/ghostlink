@@ -3,7 +3,7 @@ import { Keypair, PublicKey, SystemProgram, Transaction, type TransactionInstruc
 import { proposeChangeIx } from "@ghostlink/service-kit";
 
 export const payer = Keypair.generate().publicKey;
-const proof = { proofA: new Uint8Array(64), proofB: new Uint8Array(128), proofC: new Uint8Array(64), registryRoot: new Uint8Array(32) };
+const proof = { proofA: new Uint8Array(64), proofB: new Uint8Array(128), proofC: new Uint8Array(64), registryRoot: new Uint8Array(32), validUntil: 1_800_001_800n };
 export const propose = (pocket: PublicKey) => proposeChangeIx({ payer, pocket, change: { home: payer }, proof });
 /** A plain transfer that also lists `program` as an account, as anyone can. */
 export function naming(program: PublicKey): TransactionInstruction {

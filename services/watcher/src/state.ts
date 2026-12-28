@@ -5,7 +5,9 @@ import { LATE_SLOTS } from "@ghostlink/service-kit";
 import { EncryptedSqlite } from "@ghostlink/service-kit/storage";
 
 export interface WatchScope { genesisHash: string; pocketProgram: string; payer: string | null; receiver: string; threshold: string }
-export interface WatchSnapshot { cursor?: string; pending: [string, string][] }
+/** A proposed change the crank waits for, in decimal strings. A pocket never uses a change id twice. */
+export interface PendingChange { pocket: string; changeId: string; executableAt: string; proposedSlot: string }
+export interface WatchSnapshot { cursor?: string; pending: PendingChange[] }
 export interface WatchScan { upperSlot: number; until?: string; before?: string; previousSlot?: number; done: boolean; remaining: number }
 export interface Observation { signature: string; slot: number; failed: boolean;
   /** Listed only after newer ones were processed; `newer` are those of its own slot. */
@@ -14,7 +16,7 @@ export interface Observation { signature: string; slot: number; failed: boolean;
   known?: true }
 export interface Alert { subject: string; body: Record<string, unknown> }
 /** One processed observation: the pending changes after it and the alerts it raises. */
-export interface Step { observation: Observation; pending: [string, string][]; alerts: Alert[] }
+export interface Step { observation: Observation; pending: PendingChange[]; alerts: Alert[] }
 /** An alert waiting for the receiver. Its body, including `eventId`, never changes while it waits. */
 export interface QueuedAlert extends Alert { sequence: number; queuedAt: number; /** When the receiver first refused it. */ refusedSince?: number }
 /**
@@ -94,7 +96,7 @@ export class WatcherState {
     if (table) throw new Error("watcher progress is missing");
     this.#storage.db.exec("CREATE TABLE outbox (sequence INTEGER PRIMARY KEY, data BLOB NOT NULL) STRICT;");
     const progress: Progress = { ...old!, outbox: { next: 0, open: [] } };
-    const delivery = this.#get<{ signature: string; pending: [string, string][]; alerts: Alert[]; next: number }>("delivery");
+    const delivery = this.#get<{ signature: string; pending: PendingChange[]; alerts: Alert[]; next: number }>("delivery");
     if (delivery) {
       const first = this.next(1)[0];
       if (!first || first.signature !== delivery.signature) throw new Error("watcher delivery changed");

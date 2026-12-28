@@ -105,6 +105,11 @@ export class CrankJournal {
     return this.#storage.db.prepare("SELECT pocket FROM cranks").all().map(row => String(row.pocket))
       .filter(pocket => !terminal(this.get(pocket)!));
   }
+  /** Whether nothing more will be sent for this proposal: it was executed, it failed for good, or its attempts are used up. */
+  settled(pocket: string, proposal: string): boolean {
+    const record = this.get(pocket);
+    return record?.proposal === proposal && terminal(record) && (!replaceable(record) || record.attempt >= this.maximumAttempts);
+  }
   spent(): number {
     const row = this.#storage.db.prepare("SELECT record FROM spending WHERE id=1").get();
     if (!row) throw new Error("crank cumulative spending record is missing");

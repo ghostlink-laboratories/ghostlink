@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { Keypair, type TransactionInstruction } from "@solana/web3.js";
 import { conservativePolicy } from "@ghostlink/common";
-import { POCKET, REGISTRY, encodePocketAccount, eventDisc, executeChangeIx, fillEndIx } from "@ghostlink/service-kit";
-import { info, pocket, proposalLogs, stateWorld } from "./state-fixture.js";
+import { POCKET, REGISTRY, cancelChangeIx, encodePocketAccount, eventDisc, executeChangeIx, fillEndIx, frameAsProgramLogs, parseLogOverrides } from "@ghostlink/service-kit";
+import bs58 from "bs58";
+import { info, pocket, proposalLog, proposalLogs, stateWorld } from "./state-fixture.js";
 import { confirmed, naming, payer, propose } from "./transaction-fixture.js";
 
 /** The policies below need price feeds to be able to trade. */
@@ -20,8 +21,9 @@ function setup(instructions: TransactionInstruction[], logs: string[] | null, si
   return { ...w, db, alerts, start: (options = {}) => w.watcher(db, { notify: async (subject, body) => { alerts.push({ subject, body }); } }, options) };
 }
 const cut = [`Program ${POCKET.toBase58()} invoke [1]`, "Log truncated"], address = pocket.toBase58();
-const account = (pending: bigint | undefined, slot = 1) => ({ context: { slot }, value: { owner: POCKET, executable: false, lamports: 1,
-  data: encodePocketAccount({ appId: randomBytes(32), home: payer, policy: conservativePolicy({ oracleFeeds: FEEDS }), pending: pending === undefined ? undefined : { change: { home: payer }, executableAfterSlot: pending } }) } });
+const account = (pending: { id: bigint; proposedSlot: bigint } | undefined, slot = 1) => ({ context: { slot }, value: { owner: POCKET, executable: false, lamports: 1,
+  data: encodePocketAccount({ appId: randomBytes(32), home: payer, policy: conservativePolicy({ oracleFeeds: FEEDS }), pending: pending && { change: { home: payer }, executableAt: 777n, ...pending } }) } });
+const waits = { changeId: "3", executableAt: "100", executableFromSlot: "216001" };
 
 describe("transactions the watcher skips", () => {
   it.each([[["Log truncated"]], [["Program log: Memo (len 13): \"log truncated\""]], [null], [["x".repeat(70_000)]], [proposalLogs]])(
@@ -31,22 +33,35 @@ describe("transactions the watcher skips", () => {
     });
   it("does not take a program's own text for the runtime's truncation marker", async () => {
     const logs = [proposalLogs[0]!, "Program log: Log truncated", ...proposalLogs.slice(1)], w = setup([propose(pocket)], logs); await w.start().tick();
-    expect(w.alerts[0]!.body).toMatchObject({ pocket: address, executableAfterSlot: "100" }); expect(w.chain.getAccountInfoAndContext).not.toHaveBeenCalled();
+    expect(w.alerts[0]!.body).toMatchObject({ pocket: address, ...waits }); expect(w.chain.getAccountInfoAndContext).not.toHaveBeenCalled();
+  });
+});
+
+describe("the same change, cancelled and proposed again", () => {
+  it("raises an alert of its own, and is scheduled by its own waits", async () => {
+    const w = setup([naming(POCKET)], []), canceled = frameAsProgramLogs(POCKET.toBase58(), ["Program data: " + Buffer.concat([eventDisc("ChangeCanceled"), pocket.toBytes()]).toString("base64")]);
+    const cancel = cancelChangeIx({ payer, pocket, proof: { proofA: new Uint8Array(64), proofB: new Uint8Array(128), proofC: new Uint8Array(64), registryRoot: new Uint8Array(32), validUntil: 1n } });
+    const history: Record<string, any> = { A: confirmed("A", 1, [propose(pocket)], proposalLog(3n, 100n)), B: confirmed("B", 2, [cancel], canceled), C: confirmed("C", 3, [propose(pocket)], proposalLog(4n, 900n)) };
+    w.chain.getSlot.mockResolvedValue(3); w.chain.getSignaturesForAddress.mockResolvedValue([info("C", 3), info("B", 2), info("A", 1)]); w.chain.getTransaction.mockImplementation(async signature => history[signature]);
+    const watcher = w.start(); await watcher.tick();
+    expect(w.alerts.map(({ body }) => [body.changeId, body.executableAt, body.executableFromSlot])).toEqual([["3", "100", "216001"], ["4", "900", "216003"]]); expect(new Set(w.alerts.map(a => a.body.eventId)).size).toBe(2);
+    expect(watcher.pending.snapshot()).toEqual([{ pocket: address, changeId: "4", executableAt: "900", proposedSlot: "3" }]);
   });
 });
 
 describe("pocket transactions with a cut log", () => {
-  it("still announces a proposal, with its timelock from the pocket account", async () => {
-    const w = setup([propose(pocket)], cut); w.chain.getAccountInfoAndContext.mockResolvedValue(account(777n));
+  it("still announces a proposal, with its id and time from the pocket account", async () => {
+    const w = setup([propose(pocket)], cut); w.chain.getAccountInfoAndContext.mockResolvedValue(account({ id: 6n, proposedSlot: 1n }));
     const watcher = w.start(); await watcher.tick();
-    expect(w.alerts).toHaveLength(1); expect(w.alerts[0]!.subject).toContain("proposed"); expect(w.alerts[0]!.body).toMatchObject({ pocket: address, executableAfterSlot: "777" });
-    expect(watcher.pending.snapshot()).toEqual([[address, "777"]]); expect(w.db.snapshot().cursor).toBe("A");
+    expect(w.alerts).toHaveLength(1); expect(w.alerts[0]!.subject).toContain("proposed"); expect(w.alerts[0]!.body).toMatchObject({ pocket: address, changeId: "6", executableAt: "777", executableFromSlot: "216001" });
+    expect(watcher.pending.snapshot()).toEqual([{ pocket: address, changeId: "6", executableAt: "777", proposedSlot: "1" }]); expect(w.db.snapshot().cursor).toBe("A");
     expect(w.chain.getAccountInfoAndContext.mock.calls[0]![1]).toEqual({ commitment: "confirmed", minContextSlot: 1 });
   });
-  it("announces a proposal that is no longer pending without scheduling it", async () => {
-    const w = setup([propose(pocket)], cut); w.chain.getAccountInfoAndContext.mockResolvedValue(account(undefined));
+  it.each([["nothing", undefined], ["the same change, proposed again later", { id: 7n, proposedSlot: 5n }]])("announces a proposal without a time, and does not schedule it, when the pocket holds %s", async (_, held) => {
+    const w = setup([propose(pocket)], cut); w.chain.getAccountInfoAndContext.mockResolvedValue(account(held, 9));
     const watcher = w.start(); await watcher.tick();
-    expect(w.alerts).toHaveLength(1); expect(w.alerts[0]!.body.executableAfterSlot).toBeUndefined(); expect(watcher.pending.size).toBe(0);
+    expect(w.alerts).toHaveLength(1); expect(w.alerts[0]!.body).toMatchObject({ pocket: address, executableFromSlot: "216001", hint: expect.stringContaining("could not be read") });
+    expect(w.alerts[0]!.body).not.toHaveProperty("changeId"); expect(w.alerts[0]!.body).not.toHaveProperty("executableAt"); expect(watcher.pending.size).toBe(0);
   });
   it("reports executions and fills it can only partly read, and keeps the events logged before the cut", async () => {
     const other = Keypair.generate().publicKey, intent = { nonce: 1n, inMint: payer, inMax: 5n, outMint: other, outMin: 1n, deadlineSlot: 9n, policyHash: new Uint8Array(32) };
@@ -58,7 +73,7 @@ describe("pocket transactions with a cut log", () => {
     expect(w.chain.getAccountInfoAndContext).not.toHaveBeenCalled();
   });
   it("keeps the transaction queued while the pocket account cannot be read", async () => {
-    const w = setup([propose(pocket)], cut); w.chain.getAccountInfoAndContext.mockRejectedValueOnce(new Error("outage")).mockResolvedValue(account(5n));
+    const w = setup([propose(pocket)], cut); w.chain.getAccountInfoAndContext.mockRejectedValueOnce(new Error("outage")).mockResolvedValue(account({ id: 6n, proposedSlot: 1n }));
     const watcher = w.start(); await expect(watcher.tick()).rejects.toThrow(/outage/); expect(w.db.count()).toBe(1); expect(w.alerts).toEqual([]);
     await watcher.tick(); expect(w.alerts).toHaveLength(1);
   });
@@ -72,6 +87,10 @@ describe("transactions no provider returns whole", () => {
     expect(watcher.status.lastError).toContain("transaction A"); expect(w.db.count()).toBe(1); expect(watcher.ready()).toBe(false);
     const resumed = w.start({ logOverrides: new Map([["A", [{ kind: "ChangeExecuted", pocket: address }]]]) }); await resumed.tick();
     expect(w.alerts.map(a => a.body.pocket)).toEqual([address]); expect(w.db.snapshot().cursor).toBe("A"); expect(warn.mock.calls[0]![0]).toContain("transaction A");
+  });
+  it("takes a proposal's slot from the transaction when its log was supplied", async () => {
+    const signature = bs58.encode(randomBytes(64)), w = setup([naming(POCKET)], []), events = parseLogOverrides(JSON.stringify({ [signature]: proposalLogs })).get(signature)!; vi.spyOn(console, "warn").mockImplementation(() => {});
+    const watcher = w.start({ logOverrides: new Map([["A", events]]) }); await watcher.tick(); expect(w.alerts[0]!.body).toMatchObject(waits); expect(watcher.pending.snapshot()).toMatchObject([{ changeId: "3", proposedSlot: "1" }]);
   });
   it("names a transaction whose version the RPC client cannot parse", async () => {
     const w = setup([naming(POCKET)], []); w.chain.getTransaction.mockRejectedValue(Object.assign(new Error("RPC request rejected"), { code: -32015 }));

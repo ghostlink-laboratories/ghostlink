@@ -26,13 +26,13 @@ RPC pagination and account responses are still provider evidence. Matching roots
 
 ## Pocket records
 
-`GET /pockets/<app id hex>` returns the pocket and its newest activity. `pendingChange` is set from a proposal until the change is executed or cancelled:
+`GET /pockets/<app id hex>` returns what the indexer last saw of a pocket, `GET /activity/<pocket>` its newest events. A pocket's `pendingChange` is set from a proposal until the change is executed or cancelled:
 
 - `changeId`: the change's number in this pocket, never used twice. A cancelled change that is proposed again has a new one.
 - `executableAt`: unix seconds. The change cannot be executed before this time.
 - `proposedSlot`: the change must also wait 216,000 slots from this slot. Show both waits, because an outage uses up the time but not the slots.
 
-A `SweptHome` entry carries `notSwept`, the token accounts separated by commas, if some of the accounts the sweep named still held the pocket's tokens when the transaction ended. The program skips a frozen account, for example, and moves the rest. The list comes from the token balances the provider returns with the transaction. Without them the entry says nothing about skipped accounts, so its absence does not prove that everything was swept.
+A `SweptHome` event carries `notSwept`, the token accounts separated by commas, if some of the accounts the sweep named still held the pocket's tokens when the transaction ended. The program skips a frozen account, for example, and moves the rest. The list comes from the token balances the provider returns with the transaction. Without them the event says nothing about skipped accounts, so its absence does not prove that everything was swept.
 
 ## Unreadable transactions
 

@@ -1,8 +1,6 @@
-import { createHash } from "node:crypto";
 import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
-import { policyHash } from "@ghostlink/common";
-import { assertDeploymentGenesis } from "@ghostlink/common";
-import { DEPLOYMENT, executeChangeIx, pocketPda, POCKET, readPocketAccount } from "@ghostlink/service-kit";
+import { assertDeploymentGenesis, timelockPassed } from "@ghostlink/common";
+import { DEPLOYMENT, executeChangeIx, pocketPda, POCKET, readClusterClock, readPocketAccount } from "@ghostlink/service-kit";
 import bs58 from "bs58";
 import { CrankJournal, terminalCrankStates, type CrankAttempt } from "./journal.js";
 
@@ -10,13 +8,9 @@ function context(slot: number, floor = 0): number {
   if (!Number.isSafeInteger(slot) || slot < floor) throw new Error("stale crank context");
   return slot;
 }
-function proposalId(account: ReturnType<typeof readPocketAccount>): string | undefined {
-  const pending = account.pending;
-  if (!pending) return;
-  const change = "home" in pending.change ? ["home", pending.change.home.toBase58()] :
-    ["policy", Buffer.from(policyHash(pending.change.policy)).toString("hex")];
-  return createHash("sha256").update(JSON.stringify([pending.executableAfterSlot.toString(), change])).digest("hex");
-}
+/** Names one proposal of a pocket. The id alone tells two proposals of the same change apart. */
+export const proposalId = (change: { changeId: bigint | string; executableAt: bigint | string; proposedSlot: bigint | string }) =>
+  [change.changeId, change.executableAt, change.proposedSlot].join(":");
 
 /**
  * Only the recorded signed packet may be retried until finalized expiry is proved.
@@ -38,7 +32,7 @@ export class DurableCranker {
     if (!response.value) throw new Error("crank pocket unavailable");
     const account = readPocketAccount(response.value);
     if (pocketPda(account.appId).toBase58() !== pocket) throw new Error("invalid crank pocket PDA");
-    return { account, slot: response.context.slot, proposal: proposalId(account) };
+    return { account, slot: response.context.slot, proposal: account.pending && proposalId({ ...account.pending, changeId: account.pending.id }) };
   }
   #validate(record: CrankAttempt): void {
     const p = record.packet, bytes = Buffer.from(p.rawBase64, "base64");
@@ -98,7 +92,11 @@ export class DurableCranker {
       const current = await this.#account(pocket, minimum);
       let live = true;
       if (record) ({ record, live } = await this.#reconcile(record));
-      if (!current.proposal || current.account.pending!.executableAfterSlot > BigInt(current.slot)) return;
+      const { pending } = current.account; if (!pending || !current.proposal) return;
+      // Neither wait can run backwards, so what the clock shows here still holds when the packet lands.
+      if (!timelockPassed(pending, await readClusterClock(this.chain, "confirmed", current.slot))) return;
+      // The pocket refuses a new policy while a speculative position is open. Wait for its sale instead of paying to be refused.
+      if ("policy" in pending.change && current.account.speculativePositions.length) return;
       if (record && record.proposal !== current.proposal && !terminalCrankStates.includes(record.state)) return;
       if (!record || record.proposal !== current.proposal || record.state === "expired" || record.state === "superseded") {
         const latest = await this.chain.getLatestBlockhashAndContext({ commitment: "confirmed", minContextSlot: current.slot });

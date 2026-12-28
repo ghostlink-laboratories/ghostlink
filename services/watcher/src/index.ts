@@ -2,12 +2,13 @@
  * The watcher / notifier / timelock crank.
  *
  * In plain language: the one thing an attacker with a stolen secret must
- * do loudly is propose a home-address change, because it waits 24 hours.
+ * do loudly is propose a home-address change, because it waits 24 hours
+ * and 216,000 slots.
  * This service watches for those proposals, for every session opened on a
  * pocket and for unusually large fills, and forwards them to a configured receiver. Timely owner delivery still
  * depends on that receiver and service availability. Given
- * a keypair, it also cranks `execute_change` once a proposal's timelock
- * has elapsed, so a user who holds no SOL can still have their own
+ * a keypair, it also cranks `execute_change` once both of a proposal's
+ * waits are over, so a user who holds no SOL can still have their own
  * change applied (the instruction is permissionless; authorization
  * happened at propose time).
  *
@@ -39,16 +40,17 @@ import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Connection, Keypair, PublicKey, type ConfirmedSignatureInfo } from "@solana/web3.js";
-import { DEFAULT_PAGE_SIZE, DEPLOYMENT, FailedReads, POCKET, PageSize, RequestPace, UnreadableTransactionError, parseLogOverrides, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
+import { TIMELOCK_MIN_SLOTS, timelockPassed, type ClusterClock } from "@ghostlink/common";
+import { DEFAULT_PAGE_SIZE, DEPLOYMENT, FailedReads, POCKET, PageSize, RequestPace, UnreadableTransactionError, parseLogOverrides, readClusterClock, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
 import {
   HISTORY_READER, StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, paceVariable, portVariable, probeRpc,
   readKeypair, readStorageKey, requireGenesis, requirePin, requireVariable,
 } from "@ghostlink/service-kit/startup";
 import { isOversized } from "@ghostlink/service-kit/rpc";
 import { CrankJournal } from "./journal.js";
-import { DurableCranker } from "./crank.js";
-import { GIVE_UP_AFTER_MS, OUTBOX_CAPACITY, WatcherState, type QueuedAlert, type Step } from "./state.js";
-import { observeTransaction, type PocketObservation } from "./logs.js";
+import { DurableCranker, proposalId } from "./crank.js";
+import { GIVE_UP_AFTER_MS, OUTBOX_CAPACITY, WatcherState, type PendingChange, type QueuedAlert, type Step } from "./state.js";
+import { observeTransaction, placed, type PocketObservation } from "./logs.js";
 export { CrankJournal, DurableCranker, WatcherState };
 
 export interface Notifier {
@@ -112,11 +114,14 @@ export function eventsToNotifications(
     }
     if (event.kind === "ChangeProposed") {
       out.push({
-        subject: "Pocket change proposed — executable after the 24h timelock",
+        subject: "Pocket change proposed — executable only after its timelock",
         body: {
           pocket: event.pocket,
-          ...(event.executableAfterSlot === undefined ? {} : { executableAfterSlot: event.executableAfterSlot.toString() }),
-          hint: "If this was not you, cancel it or sweep home now.",
+          ...(event.changeId === undefined || event.executableAt === undefined ? {} : { changeId: event.changeId.toString(), executableAt: event.executableAt.toString() }),
+          executableFromSlot: (event.proposedSlot + TIMELOCK_MIN_SLOTS).toString(),
+          hint: event.executableAt === undefined ?
+            "If this was not you, look for a newer change on the pocket and sweep home now. The transaction's log was cut short and the pocket no longer holds this change, so its id and time could not be read." :
+            "If this was not you, cancel it or sweep home now. It can be executed once both waits are over: executableAt, in unix seconds, and executableFromSlot.",
         },
       });
     }
@@ -139,48 +144,47 @@ export function eventsToNotifications(
   return out;
 }
 
-/** Proposals whose timelock the crank is waiting out, keyed by pocket. */
+/** Proposals whose waits the crank is sitting out: a pocket holds one at a time, and each has its own change id. */
 export class PendingChanges {
-  private readonly after = new Map<string, bigint>();
+  private readonly changes = new Map<string, PendingChange>();
 
   /** Tracks proposals; forgets on execution or cancellation. */
   observe(events: PocketObservation[]): void {
     for (const event of events) {
-      if (event.kind === "ChangeProposed" && event.executableAfterSlot !== undefined) this.after.set(event.pocket, event.executableAfterSlot);
-      if (event.kind === "ChangeExecuted" || event.kind === "ChangeCanceled") this.after.delete(event.pocket);
+      if (event.kind === "ChangeProposed" && event.changeId !== undefined && event.executableAt !== undefined) {
+        this.changes.set(event.pocket, { pocket: event.pocket, changeId: event.changeId.toString(), executableAt: event.executableAt.toString(), proposedSlot: event.proposedSlot.toString() });
+      } else if (event.kind === "ChangeProposed" || event.kind === "ChangeExecuted" || event.kind === "ChangeCanceled") {
+        this.changes.delete(event.pocket); // A proposal without its id is one the pocket no longer holds.
+      }
     }
   }
 
-  /** Pockets whose change can be executed at `slot`. */
-  due(slot: bigint): string[] {
-    return [...this.after].filter(([, after]) => slot >= after).map(([pocket]) => pocket);
+  /** The changes that have sat out both waits at `clock`. */
+  due(clock: ClusterClock): PendingChange[] {
+    return [...this.changes.values()].filter(change => timelockPassed({ executableAt: BigInt(change.executableAt), proposedSlot: BigInt(change.proposedSlot) }, clock));
   }
 
   forget(pocket: string): void {
-    this.after.delete(pocket);
+    this.changes.delete(pocket);
   }
 
   get size(): number {
-    return this.after.size;
+    return this.changes.size;
   }
 
-  snapshot(): [string, string][] {
-    return [...this.after].map(([pocket, slot]) => [pocket, slot.toString()]);
+  snapshot(): PendingChange[] {
+    return [...this.changes.values()];
   }
 
-  restore(entries: [string, string][]): void {
-    const restored = new Map<string, bigint>();
-    for (const entry of entries) {
-      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" || typeof entry[1] !== "string") throw new Error("invalid pending change snapshot");
-      const [pocket, slot] = entry;
-      if (new PublicKey(pocket).toBase58() !== pocket || restored.has(pocket)) throw new Error("invalid pending change snapshot");
-      if (!/^(0|[1-9][0-9]{0,19})$/.test(slot) || BigInt(slot) > 0xffffffffffffffffn) {
-        throw new Error("invalid pending change slot in watcher snapshot");
-      }
-      restored.set(pocket, BigInt(slot));
+  restore(entries: PendingChange[]): void {
+    const restored = new Map<string, PendingChange>(), number = (value: unknown) => typeof value === "string" && /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) <= 0xffffffffffffffffn;
+    for (const { pocket, changeId, executableAt, proposedSlot } of entries) {
+      if (typeof pocket !== "string" || new PublicKey(pocket).toBase58() !== pocket || restored.has(pocket) ||
+        ![changeId, executableAt, proposedSlot].every(number)) throw new Error("invalid pending change in watcher snapshot");
+      restored.set(pocket, { pocket, changeId, executableAt, proposedSlot });
     }
-    this.after.clear();
-    for (const [pocket, slot] of restored) this.after.set(pocket, slot);
+    this.changes.clear();
+    for (const [pocket, change] of restored) this.changes.set(pocket, change);
   }
 }
 
@@ -222,6 +226,10 @@ export class Watcher {
     undeliveredAlerts: 0, oldestUndeliveredAt: null as string | null, alertsGivenUp: 0 };
   /** Failed attempts per alert, by sequence. Kept in memory only, so a restart tries every saved alert again soon. */
   private readonly retries = new Map<number, { failures: number; at: number; refusedFor: number }>();
+  /** Pockets in the order the crank last tried them, so that the one that has waited longest comes first. */
+  private readonly cranked = new Set<string>();
+  /** Proposals already reported as given up, so that each is logged once per start. */
+  private readonly abandoned = new Set<string>();
   private readonly pace: RequestPace;
   private readonly pageSize: PageSize;
   private readonly failedReads: FailedReads;
@@ -403,23 +411,37 @@ export class Watcher {
     const supplied = this.logOverrides.get(listed.signature);
     if (!supplied) { const observed = await observeTransaction(this.reader, listed); this.pace.answered(); return observed; }
     console.warn(`watcher used the operator-supplied log for transaction ${listed.signature}`);
-    return supplied;
+    return placed(supplied, listed.slot);
   }
   /** A read the tick cannot do without. While draining it does not wait for its turn. */
   private ask<T>(read: () => Promise<T>): Promise<T> { return this.pace.ask(read, () => this.stopping); }
   private async crank(available: () => boolean): Promise<void> {
     this.state.renew(); this.pending.restore(this.state.snapshot().pending);
-    const slot = BigInt(await this.ask(() => this.connection.getSlot("confirmed")));
-    const pockets = new Set([...this.journal!.outstanding(), ...this.pending.due(slot)]);
+    const clock = await this.ask(() => readClusterClock(this.connection, "confirmed"));
+    const due = this.pending.due(clock).filter(change => !this.givenUp(change)).map(change => change.pocket);
+    const pockets = new Set([...this.journal!.outstanding(), ...due]);
     // Never help execute a change whose alert still waits for the receiver.
     for (const alert of this.state.outbox()) pockets.delete(String(alert.body.pocket));
+    // Pockets take turns: a change that keeps failing, or keeps waiting, must not use up every tick before another owner's.
+    for (const pocket of this.cranked) if (!pockets.has(pocket)) this.cranked.delete(pocket);
+    const waiting = [...[...pockets].filter(pocket => !this.cranked.has(pocket)), ...this.cranked];
     let admitted = 0;
-    for (const pocket of pockets) {
+    for (const pocket of waiting) {
       if (!available() || admitted++ >= this.limits.maximumTransactions) break;
+      this.cranked.delete(pocket); this.cranked.add(pocket);
       this.state.renew();
       try { await this.durableCranker!.execute(pocket); }
       catch { console.error("watcher crank not confirmed; retaining pending change"); }
     }
+  }
+  /** Whether the crank is finished with a change. If the chain still holds it, that is reported once: nobody executes it unless somebody else does. */
+  private givenUp(change: PendingChange): boolean {
+    const proposal = proposalId(change), key = `${change.pocket}:${proposal}`;
+    if (!this.journal!.settled(change.pocket, proposal)) return false;
+    if (this.journal!.get(change.pocket)!.state !== "finalized" && !this.abandoned.has(key)) {
+      this.abandoned.add(key); console.error(JSON.stringify({ event: "watcher_crank_given_up", pocket: change.pocket, changeId: change.changeId }));
+    }
+    return true;
   }
   /** Ticks at once and then every `intervalMs`; while history remains to be read, the next tick follows directly. */
   start(intervalMs = 5000): { stop(): void } {

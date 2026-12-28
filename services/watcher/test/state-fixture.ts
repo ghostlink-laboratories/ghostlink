@@ -10,8 +10,10 @@ import { Watcher, type WatcherOptions, type Notifier } from "../src/index.js";
 import { confirmed, propose } from "./transaction-fixture.js";
 export const info = (signature: string, slot = 1, err: unknown = null) => ({ signature, slot, err, memo: null, blockTime: 0 });
 export const pocket = Keypair.generate().publicKey;
-const after = Buffer.alloc(8); after.writeBigUInt64LE(100n);
-export const proposalLogs = frameAsProgramLogs(POCKET.toBase58(), ["Program data: " + Buffer.concat([eventDisc("ChangeProposed"), pocket.toBytes(), after]).toString("base64")]);
+const u64 = (n: bigint) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(n); return b; };
+/** The log of a proposal: change `id`, executable at `at`. */
+export const proposalLog = (id: bigint, at: bigint) => frameAsProgramLogs(POCKET.toBase58(), ["Program data: " + Buffer.concat([eventDisc("ChangeProposed"), pocket.toBytes(), u64(id), u64(at)]).toString("base64")]);
+export const proposalLogs = proposalLog(3n, 100n);
 export function stateWorld() {
   const directory = mkdtempSync(join(tmpdir(), "watcher-state-")), path = join(directory, "state.sqlite"), key = randomBytes(32);
   const scope: WatchScope = { genesisHash: Keypair.generate().publicKey.toBase58(), pocketProgram: POCKET.toBase58(), payer: null, receiver: "fixture", threshold: "1" };

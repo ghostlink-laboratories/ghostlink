@@ -4,10 +4,11 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { Keypair, Transaction, SystemProgram } from "@solana/web3.js";
+import { Keypair, Transaction, SystemProgram, type PublicKey } from "@solana/web3.js";
+import { TIMELOCK_MIN_SLOTS, TIMELOCK_SECS } from "@ghostlink/common";
 import bs58 from "bs58";
 import { CrankJournal } from "../src/journal.js";
-import { world } from "./fixture.js";
+import { DUE, PROPOSED_AT, clockAccount, world } from "./fixture.js";
 
 const clean: (() => void)[] = [];
 afterEach(() => { for (const fn of clean.reverse()) fn(); clean.length = 0; vi.restoreAllMocks(); });
@@ -69,7 +70,7 @@ describe("durable funded watcher", () => {
       SystemProgram.transfer({ fromPubkey: w.payer.publicKey, toPubkey: Keypair.generate().publicKey, lamports: 1 }));
     tx.sign(w.payer);
     j.prepare(w.pocket.toBase58(), "synthetic", { rawBase64: tx.serialize().toString("base64"), signature: bs58.encode(tx.signature!),
-      blockhash, minContextSlot: 101, lastValidBlockHeight: 200 }, 5000);
+      blockhash, minContextSlot: DUE, lastValidBlockHeight: 200 }, 5000);
     await expect(w.cranker(j).execute(w.pocket.toBase58())).rejects.toThrow(/identity mismatch/);
     expect(w.chain.sendRawTransaction).not.toHaveBeenCalled();
   });
@@ -78,7 +79,7 @@ describe("durable funded watcher", () => {
     const w = setup(), watcher = w.watcher();
     let complete!: () => void;
     w.chain.confirmTransaction.mockImplementationOnce(() => new Promise(resolve => {
-      complete = () => resolve({ value: { err: null }, context: { slot: 101 } });
+      complete = () => resolve({ value: { err: null }, context: { slot: DUE } });
     }));
     const active = watcher.tick();
     await vi.waitFor(() => expect(complete).toBeTypeOf("function"));
@@ -96,7 +97,7 @@ describe("durable funded watcher", () => {
     w.expire(); await expect(w.cranker(j).execute(w.pocket.toBase58())).rejects.toThrow();
     expect(j.get(w.pocket.toBase58())!.packet.signature).not.toBe(first.packet.signature); expect(j.spent()).toBe(10_000);
     j.close(); const reopened = w.open();
-    w.chain.getBlockHeight.mockResolvedValue(1000); w.slot(1200);
+    w.chain.getBlockHeight.mockResolvedValue(1000); w.slot(DUE + 1099);
     await expect(w.cranker(reopened).execute(w.pocket.toBase58())).rejects.toThrow(/budget/);
     expect(w.chain.sendRawTransaction).toHaveBeenCalledTimes(2); expect(reopened.spent()).toBe(10_000);
   });
@@ -106,10 +107,10 @@ describe("durable funded watcher", () => {
     w.chain.sendRawTransaction.mockRejectedValue(new Error("lost"));
     await expect(w.cranker(j).execute(pocket)).rejects.toThrow();
     const first = j.get(pocket)!;
-    w.after(200n); // Executed or cancelled by the owner, then replaced by a new proposal.
+    w.propose({ id: 2n }); // Cancelled by the owner, who then proposed the same change again.
     await w.cranker(j).execute(pocket); // Blockhash still valid: the old packet could land and keeps blocking.
     expect(j.get(pocket)).toMatchObject({ state: "pending", proposal: first.proposal }); expect(j.outstanding()).toEqual([pocket]);
-    w.chain.isBlockhashValid.mockResolvedValueOnce({ context: { slot: 400 }, value: true });
+    w.chain.isBlockhashValid.mockResolvedValueOnce({ context: { slot: DUE + 299 }, value: true });
     w.expire();
     await expect(w.cranker(j).execute(pocket)).rejects.toThrow(/conflicting/); // Contradictory expiry evidence still refuses.
     expect(j.get(pocket)!.state).toBe("pending");
@@ -127,7 +128,7 @@ describe("durable funded watcher", () => {
     w.chain.sendRawTransaction.mockRejectedValue(new Error("preflight: change already executed"));
     await expect(w.cranker(j).execute(pocket)).rejects.toThrow();
     const first = j.get(pocket)!;
-    w.pending(false); w.expire(); // No proposal remains and the status history is absent.
+    w.propose(undefined); w.expire(); // No proposal remains and the status history is absent.
     await w.cranker(j).execute(pocket);
     expect(j.get(pocket)).toMatchObject({ state: "superseded", proposal: first.proposal, packet: first.packet, fee: 5000 });
     expect(j.outstanding()).toEqual([]); expect(j.spent()).toBe(5000);
@@ -137,13 +138,40 @@ describe("durable funded watcher", () => {
     expect(j.get(pocket)!.state).toBe("superseded"); expect(w.chain.sendRawTransaction).toHaveBeenCalledOnce();
   });
 
+  it.each(["time", "slots"])("signs, reserves and sends nothing while the %s of the timelock have not passed", async missing => {
+    const w = setup(), j = w.open(), pocket = w.pocket.toBase58(), at = PROPOSED_AT + TIMELOCK_SECS, from = Number(TIMELOCK_MIN_SLOTS) + 1;
+    w.time(missing === "time" ? at - 1n : at + 10n ** 6n); w.slot(missing === "slots" ? from - 1 : from + 10 ** 6);
+    await w.cranker(j).execute(pocket); const watcher = w.watcher(j); await watcher.tick(); expect(watcher.pending.size).toBe(1);
+    expect(w.chain.getLatestBlockhashAndContext).not.toHaveBeenCalled(); expect(w.chain.sendRawTransaction).not.toHaveBeenCalled(); expect(j.get(pocket)).toBeUndefined(); expect(j.spent()).toBe(0);
+    w.time(at); w.slot(from); await w.cranker(j).execute(pocket); expect(w.chain.sendRawTransaction).toHaveBeenCalledOnce();
+  });
+
+  it("does not execute a change that was cancelled and proposed again before the new one's own waits are over", async () => {
+    const w = setup(), j = w.open(); w.propose({ id: 2n, executableAt: PROPOSED_AT + TIMELOCK_SECS + 60n, proposedSlot: 150n }); // The watcher still expects change 1.
+    const watcher = w.watcher(j); await watcher.tick(); expect(watcher.pending.snapshot()).toMatchObject([{ changeId: "1" }]);
+    expect(w.chain.sendRawTransaction).not.toHaveBeenCalled(); expect(j.spent()).toBe(0);
+  });
+
+  it("asks the clock account for a state at least as new as the pocket it read, and waits if there is none", async () => {
+    const w = setup(), j = w.open(), pocket = w.pocket.toBase58(), read = w.chain.getAccountInfoAndContext.getMockImplementation()!;
+    w.chain.getAccountInfoAndContext.mockImplementation(async (address: PublicKey, config: any) => address.equals(w.pocket) ? read(address, config) : { context: { slot: DUE }, value: clockAccount(DUE - 1, PROPOSED_AT * 2n) });
+    await expect(w.cranker(j).execute(pocket)).rejects.toThrow(/stale clock/); expect(j.spent()).toBe(0);
+    expect(w.chain.getAccountInfoAndContext.mock.calls.at(-1)![1]).toEqual({ commitment: "confirmed", minContextSlot: DUE });
+  });
+
+  it("waits for open positions before a policy change, which the pocket would refuse", async () => {
+    const w = setup(), j = w.open(), pocket = w.pocket.toBase58(); w.propose({ change: { policy: w.policy } }); w.positions(true);
+    await w.cranker(j).execute(pocket); expect(w.chain.sendRawTransaction).not.toHaveBeenCalled(); expect(j.spent()).toBe(0);
+    w.positions(false); await w.cranker(j).execute(pocket); expect(w.chain.sendRawTransaction).toHaveBeenCalledOnce();
+  });
+
   it("refuses wrong genesis/payer, stale RPC and invalid or excessive fees before sending", async () => {
     const w = setup(), j = w.open();
     expect(() => new CrankJournal(w.path, w.key, { ...w.scope, payer: Keypair.generate().publicKey.toBase58() }, { maximumFeeLamports: 1, totalBudgetLamports: 1 })).toThrow();
     w.chain.getGenesisHash.mockResolvedValueOnce(Keypair.generate().publicKey.toBase58());
     await expect(w.cranker(j).execute(w.pocket.toBase58())).rejects.toThrow(/genesis/);
     for (const fee of [null, 10_001, -1, NaN]) {
-      w.chain.getFeeForMessage.mockResolvedValueOnce({ context: { slot: 101 }, value: fee });
+      w.chain.getFeeForMessage.mockResolvedValueOnce({ context: { slot: DUE }, value: fee });
       await expect(w.cranker(j).execute(w.pocket.toBase58())).rejects.toThrow();
     }
     w.chain.getAccountInfoAndContext.mockResolvedValueOnce({ context: { slot: 0 }, value: null! });
@@ -161,7 +189,7 @@ describe("durable funded watcher", () => {
     await w.cranker(j).execute(w.pocket.toBase58());
     w.status(null); await w.cranker(j).execute(w.pocket.toBase58());
     expect(j.get(w.pocket.toBase58())?.state).toBe("confirmed"); expect(w.chain.sendRawTransaction).toHaveBeenCalledOnce();
-    w.status({ slot: 101, confirmations: null, err: { InstructionError: [0, "Custom"] }, confirmationStatus: "finalized" });
+    w.status({ slot: DUE, confirmations: null, err: { InstructionError: [0, "Custom"] }, confirmationStatus: "finalized" });
     await w.cranker(j).execute(w.pocket.toBase58()); await w.cranker(j).execute(w.pocket.toBase58());
     expect(j.get(w.pocket.toBase58())?.state).toBe("failed"); expect(w.chain.sendRawTransaction).toHaveBeenCalledOnce();
   });
