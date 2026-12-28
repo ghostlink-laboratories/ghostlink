@@ -344,7 +344,7 @@ describe("choosing a passkey", () => {
 
 describe("registering", () => {
   async function press(error?: Error) {
-    const register = vi.fn(async (_params: unknown, _options?: { timeoutMs?: number }) => { if (error) throw error; });
+    const register = vi.fn(async (_params: unknown, _options?: { timeoutMs?: number; pollMs?: number }) => { if (error) throw error; });
     const page = pageContext({ identity: await derive(), registered: null,
       client: vi.fn(async () => ({ witness: async () => { throw new IndexerRequestError("/registry", 404, ""); }, register }) as never) });
     mount(page);
@@ -357,9 +357,11 @@ describe("registering", () => {
   const operation = { route: "/register", requestIdHex: "ab".repeat(32), request: { walletPubkey: wallet.address } } as never;
   const receipt = { requestIdHex: "ab".repeat(32), state: "unknown", reason: "expired_without_landing" } as never;
 
-  it("waits long enough for a lost registration to be sent again", async () => {
+  it("waits long enough for a lost registration to be sent again, and asks the relayer less than its limit allows", async () => {
     const { page, register, screen } = await press();
-    expect(register.mock.calls[0]![1]!.timeoutMs).toBeGreaterThanOrEqual(180_000);
+    const { timeoutMs, pollMs } = register.mock.calls[0]![1]!;
+    expect(timeoutMs).toBeGreaterThanOrEqual(180_000);
+    expect(2 * 60_000 / pollMs!).toBeLessThan(30);
     expect(page.errors).toEqual([]);
     expect(screen).toContain("Registered. It can be used within a minute.");
   });

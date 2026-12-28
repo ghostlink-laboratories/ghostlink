@@ -17,8 +17,12 @@ import { Button, Frame, PASSKEY_WARNING, WalletPanel } from "./ui";
 
 const VISITED = "identity-app:visited-origins";
 
-/** Long enough for a registration that never lands to expire, which takes a minute or two, and for the one sent in its place. */
-const REGISTER_TIMEOUT_MS = 240_000;
+/**
+ * Long enough for a registration that never lands to expire, which takes a minute or two, and for the one sent in its
+ * place. Each look can be two requests and the relayer takes 30 a minute from one address, so look every 5 seconds:
+ * the second registration must not be refused because of the waiting.
+ */
+const REGISTER_WAIT = { timeoutMs: 240_000, pollMs: 5_000 };
 
 /** What the user reads when a registration did not finish. */
 function registrationProblem(error: unknown): unknown {
@@ -69,7 +73,7 @@ export function Registration() {
     }
     const gl = await client();
     try {
-      await gl.register({ identity: identity!, wallet: wallet!.publicKey, signMessage: wallet!.signer.signMessage }, { timeoutMs: REGISTER_TIMEOUT_MS });
+      await gl.register({ identity: identity!, wallet: wallet!.publicKey, signMessage: wallet!.signer.signMessage }, REGISTER_WAIT);
     } catch (e) {
       // One sent earlier landed after this page stopped waiting for it.
       if (!/already registered with this identity/.test(e instanceof Error ? e.message : "")) throw registrationProblem(e);
