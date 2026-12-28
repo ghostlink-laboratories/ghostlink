@@ -87,4 +87,46 @@ describe("relayer errors and settlement", () => {
     send.mockImplementation(async () => Response.json({ error: "bad", code: "bad_request" }, { status: 400 }));
     await expect(client.settle(operation())).rejects.toBeInstanceOf(RelayerRequestError);
   });
+
+  it("keeps a sent operation when status checks fail, whatever the failure", async () => {
+    const pendingReceipt = { requestIdHex: id, state: "pending", signature: "1".repeat(64) };
+    const failures: (() => Response)[] = [
+      () => { throw new TypeError("fetch failed"); },
+      () => Response.json({ error: "submission not found", code: "not_found" }, { status: 404 }),
+      () => Response.json({ error: "bad", code: "bad_request" }, { status: 400 }),
+      () => new Response("<html>", { status: 200 }),
+    ];
+    for (const failing of failures) {
+      let statusCalls = 0;
+      const send = vi.fn(async (_url: unknown, init?: RequestInit) => init?.method === "POST"
+        ? Response.json(pendingReceipt, { status: 202 }) : statusCalls++ === 0 ? failing() : Response.json(confirmed));
+      const client = new RelayerClient("https://relayer.test", send);
+      await expect(client.settle(operation(), { pollMs: 1 })).resolves.toMatchObject({ state: "confirmed" });
+      send.mockImplementation(async (_url: unknown, init?: RequestInit) => init?.method === "POST" ? Response.json(pendingReceipt, { status: 202 }) : failing());
+      const late = await client.settle(operation(), { timeoutMs: 20, pollMs: 5 }).catch((e: unknown) => e);
+      expect(late).toBeInstanceOf(RelayerOperationPendingError);
+      expect(late).toMatchObject({ operation: operation(), receipt: pendingReceipt });
+    }
+  });
+
+  it("treats a refused repeat of a sent operation as unknown, not as refused", async () => {
+    let posts = 0;
+    const send = vi.fn(async (_url: unknown, init?: RequestInit) => init?.method === "POST" && posts++ > 0
+      ? Response.json({ error: "already registered", code: "simulation_failed" }, { status: 422 })
+      : Response.json({ requestIdHex: id, state: "pending", signature: "1".repeat(64) }, { status: 202 }));
+    const late = await new RelayerClient("https://relayer.test", send).settle(operation(), { timeoutMs: 20, pollMs: 5 }).catch((e: unknown) => e);
+    expect(late).toBeInstanceOf(RelayerOperationPendingError);
+    expect(late).toMatchObject({ code: "simulation_failed", operation: operation() });
+  });
+
+  it("gives up on an unanswered submission without losing it, and accepts a trailing slash", async () => {
+    vi.useFakeTimers();
+    try {
+      const send = vi.fn((_url: string) => new Promise<Response>(() => undefined));
+      const waiting = new RelayerClient("https://relayer.test/", send as unknown as typeof fetch).submit(operation()).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await waiting).toMatchObject({ name: "RelayerOperationPendingError", operation: operation() });
+      expect(send.mock.calls[0]![0]).toBe("https://relayer.test/snapshot");
+    } finally { vi.useRealTimers(); }
+  });
 });

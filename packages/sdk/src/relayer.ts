@@ -1,5 +1,8 @@
-import { bytesToHex, relayerRequestDigest, type RelayerReceipt, type RelayerRequests, type RelayerRoute } from "@ghostlink/common";
-import { unboundFetch } from "./transport.js";
+import {
+  assertSecureUrl, bytesToHex, joinUrl, relayerRequestDigest, requestJson,
+  type JsonAnswer, type RelayerReceipt, type RelayerRequests, type RelayerRoute,
+} from "@ghostlink/common";
+import { SUBMIT_TIMEOUT_MS, unboundFetch } from "./transport.js";
 
 export interface PreparedRelayerOperation<R extends RelayerRoute = RelayerRoute> {
   route: R; requestIdHex: string; digestHex: string; request: RelayerRequests[R];
@@ -38,12 +41,12 @@ const STATUS_CODES: Readonly<Record<number, RelayerErrorCode>> = {
 
 interface RelayerHttpFailure { status: number; code: RelayerErrorCode; serverMessage: string }
 
-async function httpFailure(response: Response): Promise<RelayerHttpFailure> {
-  const body = await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+function httpFailure(answer: JsonAnswer): RelayerHttpFailure {
+  const body = answer.body as { error?: unknown; code?: unknown } | null | undefined;
   const code = typeof body?.code === "string" && RELAYER_ERROR_CODES.has(body.code) ? body.code as RelayerErrorCode
-    : STATUS_CODES[response.status] ?? "unknown";
+    : STATUS_CODES[answer.status] ?? "unknown";
   const serverMessage = typeof body?.error === "string" ? body.error.slice(0, 500) : "";
-  return { status: response.status, code, serverMessage };
+  return { status: answer.status, code, serverMessage };
 }
 
 /**
@@ -51,7 +54,9 @@ async function httpFailure(response: Response): Promise<RelayerHttpFailure> {
  * sent. `code` says why. `rate_limited` and `snapshot_cooldown` succeed
  * later with the same operation; `simulation_failed` means the chain would
  * reject it (a stale proof or nonce, a spent registration); the others mean
- * the request itself must change.
+ * the request itself must change. `settle` throws it only for the first
+ * send: once something may have been sent, a refusal proves nothing. From
+ * `status`, `not_found` says only that this relayer does not know the ID.
  */
 export class RelayerRequestError extends Error {
   readonly status: number;
@@ -69,7 +74,7 @@ export class RelayerRequestError extends Error {
 }
 
 /**
- * The outcome is unknown (transport failure, an unavailable relayer, a bad
+ * The outcome is unknown (transport failure, no answer in time, an unavailable relayer, a bad
  * receipt, or not yet confirmed): keep the operation and reconcile it with
  * `RelayerClient.settle`. When the relayer answered with an error, `status`,
  * `code` (for example `budget_exhausted` or `not_ready`) and `serverMessage`
@@ -115,7 +120,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** Receipts are provider evidence; independently verify chain effects before granting bot authority. */
 export class RelayerClient {
   readonly #fetch: typeof fetch;
+  /** `endpoint` must be https, or http on this machine. */
   constructor(private readonly endpoint: string, fetchFn?: typeof fetch) {
+    assertSecureUrl(endpoint, "relayer");
     this.#fetch = unboundFetch(fetchFn);
   }
   #check(value: unknown, id: string): RelayerReceipt {
@@ -137,53 +144,57 @@ export class RelayerClient {
     if (!/^[0-9a-f]{64}$/.test(operation.requestIdHex) || relayerRequestDigest(operation.route, operation.request) !== operation.digestHex) throw new Error("relayer operation was mutated");
     // Snapshot mutable caller data before yielding so a later mutation cannot replace the submitted request.
     const saved = JSON.parse(JSON.stringify(operation)) as PreparedRelayerOperation;
-    const id = saved.requestIdHex, url = `${this.endpoint}${saved.route}`;
+    const id = saved.requestIdHex, url = joinUrl(this.endpoint, saved.route);
     const body = JSON.stringify({ ...saved.request, requestIdHex: id });
-    let response: Response;
-    try { response = await this.#fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body }); }
+    let answer: JsonAnswer;
+    try { answer = await requestJson(this.#fetch, url, { method: "POST", headers: { "content-type": "application/json" }, body }, SUBMIT_TIMEOUT_MS); }
     catch { throw new RelayerOperationPendingError(saved); }
-    if (response.status >= 500 && response.status !== 502) throw new RelayerOperationPendingError(saved, undefined, await httpFailure(response));
-    if (!response.ok && response.status !== 502) throw new RelayerRequestError(await httpFailure(response), saved);
-    try { return this.#check(await response.json(), id); }
+    if (answer.status >= 500 && answer.status !== 502) throw new RelayerOperationPendingError(saved, undefined, httpFailure(answer));
+    if (!answer.ok && answer.status !== 502) throw new RelayerRequestError(httpFailure(answer), saved);
+    try { return this.#check(answer.body, id); }
     catch { throw new RelayerOperationPendingError(saved); }
   }
+  /** Asks once what the relayer knows about a request ID. */
   async status(requestIdHex: string): Promise<RelayerReceipt> {
     if (!/^[0-9a-f]{64}$/.test(requestIdHex)) throw new Error("invalid relayer request ID");
-    const response = await this.#fetch(`${this.endpoint}/submissions/${requestIdHex}`);
-    if (!response.ok) throw new RelayerRequestError(await httpFailure(response));
-    return this.#check(await response.json(), requestIdHex);
+    const answer = await requestJson(this.#fetch, joinUrl(this.endpoint, `/submissions/${requestIdHex}`));
+    if (!answer.ok) throw new RelayerRequestError(httpFailure(answer));
+    return this.#check(answer.body, requestIdHex);
   }
   /**
    * Submits the operation and reconciles it until it is confirmed or
    * finalized, it fails, or `timeoutMs` passes. Returns the confirmed
    * receipt. Throws `RelayerOperationFailedError` for a final on-chain
-   * failure, `RelayerRequestError` for a refusal, and
-   * `RelayerOperationPendingError` (keep `error.operation`, call `settle`
-   * again later) when the deadline passes first. Safe to call again with
-   * the same operation after a crash or a lost reply.
+   * failure, `RelayerRequestError` when the relayer refuses the first send,
+   * and `RelayerOperationPendingError` (keep `error.operation`, call
+   * `settle` again later) when the deadline passes first. After the first
+   * send, a lost, refused or "not found" status check leaves the outcome
+   * unknown, so it is asked again until the deadline. Safe to call again
+   * with the same operation after a crash or a lost reply.
    */
   async settle(operation: PreparedRelayerOperation, options: SettleOptions = {}): Promise<RelayerReceipt> {
     const timeoutMs = options.timeoutMs ?? 60_000, pollMs = options.pollMs ?? 500;
     if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || !Number.isFinite(pollMs) || pollMs < 0) throw new Error("invalid settle timing");
     const deadline = Date.now() + timeoutMs;
-    let receipt = await this.submit(operation);
+    const saved = JSON.parse(JSON.stringify(operation)) as PreparedRelayerOperation;
+    let receipt = await this.submit(saved);
+    let failure: RelayerHttpFailure | undefined;
     while (!["confirmed", "finalized", "failed"].includes(receipt.state)) {
-      if (Date.now() >= deadline) throw new RelayerOperationPendingError(operation, receipt);
+      if (Date.now() >= deadline) throw new RelayerOperationPendingError(saved, receipt, failure);
       await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
       try {
-        receipt = await this.status(operation.requestIdHex);
+        receipt = await this.status(saved.requestIdHex);
+        failure = undefined;
         // The original call may have saved a packet but lacked evidence to broadcast it.
         // Retry only this immutable request after reconciliation permits pending/preparing work.
-        if (receipt.state === "pending" || receipt.state === "preparing") receipt = await this.submit(operation);
+        if (receipt.state === "pending" || receipt.state === "preparing") receipt = await this.submit(saved);
       } catch (error) {
-        // An unavailable or rate-limiting relayer is an unknown outcome: keep polling until the deadline.
-        const transient = error instanceof RelayerOperationPendingError ||
-          (error instanceof RelayerRequestError && (error.status >= 500 || error.code === "rate_limited"));
-        if (!transient) throw error;
-        if (Date.now() >= deadline) throw error instanceof RelayerOperationPendingError ? error : new RelayerOperationPendingError(operation, receipt);
+        // Something may already be on its way, so no failure here is an answer: remember it and ask again.
+        failure = (error instanceof RelayerRequestError || error instanceof RelayerOperationPendingError) && error.status !== undefined
+          ? { status: error.status, code: error.code ?? "unknown", serverMessage: error.serverMessage ?? "" } : undefined;
       }
     }
-    if (receipt.state === "failed") throw new RelayerOperationFailedError(operation, receipt);
+    if (receipt.state === "failed") throw new RelayerOperationFailedError(saved, receipt);
     return receipt;
   }
 }
