@@ -13,7 +13,7 @@ import { RelayerJournal } from "../src/journal.js";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
-function fixture(wallClock = Date.now) {
+function fixture(wallClock = Date.now, maxInFlight = 4) {
   let now = 0, slot = 10, lamports = 100_000_000;
   const genesis = Keypair.generate().publicKey.toBase58(), payer = Keypair.generate();
   const dir = mkdtempSync(join(tmpdir(), "relayer-ops-")), path = join(dir, "journal.db");
@@ -26,7 +26,7 @@ function fixture(wallClock = Date.now) {
   };
   const reconcile = vi.fn(async (_ids: string[]) => {});
   const operations = new RelayerOperations({ connection, payer: payer.publicKey, genesisHash: genesis, journal, reconcile,
-    minimumBalanceLamports: 50_000_000, clock: () => now, probeTimeoutMs: 25, freshnessMs: 100, progressTimeoutMs: 200, maxInFlight: 2 });
+    minimumBalanceLamports: 50_000_000, clock: () => now, probeTimeoutMs: 25, freshnessMs: 100, progressTimeoutMs: 200, maxInFlight });
   cleanups.push(() => operations.stop());
   return { operations, connection, reconcile, journal, path, payer, genesis,
     advance: (elapsed = 1) => { now += elapsed; slot++; }, time: (elapsed: number) => { now += elapsed; }, balance: (value: number) => { lamports = value; } };
@@ -127,5 +127,20 @@ describe("relayer admission evidence", () => {
     expect(text).toContain("ghostlink_relayer_ready 0");
     for (const secret of [f.payer.publicKey.toBase58(), "private-test-value", f.path]) expect(text).not.toContain(secret);
     expect(text).toContain('ghostlink_rpc_available{provider="0"} 1'); expect(text.length).toBeLessThan(2400);
+  });
+
+  it("always keeps a slot for revoke and cancel, whatever slow general requests, status reads or sweeps hold", async () => {
+    for (const [maximum, general, reads, sweeps] of [[2, 1, 0, 0], [3, 1, 0, 1], [4, 1, 1, 1], [8, 5, 1, 1]] as const) {
+      const f = fixture(undefined, maximum); await ready(f);
+      const held: (() => void)[] = [], fill = (...request: Parameters<typeof f.operations.acquire>) => {
+        let taken = 0; for (let slot; (slot = f.operations.acquire(...request)); taken++) held.push(slot); return taken;
+      };
+      expect([fill("new"), fill("reconcile"), fill("new", "sweep")], `${maximum} slots`).toEqual([general, reads, sweeps]);
+      expect([fill("new", "snapshot"), fill("reconcile", "snapshot"), fill("reconcile", "sweep")]).toEqual([0, 0, 0]);
+      expect(f.operations.snapshot()).toMatchObject({ ready: true, active: maximum - 1 }); // A proxy must keep routing owner actions here.
+      expect(fill("new", "owner")).toBe(1); expect(f.operations.snapshot().ready).toBe(false);
+      for (const release of held) release();
+      expect(fill("new", "owner")).toBe(maximum); // Owner work may use every free slot.
+    }
   });
 });

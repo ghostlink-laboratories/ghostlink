@@ -49,7 +49,6 @@ export class RelayerOperations {
   #spent: string | null = null;
   #unsettled: string | null = null;
   #records = 0;
-  #activeNew = 0;
   #sampleAt = -Infinity;
   #progressAt = -Infinity;
   #slot?: number;
@@ -153,24 +152,33 @@ export class RelayerOperations {
       accepting: !this.#draining && !this.#stopped };
   }
   snapshot() {
-    const checks = { ...this.#checks(), capacity: this.#active < this.#maximum && this.#activeNew < this.#maximum - 1 };
+    const checks = { ...this.#checks(), capacity: this.#active < this.#maximum };
     const ready = Object.values(checks).every(Boolean);
     return { ready, ownerActionsOnly: ready && this.#generalLimit !== undefined, checks, active: this.#active, maximum: this.#maximum,
       spentLamports24h: this.#spent, unsettledLamports: this.#unsettled, retainedRecords: this.#records,
       probing: this.#probing, accepted: { ...this.#accepted }, rejected: { ...this.#rejected }, completed: { ...this.#completed } };
   }
 
+  /**
+   * How many slots may be in use when this kind of request takes one. Slow requests cannot keep
+   * out more urgent ones: general work leaves a slot to status reads and retries, both leave one
+   * to sweeps, and all of them leave one to revoke and cancel. Below four slots these overlap, but
+   * the last one is always kept for revoke and cancel.
+   */
+  #slotsFor(kind: Kind, work: RelayerWork): number {
+    return Math.max(1, this.#maximum - (work === "owner" ? 0 : work === "sweep" ? 1 : kind === "reconcile" ? 2 : 3));
+  }
   /** Status reads remain available during dependency failure/drain if capacity remains. */
   acquire(kind: Kind, work: RelayerWork = "general"): (() => void) | undefined {
     const { ready, ownerActionsOnly } = this.snapshot();
-    if (this.#stopped || this.#active >= this.#maximum || (kind === "new" && (!ready || (ownerActionsOnly && !isOwnerWork(work))))) {
+    if (this.#stopped || this.#active >= this.#slotsFor(kind, work) || (kind === "new" && (!ready || (ownerActionsOnly && !isOwnerWork(work))))) {
       this.#rejected[kind] = count(this.#rejected[kind]); return;
     }
-    this.#active++; if (kind === "new") this.#activeNew++; this.#accepted[kind] = count(this.#accepted[kind]);
+    this.#active++; this.#accepted[kind] = count(this.#accepted[kind]);
     let released = false;
     return () => {
       if (released) return;
-      released = true; this.#active--; if (kind === "new") this.#activeNew--; this.#completed[kind] = count(this.#completed[kind]);
+      released = true; this.#active--; this.#completed[kind] = count(this.#completed[kind]);
     };
   }
 }
