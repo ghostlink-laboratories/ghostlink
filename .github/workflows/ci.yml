@@ -40,7 +40,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
       - run: pnpm -r typecheck
-      - run: pnpm -r test
+      # Two packages with two workers each: one worker a core. By default there are up to
+      # sixteen, and tests that start real processes then run into their time limits.
+      - run: pnpm -r --workspace-concurrency=2 test
+        env:
+          VITEST_MAX_WORKERS: 2
       - run: pnpm test:scripts
       - run: pnpm test:package
       - run: pnpm test:package:bot
