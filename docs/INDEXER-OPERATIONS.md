@@ -108,7 +108,7 @@ The cost of saving a transaction does not grow with the history. Measured on one
 
 `node services/indexer/bench/throughput.mjs` measures ingestion against a local provider that answers every request after 50 ms. On the same PC and with default settings it applied 75 registrations a second, and 181 transactions a second that only name a GhostLink program. Hashing the tree takes about 7 ms per leaf, which limits one process to roughly 140 leaves a second whatever the provider does. These are single measurements, not a guarantee; repeat them on your own hardware and provider.
 
-A restart rebuilds both trees in memory leaf by leaf, about 3.5 ms each. That is over a minute for 20,000 leaves, and it grows with them. The service does not answer until it is done, so plan restarts, or run a second instance with its own state.
+A restart rebuilds both trees in memory leaf by leaf, about 3.5 ms each. That is over a minute for 20,000 leaves, and it grows with them. The indexer keeps its ownership of the state meanwhile, but it does not answer until it is done, so plan restarts, or run a second instance with its own state.
 
 Retention of the scan history, backup, key rotation and rollback reconciliation remain release work.
 

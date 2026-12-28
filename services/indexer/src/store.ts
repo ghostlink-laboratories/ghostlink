@@ -364,7 +364,8 @@ export class IndexerStore {
       cursors: Object.fromEntries(this.cursors), processedTransactions: [...this.processedTransactions] };
   }
 
-  restore(snap: Snapshot): void {
+  /** Hashes every leaf again, which can take minutes; `whileWorking` is called throughout. */
+  restore(snap: Snapshot, whileWorking?: () => void): void {
     // State from before root-history buckets has no leaf slots: rebuild it from chain history.
     if (!Array.isArray(snap.registrySlots) || !Array.isArray(snap.censusSlots) || !snap.completeBefore ||
       !Array.isArray(snap.pendingBindings) || !Array.isArray(snap.pendingCensus) ||
@@ -379,6 +380,7 @@ export class IndexerStore {
       const leaves = kind === "registry" ? snap.registryLeaves : snap.censusLeaves;
       const slots = kind === "registry" ? snap.registrySlots : snap.censusSlots;
       leaves.forEach((leaf, i) => {
+        if (i % 64 === 0) whileWorking?.();
         if (slotValue(slots[i]!) < (this.lastSlot(kind) ?? 0)) throw new TreeMismatchError(`${kind} leaf slot regressed — refusing to diverge from the chain`);
         this.recordLeaf(kind, leaf, slots[i]!);
       });

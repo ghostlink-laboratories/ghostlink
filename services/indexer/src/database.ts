@@ -175,6 +175,8 @@ export class IndexerDatabase {
   /** Cheap enough for every public read: this worker still holds the pinned state and its checkpoint. */
   assertLease(): void { this.#owned(); }
   renew(): void { this.#storage.transaction(() => { this.assertOwned(); this.#put("lease", { token: this.#token, until: this.clock() + 90_000 }); }); }
+  /** Renews once a third of the lease has gone, for long work during which no timer can. */
+  keepLease(): void { const lease = this.#get<{ token: string; until: number }>("lease"); if (!lease || lease.until - this.clock() < 60_000) this.renew(); }
   close(): void {
     if (this.#closed) return;
     try { this.#storage.transaction(() => { if (this.#get<{ token: string }>("lease")?.token === this.#token) this.#storage.db.prepare("DELETE FROM state WHERE name='lease'").run(); }); }

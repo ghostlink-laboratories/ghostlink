@@ -11,6 +11,7 @@ import { REGISTRY } from "@ghostlink/service-kit";
 import { EncryptedSqlite } from "@ghostlink/service-kit/storage";
 import { IndexerDatabase } from "../src/database.js";
 import { IndexerStore, type IndexedEvent } from "../src/store.js";
+import { chain } from "./chain-fixture.js";
 
 const cleanup: (() => void)[] = [], program = REGISTRY.toBase58(), info = (signature: string, slot = 1) => ({ signature, slot, err: null, memo: null, blockTime: 0 });
 afterEach(() => { for (const f of cleanup.reverse()) f(); cleanup.length = 0; });
@@ -57,6 +58,13 @@ describe("incremental state", () => {
     expect(view(restored)).toEqual(view(store)); expect(restored.latestCensus.get(`${wallet}:${mint}`)!.amount).toBe("6"); expect(restored.pockets.get("one")!.revoked).toBe(true);
     // And it goes on from there.
     apply(again, restored, [{ signature: "F", slot: 900, events: [p.registered(900), p.opened("one", 99n)] }]); expect(restored.registryLeaves).toHaveLength(3); expect(again.snapshot().pockets!.one).toMatchObject({ revoked: false, sessionExpirySlot: "99" });
+  });
+  it("keeps ownership while a long history is read back into the trees", async () => {
+    const w = world(), c = chain(); for (let n = 0; n < 128; n++) c.registered(`R${n}`, 1 + Math.floor(n / 2));
+    const first = w.open(); await c.start({ database: first }).tick(); c.matches(); first.close();
+    // Every leaf takes a second here, so reading them back takes longer than the 90-second lease.
+    const restored = new IndexerStore(), open = () => new IndexerDatabase(w.path, w.key, w.scope, () => restored.registryLeaves.length * 1000), db = open(); cleanup.push(() => db.close());
+    const poller = c.start({ database: db }, restored); expect(restored.registry.root).toBe(c.registry.root); expect(open).toThrow(/already owned/); await poller.tick(); expect(poller.status).toMatchObject({ catchingUp: false, lastError: null });
   });
   it("writes only what a transaction adds, however large the state is", () => {
     const w = world(), db = w.open(), store = new IndexerStore(), p = programs();

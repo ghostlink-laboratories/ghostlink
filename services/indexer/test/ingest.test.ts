@@ -56,6 +56,7 @@ describe("polling loop", () => {
   });
   it("waits for the timer after an error instead of hammering the provider", async () => {
     const c = chain(); c.registered("R0", 1); c.connection.getTransaction.mockRejectedValue(new Error("synthetic outage")); vi.spyOn(console, "error").mockImplementation(() => {});
-    const polling = c.start().start(30_000); await pause(150); polling.stop(); expect(c.connection.getTransaction).toHaveBeenCalledTimes(1);
+    const polling = c.start().start(30_000); await vi.waitFor(() => expect(console.error).toHaveBeenCalled(), { timeout: 5000 }); await pause(150); polling.stop();
+    expect(c.connection.getTransaction).toHaveBeenCalledTimes(1);
   });
 });

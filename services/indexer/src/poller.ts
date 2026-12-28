@@ -61,7 +61,8 @@ export class Poller {
     // In-process fixtures remain ephemeral; the hosted entry always supplies scoped persistent storage.
     this.database = options.database ?? new IndexerDatabase(":memory:", randomBytes(32), JSON.stringify(["ephemeral", programs.map(p => p.toBase58()), commitment]));
     if (options.reconcileRoots) store.withhold();
-    if (options.database) store.restore(this.database.snapshot());
+    // Hashing a long history takes longer than an ownership lease lasts, and no timer runs meanwhile.
+    if (options.database) { const keep = () => this.database.keepLease(); store.restore(this.database.snapshot(), keep); keep(); }
     else this.database.save(store); // Explicit ephemeral fixture only.
     store.advance(this.database.through()); // Buckets that ended by the last completed scan are servable.
   }

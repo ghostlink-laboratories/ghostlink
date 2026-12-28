@@ -52,7 +52,7 @@ Reading the chain and delivering alerts are separate. One FULL SQLite transactio
 
 An alert that fails is tried again after 5 seconds, then after twice as long each time, up to 5 minutes. Alerts of one pocket go out in order, so a refused alert holds back later alerts for the same pocket, never those of another. Up to 8 deliveries run at once. A restart tries every saved alert again at once. A lost reply or a crash before acknowledgment can redeliver the same body and ID. The receiver should atomically deduplicate `eventId` with its own durable handoff; HTTP success means receiver acceptance, not proof that a person saw the warning. There is no exactly-once delivery claim.
 
-The outbox holds 10,000 alerts. When it is full, reading waits until some are delivered; nothing is dropped. The receiver must therefore answer with a success status for pockets it does not care about too. Anyone can create a pocket and cause alerts for it, and alerts a receiver refuses for good stay in the outbox.
+The outbox holds 10,000 alerts. When it is full, reading waits until some are delivered; nothing is dropped. The receiver must therefore answer with a success status for pockets it does not care about too. The watcher follows every pocket of the deployment, not only yours, and an alert a receiver refuses for good stays in the outbox.
 
 Notifications are sent when:
 
