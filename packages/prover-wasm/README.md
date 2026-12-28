@@ -33,6 +33,7 @@ const client = await GhostLink.init({ cluster: "localnet", indexer: "http://127.
 - **Errors come back as errors.** A failed download, a pin mismatch (`integrity check failed for <url>`) or a snarkjs failure rejects `prove` with the original message and error name. If the worker script cannot load or the worker crashes, the proof rejects with `prover worker failed…` and the next proof starts a new worker.
 - **Cancellation and timeouts.** `prove(circuit, input, { signal })` accepts an `AbortSignal`. `timeoutMs`, set on the prover or per proof, limits how long a proof may run once its worker starts it, downloads included; it rejects with a `TimeoutError`. snarkjs cannot be interrupted, so cancelling or timing out a running proof stops its worker. A queued proof is simply removed.
 - **`terminate()`** stops the worker, rejects pending proofs and refuses later ones.
+- **Stalled downloads.** A download may take as long as it needs, but one that sends nothing for 30 seconds is given up, and the next proof starts it again.
 - **Early refusals.** An unknown circuit, a missing `owner` configuration or a malformed pin is refused before a worker starts or anything downloads.
 - **Artifact URLs** are resolved against the page before they reach the worker, so relative URLs mean what they mean in the page.
 
@@ -51,9 +52,15 @@ written literally inside the package, the pattern bundlers recognise:
 - **Anything else**, or to control the file yourself: pass `createWorker`. These were checked with Vite 7:
 
 ```ts
+import type { CircuitArtifacts } from "@ghostlink/prover-wasm";
+
+declare const login: CircuitArtifacts; // the URLs and pins from the first example
+
 // A package URL inside new Worker(new URL(...)):
 createWorkerProver({ login, createWorker: () => new Worker(new URL("@ghostlink/prover-wasm/worker", import.meta.url), { type: "module" }) });
+```
 
+```js
 // Vite's worker import:
 import ProverWorker from "@ghostlink/prover-wasm/worker?worker";
 createWorkerProver({ login, createWorker: () => new ProverWorker() });

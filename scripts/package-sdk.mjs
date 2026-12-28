@@ -1,7 +1,7 @@
 // Pack only public libraries and test them in a consumer outside the monorepo.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -123,8 +123,9 @@ const bot = softwareSession();
 const publicKey = sessionPublicKey(0, bot.key32);
 assert.equal('sign' in publicKey, false);
 const base = new Uint8Array(32).fill(2);
-const policy = { ...conservativePolicy(), oracleFeeds: [{ mint: base, feedId: new Uint8Array(32).fill(4), decimals: 9 }],
-  speculative: { dailyBuyCapUsdE6: 30000000n, maxCostExposureUsdE6: 20000000n, maxPositions: 2, baseMints: [base] } };
+const policy = conservativePolicy({ oracleFeeds: [{ mint: base, feedId: new Uint8Array(32).fill(4), decimals: 9 }],
+  speculative: { dailyBuyCapUsdE6: 30000000n, maxCostExposureUsdE6: 20000000n, maxPositions: 2, baseMints: [base] } });
+assert.throws(() => conservativePolicy({ oracleFeeds: policy.oracleFeeds }), /trade/);
 assert.deepEqual(policyFromDto(policyToDto(policy)), policy);
 const pocket = derivePocket(1n, new Uint8Array(32).fill(1), policy);
 // Legacy native deposit fixture, independently assembled from the wire format.
@@ -191,6 +192,7 @@ assert.deepEqual(await verifyLogin(request), { ok: true, appId: vectors.identity
 assert.deepEqual(require('@ghostlink/verify/keys/login_vk.json'), bundledLoginVerificationKey());
 assert.throws(() => require('@ghostlink/verify/dist/index.js'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
 assert.match((await verifyLogin({ ...request, expect: { ...request.expect, minSlot: undefined } })).reason, /freshness bound/);
+assert.equal((await verifyLogin({ ...request, expect: { ...request.expect, session: undefined } })).code, 'invalid_expectation');
 // The installed SDK's session signature is what the installed verifier accepts.
 const nonce = randomBytes(32);
 const { signature } = await session.sign(loginChallengeDigest(nonce));
@@ -281,9 +283,9 @@ if (real) {
   const started = Date.now();
   const { proof, publicSignals } = await prover.prove('login', input);
   assert.deepEqual(publicSignals, fixture.publicSignals);
-  const policy = { ...conservativePolicy(), oracleFeeds: vectors.policyWithFeeds.feeds.map((feed) => ({ mint: hexToBytes(feed.mint), feedId: hexToBytes(feed.feedId), decimals: feed.decimals })) };
+  const policy = conservativePolicy({ oracleFeeds: vectors.policyWithFeeds.feeds.map((feed) => ({ mint: hexToBytes(feed.mint), feedId: hexToBytes(feed.feedId), decimals: feed.decimals })) });
   const roots = async () => ({ registry: [vectors.circuits.login.public.registry_root], census: [vectors.circuits.login.public.census_root] });
-  assert.deepEqual(await verifyLogin({ proof, publicSignals, expectedDomain: vectors.identity.origin, roots, expect: { pocket: { policy, sessionKind: 0 } } }), { ok: true, appId: vectors.identity.appId });
+  assert.deepEqual(await verifyLogin({ proof, publicSignals, expectedDomain: vectors.identity.origin, roots, allowUnboundSession: true, expect: { pocket: { policy, sessionKind: 0 } } }), { ok: true, appId: vectors.identity.appId });
   assert.equal(threads.length, 4);
   prover.terminate();
   console.log('Installed worker entry: real login proof in a worker thread (' + (Date.now() - started) + ' ms) verified by @ghostlink/verify; timeout stopped its thread.');
@@ -328,7 +330,7 @@ const nonce = new Uint8Array(randomBytes(32));
 const signature = new Uint8Array(sign(null, verify.loginChallengeDigest(nonce), privateKey));
 assert.equal(verify.verifyLoginChallenge({ key32, nonce, signature }), true);
 const pub = vectors.circuits.login.public;
-const result = await verify.verifyLogin({ proof: fixture.proof, publicSignals: fixture.publicSignals, expectedDomain: vectors.identity.origin,
+const result = await verify.verifyLogin({ proof: fixture.proof, publicSignals: fixture.publicSignals, expectedDomain: vectors.identity.origin, allowUnboundSession: true,
   roots: async () => ({ registry: [pub.registry_root], census: [pub.census_root] }) });
 assert.equal(result.ok, false);
 assert.match(result.reason, /^proof verifier unavailable on this runtime \\(server configuration\\): .*disallowed by embedder/);
@@ -421,13 +423,27 @@ const handoff = (options: RequestLoginOptions): Promise<HandoffLogin> => request
 void handoffProps; void handoff;
 ${includeBot ? "import { BotOnboarding, type BotOnboardingOptions, type BotConsent, type BotIntentParams, type BotOrderStatus } from '@ghostlink/bot';\nconst initBot = (options: BotOnboardingOptions) => new BotOnboarding(options);\nconst prepare = (m: BotOnboarding, c: BotConsent, requestKey: string, params: BotIntentParams) => m.prepareIntent(c.id, c, { requestKey, params });\nconst status = (m: BotOnboarding, c: BotConsent, requestKey: string): BotOrderStatus => m.orderStatus(c.id, c, requestKey);\nvoid initBot; void prepare; void status;" : ""}
 `);
-  // Every ```ts example in these documents must compile against the installed archives, so documented
-  // flows cannot drift from the API. A document's examples form one program in order (later ones use what
-  // earlier ones built); their `import { ... } from "..."` lines are merged at the top.
-  const snippetDocs = ["README.md", "packages/sdk/README.md", "packages/verify/README.md", "docs/INTEGRATIONS.md", "docs/OWNER-RECOVERY.md", "docs/IDENTITY-HANDOFF.md"];
-  const snippetFiles = [];
+  // Every ```ts and ```tsx example in the READMEs, the guides and these documents must compile against the
+  // installed archives, so documented flows cannot drift from the API. A document's ```ts examples form one
+  // program in order (later ones use what earlier ones built); their `import { ... } from "..."` lines are
+  // merged at the top. Each ```tsx example is a module of its own.
+  const markdown = dir => readdirSync(join(root, dir)).filter(name => name.endsWith(".md")).map(name => `${dir}/${name}`);
+  const snippetDocs = ["README.md", "examples/README.md",
+    ...readdirSync(join(root, "packages")).map(name => `packages/${name}/README.md`).filter(doc => existsSync(join(root, doc))),
+    ...markdown("docs/guides"), "docs/INTEGRATIONS.md", "docs/OWNER-RECOVERY.md", "docs/OWNER-CONSENT.md", "docs/IDENTITY-HANDOFF.md",
+    "docs/WALKTHROUGH.md", "docs/BOT-COMPATIBILITY.md"];
+  const snippetFiles = [], skipped = [];
   for (const doc of snippetDocs) {
-    const blocks = [...readFileSync(join(root, doc), "utf8").replace(/\r\n/g, "\n").matchAll(/^```ts\n([\s\S]*?)^```$/gm)].map(m => m[1]);
+    const text = readFileSync(join(root, doc), "utf8").replace(/\r\n/g, "\n");
+    const examples = language => [...text.matchAll(new RegExp(`^\`\`\`${language}\\n([\\s\\S]*?)^\`\`\`$`, "gm"))].map(m => m[1]);
+    const blocks = examples("ts"), components = examples("tsx"), name = `doc-${doc.replace(/[\\/.]/g, "-")}`;
+    // The bot and service packages are installed only with --bot.
+    if (!includeBot && [...blocks, ...components].some(block => /from "@ghostlink\/(bot|service-kit)/.test(block))) { skipped.push(doc); continue; }
+    components.forEach((component, i) => {
+      const file = `${name}-${i + 1}.tsx`;
+      writeFileSync(join(consumer, file), component);
+      snippetFiles.push(file);
+    });
     if (blocks.length === 0) continue;
     const imports = new Map();
     const bodies = blocks.map(block => block.replace(/^import\s+(type\s+)?\{([^}]*)\}\s*from\s*"([^"]+)";?[ \t]*$/gm, (_, typeOnly, names, from) => {
@@ -439,17 +455,17 @@ ${includeBot ? "import { BotOnboarding, type BotOnboardingOptions, type BotConse
     if (bodies.some(body => /^\s*import\s/m.test(body))) throw new Error(`${doc}: write example imports as import { ... } from "..."`);
     const header = [...imports].map(([from, names]) =>
       `import { ${[...names].filter(n => !(n.startsWith("type ") && names.has(n.slice(5)))).join(", ")} } from "${from}";`);
-    const file = `doc-${doc.replace(/[\\/.]/g, "-")}.mts`;
+    const file = `${name}.mts`;
     writeFileSync(join(consumer, file), `${header.join("\n")}\n${bodies.join("\n")}\nexport {};\n`);
     snippetFiles.push(file);
   }
-  if (snippetFiles.length < 4) throw new Error(`expected TypeScript examples in the README files, found ${snippetFiles.length} documents`);
+  if (snippetFiles.length < 10) throw new Error(`expected TypeScript examples in the documents, found ${snippetFiles.length} files`);
   const require = createRequire(join(root, "packages", "sdk", "package.json"));
   // Both resolution modes integrators use: Node's (NodeNext) and bundlers' (Bundler, as in Next.js and Vite).
   for (const resolution of [["--module", "NodeNext", "--moduleResolution", "NodeNext"], ["--module", "ESNext", "--moduleResolution", "Bundler"]]) {
-    execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", ...resolution, "check.mts", ...snippetFiles], { cwd: consumer, stdio: "inherit" });
+    execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--jsx", "react-jsx", ...resolution, "check.mts", ...snippetFiles], { cwd: consumer, stdio: "inherit" });
   }
-  console.log(`Documentation examples compiled: ${snippetFiles.join(", ")}`);
+  console.log(`Documentation examples compiled: ${snippetFiles.join(", ")}${skipped.length ? ` (with --bot also: ${skipped.join(", ")})` : ""}`);
   // Best effort: a locked file on Windows must not fail a check that already passed.
   try { rmSync(consumer, { recursive: true, force: true, maxRetries: 3 }); } catch { console.warn(`Could not remove ${consumer}`); }
   console.log("Isolated consumer and type declarations verified");

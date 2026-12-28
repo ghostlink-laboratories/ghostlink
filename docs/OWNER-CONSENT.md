@@ -12,49 +12,54 @@ Pin the manifest digest in trusted owner configuration. Never accept a manifest 
 
 Manifests expire within seven days. `update` requires the next revision, previous digest, unchanged deployment/owner origin, and retained identity mappings. Disabled entries cannot be revived. The release/configuration system must persist the latest approved revision and enforce this continuity across restarts; constructing a new registry from an old trusted pin alone cannot detect rollback. A changed revision invalidates outstanding reviews. Disabling a registry entry prevents new approvals, but **does not revoke existing on-chain authority**.
 
-The candidate accepts only the existing local program IDs and a pinned disposable-validator genesis hash. It explicitly refuses devnet and mainnet genesis hashes. Changing a label to `localnet` is insufficient.
+The registry names one deployment: cluster, genesis hash and the three program IDs. It accepts a local validator, pinned by its own genesis hash. It accepts devnet or mainnet only with that cluster's own genesis hash and the operator's own program IDs, all three different from the built-in ones ([deployments](DEPLOYMENTS.md)); the built-in IDs are the preserved V1 programs there. A `localnet` label on a public cluster's genesis hash is refused.
+
+A policy that could never trade is refused when the registry is loaded: it needs a price feed for at least two mints, or for one mint plus speculative limits.
 
 ## Owner flow
 
 1. Load the pinned registry from trusted configuration. Resolve the requested application ID through it; refuse unknown/disabled/expired entries. Do not take a backend URL or origin directly from a partner message.
 2. Authenticate raw Telegram Mini App `initData` using `verifyTelegramOwnerInitData(raw, application.telegramBotId)`. Its production key is pinned; a test environment is an explicit trusted configuration choice. It verifies the Ed25519 signature, bot ID, user ID and five-minute freshness window without the bot token. The algorithm follows [Telegram's third-party validation specification](https://core.telegram.org/bots/webapps#validating-data-for-third-party-use). The bot backend separately verifies its HMAC. Missing or invalid signatures must not fall back to `initDataUnsafe` or a caller-provided user ID.
-3. Derive the identity locally in the owner context. Derive `appId(identity.sField, domainHash(application.appOrigin))`. Choose the recovery home and session expiry in the owner UI. For renewal, read the confirmed existing pocket and use its current policy/home and a strictly later expiry. Do not silently replace an existing session or change permissions.
+3. Derive the identity locally in the owner context. Derive `appId(identity.sField, domainHash(application.appOrigin))`. Choose the recovery home and session expiry in the owner UI. Before the owner chooses, say this plainly: the pocket is public, its record shows the owner's ID at this app next to the home address, and anyone, the app included, can then connect the two. Recommend a fresh home address used for nothing else, whose key the owner keeps, because funds return only there. For renewal, read the confirmed existing pocket and use its current policy/home and a strictly later expiry. Do not silently replace an existing session or change permissions.
 4. Send only `{ requestKey, appId, home, sessionExpirySlot }` to the registered backend's `/requests`, with raw `initData` in the authorization header. Use a random idempotency key and preserve it for retries. Enforce response size/time limits, `redirect: "error"` and `cache: "no-store"`; never redirect authentication to an unregistered host. The backend returns a public pending consent.
-5. Pass that response and the locally selected expectations to `controller.review`. It verifies the bot/user, deployment, derived pocket, home, exact approved policy, Ed25519 key, expiry and fresh chain context. Display the returned immutable review, including bot identity, origin, policy amounts/assets, expiry and recovery home. Require an explicit owner approval before proving.
+5. Pass that response and the locally selected expectations to `controller.review`. It verifies the bot/user, deployment, derived pocket, home, exact approved policy, Ed25519 key, expiry and fresh chain context. Display the returned immutable review, including bot identity, origin, policy amounts/assets, expiry and recovery home, with the note that opening the pocket makes the home public next to the owner's ID at the app. Require an explicit owner approval before proving.
 6. Call `controller.prove` with the same review object, identity, verified witnesses and local prover. Additional holdings claims need their own clear disclosure. The controller binds the proof to the pocket's current revocation epoch, read through `readAuthorizationEpoch` (zero before the pocket exists): a revoke makes every proof made before it unusable, so a proof cannot outlive a revocation ([ADR 0006](adr/0006-pocket-hardening.md)). It checks all 12 proof public signals and rechecks registry, cancellation, time, genesis, chain progress and the epoch before returning authorization; a revoke that lands while proving fails the review. It releases each review at most once. It does not send private inputs anywhere or submit a transaction.
 7. Use `client.pocketFor` and `client.openSession` with the returned authorization and reviewed policy/home. Keep the relayer/indexer/RPC endpoints in trusted owner configuration. After submission, ask the bot backend to confirm; it checks the actual confirmed account. A released proof, HTTP success or transaction signature alone is not activation evidence.
 
 ```ts
-import { PublicKey } from '@solana/web3.js';
-import { POCKET_PROGRAM_ID, pocketAuthorizationEpoch } from '@ghostlink/common';
-import { OwnerConsentController, policyFromDto } from '@ghostlink/sdk';
+import { PublicKey, type Connection } from "@solana/web3.js";
+import { POCKET_PROGRAM_ID, pocketAuthorizationEpoch } from "@ghostlink/common";
+import { OwnerConsentController, policyFromDto, type ApplicationRegistry, type DerivedIdentity, type GhostLink,
+  type LoginWitnessData, type Prover, type TrustedApplication } from "@ghostlink/sdk";
 
-// registry, connection and localProver are trusted owner configuration.
+// Trusted owner configuration, and what the steps above produced.
+declare const registry: ApplicationRegistry, application: TrustedApplication, connection: Connection, localProver: Prover, client: GhostLink;
+declare const botResponse: unknown, telegramUserId: string;      // step 4; step 2, from verifyTelegramOwnerInitData
+declare const identity: DerivedIdentity, witness: LoginWitnessData;
+declare const home: Uint8Array, expirySlot: bigint;              // chosen by the owner in step 3
+declare function ownerApproves(review: object): Promise<boolean>; // shows the review and waits for an explicit yes
+
 const controller = new OwnerConsentController({
   registry,
   readChainContext: async minContextSlot => ({
     genesisHash: await connection.getGenesisHash(),
-    slot: await connection.getSlot({ commitment: 'confirmed', minContextSlot }),
+    slot: await connection.getSlot({ commitment: "confirmed", minContextSlot }),
   }),
   // The same trusted RPC: the pocket's revocation epoch, 0n before the pocket exists.
   readAuthorizationEpoch: async (pocket, minContextSlot) => {
-    const account = await connection.getAccountInfo(new PublicKey(pocket), { commitment: 'confirmed', minContextSlot });
+    const account = await connection.getAccountInfo(new PublicKey(pocket), { commitment: "confirmed", minContextSlot });
     if (!account) return 0n;
-    if (!account.owner.equals(new PublicKey(POCKET_PROGRAM_ID))) throw new Error('unexpected pocket owner');
+    if (!account.owner.equals(new PublicKey(POCKET_PROGRAM_ID))) throw new Error("unexpected pocket owner");
     return pocketAuthorizationEpoch(account.data);
   },
 });
-const review = await controller.review(botResponse, {
-  applicationId, telegramUserId: authenticatedTelegram.userId,
-  identity, home, expirySlot,
-});
-// Render review; await the owner's explicit approval in the host interface.
-const authorization = await controller.prove(review, { identity, witness, prover: localProver });
-const policy = policyFromDto(application.policy); // Application was resolved from the pinned registry.
-const pocket = client.pocketFor(authorization, home, policy);
-await client.openSession(authorization, pocket, {
-  mint: new Uint8Array(32), threshold: 0n, minSlot: 0n, claim: false,
-});
+const review = await controller.review(botResponse, { applicationId: application.id, telegramUserId, identity, home, expirySlot });
+if (await ownerApproves(review)) {
+  const authorization = await controller.prove(review, { identity, witness, prover: localProver });
+  const policy = policyFromDto(application.policy); // the application came from the pinned registry
+  const pocket = client.pocketFor(authorization, home, policy);
+  await client.openSession(authorization, pocket);
+}
 ```
 
 Ordinary `GhostLink` browser calls remain scoped to the actual page origin. The owner controller deliberately derives for a vetted partner origin while executing on the separate owner origin. The owner page must be top-level. Node/native callers explicitly configure `nodeOwnerOrigin`; that override is ignored in browsers. This is not a sandbox against malicious code already running in the owner page.

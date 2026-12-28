@@ -40,12 +40,11 @@ The install check uses a temporary project outside the workspace and exercises i
 ## Operator setup
 
 ```ts
-import { readFileSync } from 'node:fs';
-import { BotKeyStore, BotOnboarding, createBotAuthorizationServer,
-  type BotOnboardingOptions } from '@ghostlink/bot';
+import { readFileSync } from "node:fs";
+import { BotKeyStore, BotOnboarding, createBotAuthorizationServer, type BotOnboardingOptions } from "@ghostlink/bot";
 
 export function startBot(
-  options: Omit<BotOnboardingOptions, 'store'>,
+  options: Omit<BotOnboardingOptions, "store">,
   trustedOwnerOrigin: string,
   databasePath: string,
   encryptionKeyPath: string,
@@ -57,12 +56,12 @@ export function startBot(
   key.fill(0);
   const manager = new BotOnboarding({ ...options, store });
   const server = createBotAuthorizationServer(manager, trustedOwnerOrigin);
-  server.listen(8791, '127.0.0.1');
+  server.listen(8791, "127.0.0.1");
   return { manager, store, server };
 }
 ```
 
-`options` contains the operator's bot token, a confirmed Solana RPC connection, vetted application origin, exact policy, and deployment (cluster, full genesis hash and Pocket/Registry/Census program IDs). Build it from the operator's [deployment manifest](../../docs/DEPLOYMENTS.md), named by `GHOSTLINK_DEPLOYMENT` like the services: `botDeployment(loadDeploymentConfig(), await connection.getGenesisHash())`, with `botDeployment` from `@ghostlink/common` and `loadDeploymentConfig` from `@ghostlink/service-kit`. These values come from trusted configuration, never the consent request. The RPC genesis is checked before creating consent and before each activation/signature. The devnet and mainnet genesis hashes are refused unless the deployment is for that cluster and uses its own program IDs, never the built-in ones. A fresh local genesis is not evidence that an unreviewed program is safe: load the reviewed binaries yourself.
+`options` contains the operator's bot token, a confirmed Solana RPC connection, vetted application origin, exact policy (`conservativePolicy({ oracleFeeds, ... })` from `@ghostlink/common`: a policy without price feeds could never trade and is refused), and deployment (cluster, full genesis hash and Pocket/Registry/Census program IDs). Build it from the operator's [deployment manifest](../../docs/DEPLOYMENTS.md), named by `GHOSTLINK_DEPLOYMENT` like the services: `botDeployment(loadDeploymentConfig(), await connection.getGenesisHash())`, with `botDeployment` from `@ghostlink/common` and `loadDeploymentConfig` from `@ghostlink/service-kit`. These values come from trusted configuration, never the consent request. The RPC genesis is checked before creating consent and before each activation/signature. The devnet and mainnet genesis hashes are refused unless the deployment is for that cluster and uses its own program IDs, never the built-in ones. A fresh local genesis is not evidence that an unreviewed program is safe: load the reviewed binaries yourself.
 
 Keep the bot token, database encryption key and RPC credentials in secret storage outside source control. Terminate HTTPS at an authenticated deployment boundary, redact Authorization headers and disable request-body logging. Restrict the database directory to the service account; on Windows configure its ACL explicitly. The service binds loopback in this example. Each signed-in Telegram user has an allowance of their own (30 requests a minute). Requests that fail to sign in, or to claim a pairing, are counted per client address instead (30 a minute), and that count never refuses a request with a valid sign-in. Behind a proxy you run that writes `x-forwarded-for`, pass `{ trustProxy: true }` as the third argument of `createBotAuthorizationServer`; otherwise every client shares the proxy's address for failed requests. `userRequestsPerMinute` and `failedRequestsPerMinute` change the limits. Configure proxy-level limits for a real deployment too. The server permits eight active operations and refuses excess work with 503; it does not retain an unbounded waiting queue. Configure RPC transport timeouts and cancellation as part of the operator connection.
 
@@ -92,18 +91,25 @@ Pairing data is process-local, encrypted in memory, bounded to three entries per
 Use one stable request key for one business command, such as a hash of the authenticated Telegram update and action identity. Persist that mapping in your strategy system. Reuse it on every retry; a fresh random key on each attempt represents a different order.
 
 ```ts
-import { sessionPublicKey } from '@ghostlink/sdk';
+import { sessionPublicKey, type GhostLink } from "@ghostlink/sdk";
+import { type BotConsent, type BotIntentParams } from "@ghostlink/bot";
 
-// consent and who come from the authenticated backend's completed consent flow.
+declare const manager: BotOnboarding, client: GhostLink;      // from startBot; from GhostLink.init with your solver
+declare const consent: BotConsent;                            // a confirmed consent of the signed-in Telegram user
+declare const who: Parameters<BotOnboarding["prepareIntent"]>[1]; // that user, as your backend authenticated them
+declare const durableCommandKey: string, trade: BotIntentParams;
+
 const signed = await manager.prepareIntent(consent.id, who, {
   requestKey: durableCommandKey, // 16–64 bytes as lowercase hex
-  params: { inMint, inMax, outMint, outMin, deadlineSlot }, // nonce is allocated here
+  params: trade, // inMint, inMax, outMint, outMin, deadlineSlot; the nonce is allocated here
 });
-const publicSession = sessionPublicKey(0, Buffer.from(consent.sessionKeyHex, 'hex'));
+const publicSession = sessionPublicKey(0, Buffer.from(consent.sessionKeyHex, "hex"));
 const outcome = await client.submitSignedIntent(signed, publicSession);
 // Inspect outcome.state. Pending/unknown requires polling this same intent hash.
 const next = await client.intentStatus(outcome.intentHashHex);
 ```
+
+If the solver refuses the trade or its answer is lost, `submitSignedIntent` throws `IntentSubmissionError` with the same `intentHashHex`. After a lost answer the trade may still go through: poll that hash, and never sign a new order in its place.
 
 The database commits the nonce and exact intent before signing, then commits the verified signature before returning it. Identical requests recover the same intent/signature after a restart. Reusing a key for changed amounts, mints, deadlines or consent fails. A cancelled, failed or uncertain order never releases its nonce for reuse. All workers for a pocket must share the same local SQLite database; unrelated databases and external direct signers are not coordinated. Existing `signIntent` calls with explicit nonces now use the same counter and cannot move backwards or conflict with an allocation. Prefer `prepareIntent` for new integrations.
 
