@@ -540,7 +540,7 @@ fn a_sweep_leaves_lamports_an_empty_home_could_not_keep() {
 }
 
 #[test]
-fn a_sweep_skips_an_account_that_another_sweep_already_closed() {
+fn a_sweep_skips_what_is_not_the_pockets_token_account() {
     let mut w = world(false);
     let args = intent(&w, 7, w.usdc, 25_000_000, w.sol, 160_000_000);
     let legs = priced(&w);
@@ -558,10 +558,29 @@ fn a_sweep_skips_an_account_that_another_sweep_already_closed() {
     assert_eq!(w.h.token_balance(&home_usdc), Some(75_000_000));
     assert_eq!(w.h.token_balance(&home_sol), Some(160_000_000));
 
-    // An account of another kind is still refused, not skipped.
-    let other = w.usdc_price;
-    let err = session_sweep(&mut w, &[(other, home_usdc)]).unwrap_err();
-    assert!(err.contains(BAD_TOKEN_ACCOUNT), "{err}");
+    // An account of another kind, a stranger's token account and a pair of
+    // two mints are skipped too: nothing in them moves, and the account next
+    // to them still goes home.
+    let (stranger, usdc_left, sol_left) = (Pubkey::new_unique(), Pubkey::new_unique(), Pubkey::new_unique());
+    w.h.svm.set_account(stranger, token_account(&usdc, &Pubkey::new_unique(), 5)).unwrap();
+    for (address, amount) in [(usdc_left, 6), (sol_left, 7)] {
+        let mint = if address == usdc_left { usdc } else { sol };
+        w.h.svm.set_account(address, token_account(&mint, &w.pocket, amount)).unwrap();
+    }
+    let price = w.usdc_price;
+    session_sweep(&mut w, &[(price, home_usdc), (stranger, home_usdc), (usdc_left, home_sol), (sol_left, home_sol)])
+        .expect("a batch with accounts it cannot sweep");
+    assert_eq!((w.h.token_balance(&stranger), w.h.token_balance(&usdc_left)), (Some(5), Some(6)), "left where they are");
+    assert_eq!((w.h.token_balance(&home_usdc), w.h.token_balance(&home_sol)), (Some(75_000_000), Some(160_000_007)));
+
+    // Where the funds go is as strict as before, whatever the source's mint.
+    let elsewhere = Pubkey::new_unique();
+    for mint in [usdc, sol] {
+        w.h.svm.set_account(elsewhere, token_account(&mint, &Pubkey::new_unique(), 0)).unwrap();
+        let err = session_sweep(&mut w, &[(usdc_left, elsewhere)]).unwrap_err();
+        assert!(err.contains(BAD_TOKEN_ACCOUNT), "{err}");
+    }
+    assert_eq!((w.h.token_balance(&usdc_left), w.h.token_balance(&elsewhere)), (Some(6), Some(0)));
 }
 
 // ---- Finding 5: unsynced wrapped SOL ---------------------------------------

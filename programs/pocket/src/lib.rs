@@ -38,7 +38,7 @@ use solana_sha256_hasher::hashv;
 use anchor_lang::solana_program::sysvar::instructions::{
     load_current_index_checked, load_instruction_at_checked,
 };
-use anchor_lang::{system_program, Discriminator};
+use anchor_lang::Discriminator;
 
 use ghostlink_verifier::encoding::{is_in_field, reduce_to_field, split32, u64_fe, ZERO_FE, ONE_FE};
 use ghostlink_verifier::intent::Intent;
@@ -529,11 +529,15 @@ pub mod ghostlink_pocket {
     /// can only move funds to the same home. A session signature is good
     /// for one sweep.
     ///
-    /// A source that is already closed is skipped: another sweep emptied it
-    /// first, and that must not make the rest of this one fail.
+    /// Whoever holds an account's key, or may close it, can change what is
+    /// at that address before this sweep lands. That must not make the rest
+    /// of the batch fail, so a source that is not a token account of this
+    /// pocket, or not of its destination's mint, is skipped. A mistyped
+    /// source is skipped the same way: the sender must read back which
+    /// accounts were swept. The destinations stay strictly checked.
     ///
-    /// A frozen source is skipped: no transfer or close can succeed, and it
-    /// must never make the rest of the recovery fail. With an owner proof
+    /// A frozen source is skipped too: no transfer or close can succeed.
+    /// With an owner proof
     /// a speculative position held in it is written off (cleared), so it
     /// can never block a policy change either.
     pub fn sweep_home<'info>(
@@ -570,11 +574,10 @@ pub mod ghostlink_pocket {
         for pair in rest.chunks(2) {
             let src_info = &pair[0];
             let dst_info = &pair[1];
-            if src_info.data_is_empty() && src_info.owner == &system_program::ID {
+            let Ok(src) = parse_token_account_any_state(src_info) else { continue };
+            if src.owner != pocket_key {
                 continue;
             }
-            let src = parse_token_account_any_state(src_info)?;
-            require!(src.owner == pocket_key, PocketError::BadTokenAccount);
             if src.frozen {
                 // Its tokens stay in this pocket-owned account; a later sweep
                 // returns them if the issuer thaws it. Writing off the
@@ -597,10 +600,12 @@ pub mod ghostlink_pocket {
             // A relayer may select any home-owned account. It must not redirect
             // the withdrawn balance into a pre-existing third-party authority.
             require!(
-                dst.owner == pocket.home && dst.mint == src.mint
-                    && dst.delegate.is_none() && dst.can_close(&pocket.home),
+                dst.owner == pocket.home && dst.delegate.is_none() && dst.can_close(&pocket.home),
                 PocketError::BadTokenAccount
             );
+            if dst.mint != src.mint {
+                continue;
+            }
             if src.amount > 0 {
                 transfer_from_pocket(
                     src_info,

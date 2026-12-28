@@ -51,6 +51,19 @@ fn pending_change(w: &World) -> Option<(u64, i64)> {
         i64::from_le_bytes(data[at + 8..at + 16].try_into().unwrap())))
 }
 
+/// System CreateAccount: `space` bytes for `owner` at the address of `account`.
+fn create_account(w: &World, account: &Keypair, space: u64, owner: &str) -> Instruction {
+    let data = [&0u32.to_le_bytes()[..], &3_000_000u64.to_le_bytes(), &space.to_le_bytes(), pk(owner).as_ref()].concat();
+    Instruction { program_id: pk(SYSTEM_ID), accounts: vec![AccountMeta::new(w.h.payer.pubkey(), true),
+        AccountMeta::new(account.pubkey(), true)], data }
+}
+
+/// SPL InitializeAccount3.
+fn initialize_account(account: &Keypair, mint: &[u8; 32], owner: &Pubkey) -> Instruction {
+    Instruction { program_id: pk(TOKEN_ID), accounts: vec![meta_w(account.pubkey()), meta_r(Pubkey::new_from_array(*mint))],
+        data: [&[18u8][..], owner.as_ref()].concat() }
+}
+
 /// Home-owned accounts for the pocket's USDC and SOL.
 fn home_accounts(w: &mut World, home: &Pubkey) -> [(Pubkey, Pubkey); 2] {
     let (home_usdc, home_sol) = (Pubkey::new_unique(), Pubkey::new_unique());
@@ -168,6 +181,66 @@ fn a_thief_with_the_secret_and_a_session_cannot_keep_the_owner_out() {
     assert_eq!((authorization_epoch(&w), session_expiry(&w)), (2, 0));
     let tx = session_sweep_tx(&w, &[]);
     refused(&mut w, &tx, SESSION_EXPIRED);
+}
+
+#[test]
+fn an_owner_batch_lands_although_the_holder_of_one_accounts_key_replaced_it() {
+    let mut w = world(false);
+    let (sol, pocket, home, another_mint) = (w.sol, w.pocket, w.home, label("another mint"));
+    for mint in [sol, another_mint] {
+        w.h.svm.set_account(Pubkey::new_from_array(mint), mint_account(9, None)).unwrap();
+    }
+    // The pocket's SOL is in an account at an address somebody holds the key of.
+    let account = Keypair::new();
+    let create = [create_account(&w, &account, 165, TOKEN_ID), initialize_account(&account, &sol, &pocket)];
+    w.h.send(&create, &[&account]).expect("a token account of the pocket's");
+    let legs = Legs { pocket_out: account.pubkey(), ..priced(&w) };
+    let args = intent(&w, 7, w.usdc, 25_000_000, sol, 160_000_000);
+    fill(&mut w, &args, &legs, 160_000_000).expect("a fill into it");
+    let [usdc_pair, (_, home_sol)] = home_accounts(&mut w, &home);
+    let batch = owner_sweep(&w, "sweep", &[(account.pubkey(), home_sol), usdc_pair]);
+    assert!(succeeds_on_a_copy(&w, &batch));
+
+    // Before the owner's batch lands, a session sweep closes that account,
+    // and the key's holder makes another one there.
+    session_sweep(&mut w, &[(account.pubkey(), home_sol)]).expect("a session sweep of one account");
+    for (what, replacement) in [
+        ("a plain account", vec![create_account(&w, &account, 1, SYSTEM_ID)]),
+        ("an uninitialized token account", vec![create_account(&w, &account, 165, TOKEN_ID)]),
+        ("another owner's token account", vec![create_account(&w, &account, 165, TOKEN_ID), initialize_account(&account, &sol, &home)]),
+        ("the pocket's account for another mint", vec![create_account(&w, &account, 165, TOKEN_ID),
+            initialize_account(&account, &another_mint, &pocket)]),
+    ] {
+        let mut copy = Harness { svm: w.h.svm.clone(), payer: w.h.payer.clone() };
+        copy.send(&replacement, &[&account]).expect(what);
+        copy.send(&batch, &[]).unwrap_or_else(|err| panic!("{what}: {err}"));
+        assert_eq!((copy.token_balance(&usdc_pair.1), copy.token_balance(&home_sol)), (Some(75_000_000), Some(160_000_000)), "{what}");
+    }
+}
+
+#[test]
+fn an_owner_batch_lands_although_the_giver_of_an_account_replaced_it() {
+    let mut w = world(false);
+    let (usdc, pocket, home) = (w.usdc, w.pocket, w.home);
+    w.h.svm.set_account(Pubkey::new_from_array(usdc), mint_account(6, None)).unwrap();
+    // Somebody hands the pocket an empty token account and keeps the right to close it.
+    let (account, giver) = (Keypair::new(), Keypair::new());
+    let by_giver = |data: Vec<u8>, second: Option<Pubkey>| Instruction { program_id: pk(TOKEN_ID),
+        accounts: [Some(meta_w(account.pubkey())), second.map(meta_w), Some(AccountMeta::new_readonly(giver.pubkey(), true))]
+            .into_iter().flatten().collect(), data };
+    let set_authority = |kind: u8, to: &Pubkey| by_giver([&[6u8, kind, 1][..], to.as_ref()].concat(), None);
+    let gift = [create_account(&w, &account, 165, TOKEN_ID), initialize_account(&account, &usdc, &giver.pubkey()),
+        set_authority(3, &giver.pubkey()), set_authority(2, &pocket)]; // the close authority, then the owner
+    w.h.send(&gift, &[&account, &giver]).expect("a gift to the pocket");
+    let [(pocket_usdc, home_usdc), _] = home_accounts(&mut w, &home);
+    let batch = owner_sweep(&w, "sweep", &[(account.pubkey(), home_usdc), (pocket_usdc, home_usdc)]);
+    assert!(succeeds_on_a_copy(&w, &batch));
+
+    let payer = w.h.payer.pubkey();
+    let replace = [by_giver(vec![9], Some(payer)), create_account(&w, &account, 1, SYSTEM_ID)]; // CloseAccount
+    w.h.send(&replace, &[&account, &giver]).expect("the giver closes it and puts another account there");
+    w.h.send(&batch, &[]).expect("the owner's batch");
+    assert_eq!(w.h.token_balance(&home_usdc), Some(100_000_000));
 }
 
 #[test]
