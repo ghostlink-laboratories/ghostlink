@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request, type ClientRequest } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
@@ -261,7 +264,7 @@ describe("request allowances", () => {
     const post = async (path: string, auth: string | undefined, body: unknown = {}, headers: Record<string, string> = {}, origin = owner) =>
       (await fetch(`http://127.0.0.1:${address.port}${path}`, { method: "POST",
         headers: { origin, "content-type": "application/json", ...(auth === undefined ? {} : { authorization: `tma ${auth}` }), ...headers }, body: JSON.stringify(body) })).status;
-    return { w, m, post };
+    return { w, m, post, server, port: address.port };
   }
 
   it("lets nobody without a sign-in use up a signed-in user's allowance", async () => {
@@ -298,6 +301,26 @@ describe("request allowances", () => {
     const direct = await serve({ failedRequestsPerMinute: 1 });
     expect([await direct.post("/requests", undefined, {}, from("192.0.2.1")), await direct.post("/requests", undefined, {}, from("192.0.2.2"))]).toEqual([401, 429]);
     expect(() => createBotAuthorizationServer(direct.m, owner, { userRequestsPerMinute: 0 })).toThrow(/rate limits/);
+  });
+  it.each([true, false])("limits unfinished bodies and connections by the client the proxy names (trusted proxy: %s)", async trustProxy => {
+    const { port, server, post } = await serve({ trustProxy }), open: ClientRequest[] = [];
+    try {
+      // One slow client with as many unfinished bodies as one may have.
+      for (let i = 0; i < 8; i++) {
+        const arrived = once(server, "request"), slow = request({ port, host: "127.0.0.1", path: "/requests", method: "POST", agent: false, headers: { "content-length": "100", "x-forwarded-for": "192.0.2.1" } });
+        slow.on("error", () => {}); open.push(slow); slow.write("{"); await arrived;
+      }
+      expect(await post("/requests", undefined, {}, { "x-forwarded-for": "192.0.2.1" })).toBe(429);
+      // Everyone else behind the same proxy is somebody else, if the proxy may say so.
+      expect(await post("/requests", undefined, {}, { "x-forwarded-for": "192.0.2.2" })).toBe(trustProxy ? 401 : 429);
+      let seen = 0; server.on("connection", () => { seen++; });
+      const sockets = Array.from({ length: 70 }, () => connect(port, "127.0.0.1").on("error", () => {}));
+      try {
+        await vi.waitFor(() => expect(seen).toBe(70), 5000);
+        const count = await new Promise<number>(resolve => server.getConnections((_, n) => resolve(n)));
+        if (trustProxy) expect(count).toBeGreaterThanOrEqual(78); else expect(count).toBeLessThanOrEqual(64);
+      } finally { for (const socket of sockets) socket.destroy(); }
+    } finally { for (const slow of open) slow.destroy(); server.closeAllConnections(); }
   });
 });
 

@@ -9,8 +9,10 @@ const PAIRING_REFUSED = "pairing refused; reopen the Mini App and try again";
 export interface BotAuthorizationServerOptions {
   /**
    * Set only behind a proxy you run that writes `x-forwarded-for`: requests
-   * without a valid sign-in are then counted per client instead of per proxy.
-   * Without such a proxy anyone could choose their own address. Default false.
+   * without a valid sign-in, and request bodies still arriving, are then
+   * counted per client instead of per proxy, and the limit on connections per
+   * address is left to the proxy. Without such a proxy anyone could choose
+   * their own address. Default false.
    */
   trustProxy?: boolean;
   /** Requests a minute for each signed-in Telegram user, wherever they come from. Default 30. */
@@ -26,13 +28,14 @@ export interface BotAuthorizationServerOptions {
  */
 export function createBotAuthorizationServer(manager: BotOnboarding, trustedOwnerOrigin: string, options: BotAuthorizationServerOptions = {}) {
   const origin = exactHttpsOrigin(trustedOwnerOrigin);
-  const router = new Router({ allowOrigin: origin, exposeErrors: false,
+  const trustProxy = options.trustProxy === true;
+  const router = new Router({ allowOrigin: origin, exposeErrors: false, trustProxy,
     onError: () => console.error("bot authorization request failed") });
   const users = new RateLimiter(options.userRequestsPerMinute ?? 30, 60_000);
   const failures = new RateLimiter(options.failedRequestsPerMinute ?? 30, 60_000);
   /** The refusal for a request that did not prove who it is from, counted against its address. */
   const refused = (raw: IncomingMessage, status: number, message: string) =>
-    failures.allow(clientIp(raw, options.trustProxy === true)) ? new HttpError(status, message) : new HttpError(429, "rate limited");
+    failures.allow(clientIp(raw, trustProxy)) ? new HttpError(status, message) : new HttpError(429, "rate limited");
   /** The raw Telegram sign-in data, verified and within its user's allowance. */
   const signIn = (raw: IncomingMessage, refusal: string): string => {
     const header = raw.headers.authorization;

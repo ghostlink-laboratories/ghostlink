@@ -82,6 +82,7 @@ Also changed:
 - Slow general requests, status reads or sweeps could take every request slot of the relayer. The last slot is now kept for revoke and cancel. With the default `RELAYER_MAX_IN_FLIGHT=8`, at most 5 new general requests run at once (before: 7).
 - Very long base58 input could block a service for seconds.
 - Clients that never finish a request body could make a service answer 503 to everyone.
+- `createBotAuthorizationServer` with `trustProxy` still counted unfinished bodies and connections per proxy, so a few slow clients behind it could keep everyone else out.
 - One very large account, or one false slot number from a provider, could make every RPC provider look faulty.
 - An RPC provider with a fast clock could shut out the honest ones for as long as its clock had been wrong. The pool now asks another provider from time to time, which limits this to one or two minutes.
 - The relayer could take a packet that had landed for one that never did, when different providers answered the parts of the proof. One provider must now give all of it.
