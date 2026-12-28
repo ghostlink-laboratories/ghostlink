@@ -23,7 +23,7 @@ import {
   intentBytes,
   intentHash,
   policyHash,
-  conservativePolicy,
+  conservativePolicy as pricedPolicy,
   registrationMessage,
   frameOffchain,
   bytesToHex,
@@ -167,6 +167,12 @@ describe("merkle tree", () => {
     expect(rootBucket(123_456_789n)).toBe(823_045);
     expect(() => rootBucket(-1)).toThrow();
   });
+});
+
+/** The bare limits, without feeds, as the policy vector encodes them. */
+const conservativePolicy = () => ({
+  ...pricedPolicy({ oracleFeeds: [1, 2].map((i) => ({ mint: new Uint8Array(32).fill(i), feedId: new Uint8Array(32).fill(i), decimals: 6 })) }),
+  oracleFeeds: [],
 });
 
 describe("intent and policy", () => {

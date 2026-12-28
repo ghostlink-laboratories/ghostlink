@@ -14,4 +14,5 @@ export * from "./deployment.js";
 export * from "./relayer.js";
 export * from "./claim.js";
 export * from "./time.js";
+export * from "./tradable.js";
 export * from "./requests.js";

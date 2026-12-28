@@ -32,7 +32,7 @@ import {
   policyBytes,
   policyHash,
   pocketAuthorizationContext,
-  conservativePolicy,
+  conservativePolicy as pricedPolicy,
   registrationMessage,
   frameOffchain,
   registryTreePda,
@@ -90,7 +90,8 @@ for (const leaf of [lReg, C, aId]) {
 }
 const path1 = tree.path(1);
 
-const policy = conservativePolicy();
+// The bare limits, without feeds: encoding vectors cover a policy with no oracle binding too.
+const policy: Policy = { ...pricedPolicy({ oracleFeeds: [1, 2].map((i) => ({ mint: new Uint8Array(32).fill(i), feedId: new Uint8Array(32).fill(i), decimals: 6 })) }), oracleFeeds: [] };
 const pBytes = policyBytes(policy);
 const policyFeeds: Policy = {
   ...policy,

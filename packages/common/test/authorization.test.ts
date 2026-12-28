@@ -7,7 +7,7 @@ import {
 } from "../src/index.js";
 
 const v = JSON.parse(readFileSync(new URL("../fixtures/vectors.json", import.meta.url), "utf8"));
-const policy = () => ({ ...conservativePolicy(), oracleFeeds: v.policyWithFeeds.feeds.map(
+const policy = () => conservativePolicy({ oracleFeeds: v.policyWithFeeds.feeds.map(
   (f: { mint: string; feedId: string; decimals: number }) => ({ mint: hexToBytes(f.mint), feedId: hexToBytes(f.feedId), decimals: f.decimals }),
 ) });
 

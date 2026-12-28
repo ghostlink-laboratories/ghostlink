@@ -19,6 +19,7 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { INTENT_TAG } from "./constants.js";
 import { bigIntToBytesBE } from "./field.js";
+import { assertPolicyCanTrade } from "./tradable.js";
 
 export interface Intent {
   /** Pocket PDA this intent spends from. */
@@ -190,17 +191,31 @@ export function policyHash(p: Policy): Uint8Array {
   return sha256(policyBytes(p));
 }
 
-/** The conservative default policy for new pockets. */
-export function conservativePolicy(): Policy {
-  return {
+/** `conservativePolicy`'s argument: the oracle feeds, and any limit you want to change. */
+export type ConservativePolicyOptions = Pick<Policy, "oracleFeeds"> & Partial<Omit<Policy, "oracleFeeds">>;
+
+/**
+ * Low limits for a new pocket, plus the oracle feeds only you can supply:
+ * a trade needs a price for the mint it sells and the mint it buys, so
+ * `oracleFeeds` must bind at least two mints. Any other field you pass
+ * replaces the default. Throws when the result could never trade.
+ */
+export function conservativePolicy(options: ConservativePolicyOptions): Policy {
+  if (!Array.isArray(options?.oracleFeeds)) {
+    throw new Error("conservativePolicy needs { oracleFeeds: [{ mint, feedId, decimals }, ...] } for every mint the pocket trades");
+  }
+  const policy: Policy = {
     dailyCapUsdE6: 200_000_000n, // 200 USD
     maxSlippageBps: 100, // 1%
     bigActionThresholdUsdE6: 50_000_000n, // 50 USD
     noOracleCapUsdE6: 20_000_000n, // 20 USD
     allowedOutMints: [],
-    sessionMaxSlots: 216_000n, // ~24h at 2.5 slots/s
+    sessionMaxSlots: 216_000n, // 12 to 15 hours on mainnet and devnet
     oracleFeeds: [],
   };
+  for (const [key, value] of Object.entries(options)) if (value !== undefined) Object.assign(policy, { [key]: value });
+  assertPolicyCanTrade(policy);
+  return policy;
 }
 
 export { u64le, u16le };

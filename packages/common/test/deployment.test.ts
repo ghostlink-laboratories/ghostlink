@@ -113,7 +113,9 @@ describe("deployment manifest", () => {
   });
 
   it("derives PDAs and the authorization context from the manifest's programs", () => {
-    const d = parseDeployment(manifest()), ids = sessionDeployment(d), policy = conservativePolicy();
+    const d = parseDeployment(manifest()), ids = sessionDeployment(d), policy = conservativePolicy({
+      oracleFeeds: [1, 2].map((i) => ({ mint: new Uint8Array(32).fill(i), feedId: new Uint8Array(32).fill(i + 8), decimals: 6 })),
+    });
     expect(ids.pocketProgram).toEqual(bs58.decode(own.pocketProgram));
     expect(pocketPda(5n, ids.pocketProgram).address).not.toEqual(pocketPda(5n).address);
     expect(registryTreePda(ids.registryProgram).address).not.toEqual(registryTreePda().address);
