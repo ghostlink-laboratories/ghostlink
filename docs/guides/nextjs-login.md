@@ -143,7 +143,7 @@ The button opens the popup inside the click (so pop-up blockers allow it), gener
 7. calls `verifyLogin` with `expectedDomain` set to **its own origin** from configuration, roots from **its own indexer**, `expect.session` set to the same key and expiry (and the token gate, if configured);
 8. creates a session whose cookie expires no later than the proof's session.
 
-The cheap checks come first, so junk requests never reach the RPC, the indexer or the proof check.
+The cheap checks come first. They stop requests from other sites' pages, malformed and oversized bodies, expired nonces and repeats before those cost anything. They do not stop a determined caller: anyone can fetch a nonce and sign it with a key of their own, and such a request does reach the RPC, and may reach the indexer and the proof check. `Origin` does not help there, because only browsers are sure to send the true one. So put a rate limit per client in front of both routes; the starter has none of its own.
 
 Nothing the browser says about the origin, the slot or the roots is trusted. The ID it stores is `verifyLogin`'s `appId`, shown in base58.
 
@@ -164,6 +164,6 @@ registers a fresh wallet, runs the identity app's approval code and these route 
 - Use https for every service address. Both apps refuse `http://` except on this machine.
 - Pin the proving artifacts (`LOGIN_WASM_SHA256`, `LOGIN_ZKEY_SHA256`) and use a deployment manifest ([DEPLOYMENTS.md](../DEPLOYMENTS.md)). Name the same manifest as `GHOSTLINK_DEPLOYMENT` in the site's settings: a verifying key that does not belong to it is then reported as your configuration fault, not as a bad proof.
 - With more than one server process, share the starter's challenge key, its set of used nonces and its sessions between them. The set needs an atomic "add if absent".
-- Limit requests per client at your proxy: each sign-in that passes the cheap checks costs an RPC read, an indexer read and a proof check.
+- Limit requests per client at your proxy, on the nonce route and the verification route. Anyone can pass the cheap checks with a key of their own, and each request that does can cost an RPC read, an indexer read and a proof check.
 - Set `SITE_ORIGIN` to the exact address users open, and keep `verifyLogin` on a Node.js runtime.
 - Read [what the handoff does not protect against](../IDENTITY-HANDOFF.md#what-this-does-not-protect-against) and the [threat model](../THREAT-MODEL.md).

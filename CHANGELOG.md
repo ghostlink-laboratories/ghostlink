@@ -67,6 +67,7 @@ Also changed:
 - The READMEs and guides lead with signing in through an identity app. Proving with the identity in the page is described only for building an identity app.
 - The examples, the guides and the Next.js starter's `GATE_MAX_AGE_SLOTS` now accept a snapshot up to about a day old (432,000 slots) instead of about half an hour, so members rarely need a new public snapshot for a visit. The balance can then be that old; set a shorter window if that matters more. The least the packages accept is still 9,000 slots, and a claim in a pocket opening can still reach back 9,000 slots at most.
 - The identity app, the READMEs, the threat model and the guides say that registering or taking a snapshot in the middle of a sign-in can point the site to your wallet, and suggest doing both ahead of time. The identity app's home page offers the tokens that sites have asked you about.
+- The Next.js guide says what the starter's first checks stop and what they do not, and recommends a rate limit per client in front of both sign-in routes.
 - The documentation and the consent screens say that snapshots and pockets are public, what a balance check can give away in a small group, and that a home address should be fresh.
 - `@ghostlink/verify` and `@ghostlink/prover-wasm` use snarkjs 0.8.1, which also checks that a proof's points are in the right subgroup. The packages no longer pull in `underscore`, so its three advisories are gone from `npm audit`.
 
