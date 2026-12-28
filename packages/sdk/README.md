@@ -38,9 +38,82 @@ pnpm add ./ghostlink-common-0.1.0.tgz ./ghostlink-sdk-0.1.0.tgz
 
 ES modules use `import`. CommonJS applications can use `await import('@ghostlink/sdk')` inside an async function. TypeScript declarations are included. The package check installs into a separate temporary project, checks imports/types, verifies a real intent signature and compiles every TypeScript example in this README; it does not send a transaction.
 
-## The whole journey
+## Add sign-in to your site
 
-The examples in this README form one program, in order: each step uses what the steps before it built. The package check compiles them against the packed archives, so they match the API. Lines starting with `declare` stand for values your application already has.
+Almost every site needs only this part. Your page asks an **identity app**, on another origin, for a login. The user approves there, their device makes the proof, and your page passes it to your server. The identity secret, the wallet's signatures and the witnesses never reach your site. The examples in this README form one program, in order; the package check compiles them against the packed archives, so they match the API. Lines starting with `declare` stand for values your application already has.
+
+```ts
+import { requestLogin, HandoffError } from "@ghostlink/sdk";
+import { hexToBytes } from "@ghostlink/common";
+
+/** Posts to your server. A refusal throws, so nobody looks signed in when the server said no. */
+async function post(path: string, body: unknown): Promise<Record<string, string>> {
+  const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!response.ok) throw new Error(`sign-in refused (${response.status})`);
+  return response.json();
+}
+
+// Call it directly in a click handler: the window opens before anything awaits, so pop-up blockers allow it.
+async function continueWithGhostLink(): Promise<void> {
+  try {
+    const login = await requestLogin({
+      identityOrigin: "https://id.example.com", // the identity app's exact origin, never this site's
+      claim: { mint: "So11111111111111111111111111111111111111112", threshold: 1_000_000_000n, maxAgeSlots: 9_000n }, // optional: at least 1 SOL
+    });
+    const { challengeId, nonce } = await post("/api/nonce", {}); // a single-use nonce from your server
+    await post("/api/verify", { challengeId, ...await login.signChallenge(hexToBytes(nonce!)) });
+  } catch (error) {
+    if (error instanceof HandoffError && error.code === "refused") return; // the user said no
+    throw error;
+  }
+}
+```
+
+Your server decodes the body and checks the proof and the signature:
+
+```ts
+import { parseHandoffSignIn } from "@ghostlink/sdk";
+import { slotsAgo } from "@ghostlink/common";
+import { holdingsClaim, verifyLogin, verifyLoginChallenge } from "@ghostlink/verify";
+
+declare const nonces: { take(challengeId: string): Promise<Uint8Array | undefined> }; // get and delete in one step
+declare function currentSlotFromYourRpc(): Promise<bigint>;
+
+/** The user's stable ID for your site, or null. */
+async function verifySignIn(body: { challengeId: string }): Promise<string | null> {
+  const nonce = await nonces.take(body.challengeId), signIn = parseHandoffSignIn(body);
+  if (!nonce || !signIn) return null;
+  const { key32, expirySlot, signature } = signIn, currentSlot = await currentSlotFromYourRpc();
+  const result = await verifyLogin({
+    proof: signIn.proof,
+    publicSignals: signIn.publicSignals,
+    expectedDomain: "https://app.example.com", // your own origin, from your configuration
+    roots: "http://127.0.0.1:8787",           // your indexer, or a function reading the on-chain root rings
+    expect: {
+      session: { key32, expirySlot, currentSlot },
+      holdsAtLeast: holdingsClaim("So11111111111111111111111111111111111111112", 1_000_000_000n),
+      minSlot: slotsAgo(currentSlot, 10_000n), // a little wider than the maxAgeSlots you asked for
+    },
+  });
+  if (!result.ok) return null; // result.code says why, e.g. "snapshot_too_old" or "unknown_root"
+  return verifyLoginChallenge({ key32, nonce, signature }) ? result.appId : null;
+}
+```
+
+- **What the site learns.** An ID that is the same on every visit and different on every other site and, with a `claim`, that the user held at least that much of the token as of a recent snapshot. Snapshots are public, so if few wallets hold that much, the user may be recognisable. `requestLogin` and the identity app both refuse a claim with `threshold` 0 or `maxAgeSlots` below `HANDOFF_MIN_CLAIM_AGE_SLOTS` (9,000 slots, about half an hour), because such a claim could point at one wallet.
+- **When it fails.** `requestLogin` rejects with a `HandoffError` whose `code` is `popup_blocked`, `closed`, `refused`, `failed`, `timeout`, `aborted`, `unsupported_version`, `invalid_response` or `invalid_request`. After `failed`, `identityCode` is `not_completed`, `unavailable` or `request_refused`, and the message is one fixed sentence for each: the user has read the reason in the identity app, and your site is not told it. Pass `signal` to cancel, which also closes the window.
+- **How it is bound.** It accepts messages only from the window it opened, at `identityOrigin`, about its own random request ID, and checks that the answer is a login for this page's origin and session key making exactly the requested claim. The session key is a fresh in-memory Ed25519 `softwareSession()` unless you pass `session`; only its public key is sent.
+- [`@ghostlink/react`](../react/README.md) wraps this in a button. [`examples/nextjs-login`](../../examples/nextjs-login) is a complete site, the [Next.js guide](../../docs/guides/nextjs-login.md) runs it from a fresh clone, and [IDENTITY-HANDOFF.md](../../docs/IDENTITY-HANDOFF.md) has the protocol, its origin rules and its limits.
+
+## Building an identity app
+
+The rest of this guide needs the user's **identity secret**. Whoever controls a page that holds it can sign in as the user on every site and act on every pocket, for good, so do this only in an identity app on an origin of its own, or on the user's own machine. [`examples/identity-app`](../../examples/identity-app) is a complete one.
+
+An identity app answers sites with `listenForHandoffRequest`, which takes the requesting origin only from the browser, and proves with `client.forOrigin(request.origin).authorizeLogin({ identity, witness, session: request.session, expirySlot, claim })`. `forOrigin` gives a client whose proofs, pockets and owner actions are for another origin; it adds no power (the pure helpers accept any origin) and belongs only in the identity app. `request.approve`, `request.refuse` and `request.fail(code)` answer. `fail` takes only a `HandoffFailureCode` and sends its fixed sentence, so an error text, which may name the wallet, can never reach the site. `onRefused(origin)` tells your screen that a request was refused before anyone was asked. The [handoff document](../../docs/IDENTITY-HANDOFF.md#example) has the code.
+
+### The whole journey
+
+The steps below go from creating the client to getting funds back.
 
 To try it, run the reference services on a local validator: `GHOSTLINK_KEEP_RUNNING=1 bash scripts/localnet-e2e.sh` (see [setup](../../docs/SETUP.md)) leaves the indexer on port 8787, the relayer on 8788, the solver on 8789 and Actions on 8790, with the validator's RPC on 8899. [`services/e2e/src/run.ts`](../../services/e2e/src/run.ts) runs every step below against them.
 
@@ -59,7 +132,7 @@ const deployment: Readonly<DeploymentManifest> = parseDeployment(LOCALNET_DEPLOY
 const client = await GhostLink.init({
   cluster: deployment.cluster,
   deployment,
-  // Services you run or trust. The relayer pays fees; the indexer serves Merkle witnesses.
+  // Services you run or trust: https, or http on this machine only. The relayer pays fees; the indexer serves Merkle witnesses.
   indexer: "http://127.0.0.1:8787",
   relayer: "http://127.0.0.1:8788",
   solver: "http://127.0.0.1:8789",
@@ -78,6 +151,10 @@ const client = await GhostLink.init({
 ```
 
 **Origin.** Every identity's per-app ID, proof and pocket is scoped to an origin. In a browser the SDK always uses `window.location.origin`. In Node (a backend, a script, a test) there is no page, so pass the origin the proofs are for: `GhostLink.init({ ..., origin: "https://app.example.com" })`. Without it, every proving and owner method throws `no origin outside the browser`.
+
+**Time limits.** Every request gives up after a while. Reads get 10 seconds per answer and are repeated after a 429 or 503 for up to 10 seconds, with growing random pauses: an indexer answers 503 while it checks its history, which is routine. Change that with `requests: { timeoutMs, retryForMs, retryDelayMs }`.
+
+**Slots and time.** Solana promises no slot length, and it changes. Never convert with a constant of your own: `await client.slotLengthMs()` measures the cluster from its recent performance samples (without them it returns a cautious 200 ms), and `durationToSlots(ms, slotMs)` and `slotsToDuration(slots, slotMs)` in `@ghostlink/common` convert.
 
 ### 2. Derive the identity and register once
 
@@ -118,7 +195,7 @@ declare const gatedMint: Uint8Array;
 await client.snapshot({ wallet: walletPublicKey, mint: gatedMint });
 ```
 
-The relayer pays the census fee and allows one snapshot per holding per minute (code `snapshot_cooldown`). Every snapshot is a new operation with a fresh request ID.
+The relayer pays the census fee and allows one snapshot per holding per minute (code `snapshot_cooldown`). Every snapshot is a new operation with a fresh request ID. A snapshot is public: anyone can see which wallet took it and the balance in it.
 
 ### 4. Gather the witness
 
@@ -127,49 +204,44 @@ The relayer pays the census fee and allows one snapshot per holding per minute (
 const witness = await client.witness({ identity, wallet: walletPublicKey, mint: gatedMint, wait: { timeoutMs: 180_000 } });
 ```
 
-A registration or snapshot becomes provable only when its 150-slot root-history bucket ends (about a minute on a local validator), plus the indexer's finality ([ADR 0005](../../docs/adr/0005-census-spam-resistance.md)). Without `wait`, `witness` throws `WitnessPendingError` (with `completesAfterSlot`) for such a leaf, and `IndexerRequestError` with status 404 while the indexer has not seen it. With `wait: { timeoutMs, pollMs?, signal? }` it retries both every `pollMs` (default 2 s) until the deadline, then throws the last error. Every path is verified against its leaf and the served root here; the programs accept only roots from their own 128-entry rings, so a lying indexer can waste a proof but never forge one. The lookups tell the indexer which wallet and mint you want: `localWitness` builds a registry path from the full leaf list instead.
+A registration or snapshot becomes provable only when its 150-slot root-history bucket ends (about half a minute on mainnet, up to a minute on a local validator), plus the indexer's finality ([ADR 0005](../../docs/adr/0005-census-spam-resistance.md)). Without `wait`, `witness` throws `WitnessPendingError` (with `completesAfterSlot`) for such a leaf, and `IndexerRequestError` with status 404 while the indexer has not seen it. With `wait: { timeoutMs, pollMs?, signal? }` it retries both every `pollMs` (default 2 s) until the deadline, then throws the last error; an indexer that is busy or does not answer is asked again too.
+
+Every path is verified against its leaf and the served root here. With a `chain` reader, the root must also be in the program's own 128-entry ring on chain, so the proof uses a root every user shares (`UnknownRootError` otherwise). Without a reader the indexer's word is taken for that. A lying indexer can waste a proof but never forge one.
+
+The lookups tell the indexer which wallet and mint you want. To avoid that for the registry path, build it from the full leaf list and pass it in:
+
+```ts
+import { registryLeaf } from "@ghostlink/common";
+
+const ownPath = await client.localWitness("registry", registryLeaf(walletPublicKey, identity.commitment));
+const quietWitness = await client.witness({ identity, wallet: walletPublicKey, registry: ownPath });
+```
+
+`census` takes a `localWitness("census", ...)` path with the snapshot's `amount` and `slot` in the same way.
 
 ### 5. Log in to a site
 
-The browser proves; your backend verifies with [`@ghostlink/verify`](../verify/README.md).
+Inside an identity app, `authorizeLogin` proves for a session key the site holds. `client.prove` is for an app that is its own identity app: it makes the session key too, and your backend verifies with [`@ghostlink/verify`](../verify/README.md).
 
 ```ts
-import { loginChallengeDigest, bytesToHex, hexToBytes } from "@ghostlink/common";
-import { verifyLogin, verifyLoginChallenge, holdingsClaim } from "@ghostlink/verify";
+import { loginChallengeDigest, bytesToHex } from "@ghostlink/common";
 
 // A single-use 32-byte nonce your backend issued for this attempt.
 declare const issuedNonce: Uint8Array;
 
 const login = await client.prove({
   identity, witness,
-  claim: { mint: gatedMint, threshold: 100_000_000n, maxAgeSlots: 9_000n }, // "held at least 100 tokens (6 decimals) within ~1 hour"
-  expirySlot: (await client.currentSlot()) + 9_000n,                         // this login session's key expires in ~1 hour
+  claim: { mint: gatedMint, threshold: 100_000_000n, maxAgeSlots: 9_000n }, // "held at least 100 tokens (6 decimals) within about half an hour"
+  expirySlot: (await client.currentSlot()) + 9_000n,                         // this login session's key expires in about half an hour
 });
 const signInBody = {
   proof: login.proof.snarkjsProof,
   publicSignals: login.proof.publicSignals,
-  key32: bytesToHex(login.signer.key32),
+  key32Hex: bytesToHex(login.signer.key32),
   expirySlot: login.expirySlot.toString(),
-  signature: bytesToHex((await login.signer.sign(loginChallengeDigest(issuedNonce))).signature),
+  signatureHex: bytesToHex((await login.signer.sign(loginChallengeDigest(issuedNonce))).signature),
 };
-
-// Backend: returns the user's stable ID for your site, or null.
-async function verifySignIn(body: typeof signInBody, nonce: Uint8Array, currentSlot: bigint): Promise<string | null> {
-  const key32 = hexToBytes(body.key32);
-  const result = await verifyLogin({
-    proof: body.proof,
-    publicSignals: body.publicSignals,
-    expectedDomain: "https://app.example.com", // the page origin the client proved for
-    roots: "http://127.0.0.1:8787",           // your indexer, or a function reading the on-chain root rings
-    expect: {
-      holdsAtLeast: holdingsClaim(gatedMint, 100_000_000n),
-      minSlot: currentSlot - 10_000n,          // a little wider than the client's maxAgeSlots
-      session: { key32, expirySlot: BigInt(body.expirySlot), currentSlot },
-    },
-  });
-  if (!result.ok) return null; // result.code says why, e.g. "snapshot_too_old" or "unknown_root"
-  return verifyLoginChallenge({ key32, nonce, signature: hexToBytes(body.signature) }) ? result.appId : null;
-}
+// Your backend decodes this body with parseHandoffSignIn and checks it as verifySignIn does above.
 ```
 
 Every public signal is visible to whoever receives the proof:
@@ -184,15 +256,22 @@ The bot keeps its session secret; the owner's identity and proof inputs never re
 
 ```ts
 import { softwareSession, sessionPublicKey, signIntent, SESSION_KIND_ED25519 } from "@ghostlink/sdk";
-import { conservativePolicy, type Policy } from "@ghostlink/common";
+import { conservativePolicy } from "@ghostlink/common";
 
 // Bot: a temporary session key. Only its public half leaves the bot.
 const bot = softwareSession();
 const botRequest = sessionPublicKey(SESSION_KIND_ED25519, bot.key32);
 
 // Owner, on their own trusted device: show the bot, policy, home and expiry, then approve.
-const policy: Policy = { ...conservativePolicy(), dailyCapUsdE6: 50_000_000n }; // at most $50 a day
-const home = walletPublicKey; // the only place funds can be swept to
+// The pocket program values both sides of a trade with Pyth prices, from the feeds pinned here.
+declare const usdcMint: Uint8Array, solMint: Uint8Array;
+declare const usdcFeedId: Uint8Array, solFeedId: Uint8Array; // 32 bytes each, from https://docs.pyth.network/pro/sponsored-feeds
+const policy = conservativePolicy({
+  dailyCapUsdE6: 50_000_000n, // at most $50 a day
+  oracleFeeds: [{ mint: usdcMint, feedId: usdcFeedId, decimals: 6 }, { mint: solMint, feedId: solFeedId, decimals: 9 }],
+});
+// The only place funds can be swept to. It becomes public next to the user's ID at this site: see below.
+declare const home: Uint8Array;
 const authorization = await client.authorizeSession({
   identity, witness, session: botRequest, policy, home,
   expirySlot: (await client.currentSlot()) + 50_000n, // later than any earlier session, within policy.sessionMaxSlots
@@ -202,13 +281,14 @@ await client.openSession(authorization, pocket); // waits for confirmation; ever
 const funding = client.funding(pocket); // Blink, Solana Pay and plain-address options to fund it
 
 // Bot: sign exact swap intents. The Pocket program checks the signature, policy and delivered output.
-declare const usdcMint: Uint8Array, solMint: Uint8Array;
 const signed = await signIntent(pocket, bot, {
   nonce: 1n, inMint: usdcMint, inMax: 25_000_000n, outMint: solMint, outMin: 160_000_000n,
   deadlineSlot: (await client.currentSlot()) + 500n,
 });
 ```
 
+- **A pocket is public.** Its record shows the user's ID at that site next to the home address, so anyone, the site included, can connect the two, and can group pockets that share a home. Say so before the owner approves, and recommend a fresh home address used for nothing else. The owner must keep the key of that address: funds come back only there.
+- **A policy must be able to trade.** `conservativePolicy` requires `oracleFeeds` and sets low limits for everything you leave out. A trade needs a priced mint on both sides, or one priced side plus `speculative` limits. The SDK refuses a policy that can never trade (`assertPolicyCanTrade` in `@ghostlink/common`), because the program would take the deposit and refuse every trade. This package ships no feed IDs: take them from Pyth's own list, and check that each belongs to the mint you bind it to.
 - `authorizeSession` requires an explicit `home` and `policy`, and accepts only Ed25519 bot keys: a remote P-256 public key is not evidence of a hardware passkey.
 - The proof binds the pocket's revocation epoch. With a `chain` reader, `authorizeSession` and `prove` read it themselves (zero before the pocket exists), and refuse a renewal whose home, policy or expiry the program would refuse. Without one, pass `authorizationEpoch` (`pocketAuthorizationEpoch` in `@ghostlink/common` reads it from account data); omitted, it is zero, which only creates a pocket. Every revoke raises the epoch, so a proof made before a revoke can never open a session afterwards ([ADR 0006](../../docs/adr/0006-pocket-hardening.md)).
 - Existing pockets keep their policy: passing a new policy to `pocketFor` does not change on-chain permissions. Use a policy change (step 7).
@@ -244,12 +324,13 @@ await client.submitOwnerAction(await client.proveOwnerAction({ identity, witness
 
 - `proveOwnerAction` derives the pocket from the identity and this client's origin, reads its current `owner_action_nonce` (and, for a sweep, its home; for a cancel, the staged change) through `chain`, proves on this device, and refuses if the nonce moved while proving. The proof binds that nonce, so it authorizes exactly one action; every owner action and executed change consumes it ([ADR 0003](../../docs/adr/0003-session-authorization-v2.md), [ADR 0006](../../docs/adr/0006-pocket-hardening.md)).
 - A sweep returns the complete balance of each named token account and the pocket's surplus SOL, only to the home stored on chain. At most two token accounts per request are tested to fit a transaction. Destination rules and lost-reply handling are in [owner recovery](../../docs/OWNER-RECOVERY.md).
+- With a `chain` reader, `submitOwnerAction` believes the chain, not the relayer: after a revoke it waits until the pocket has no session, after a sweep until the named accounts are empty. If the relayer says "confirmed" and the chain does not show it in time, it throws `OwnerActionUnconfirmedError`: treat the bot as still active and look again.
 - After a lost reply, call `submitOwnerAction` again with the same authorization: its request ID is the request digest, so it reconciles the same operation. Do not prove again because a response was lost; check the chain first.
 - The reference relayer submits home changes only. Send a policy change, `{ policy }`, with `ownerActionInstructions` in your own transaction (next section). A staged change executes once `pocketState(pocket.address).pending.executableAfterSlot` has passed; anyone may send `executeChangeInstructions(pocket.address, payer)`, and the watcher service does so automatically. A policy change cannot execute while speculative positions are open.
 
 ## Reading the chain
 
-The SDK has no RPC client of its own. Methods that need chain state read it through `config.chain`, any object with three methods:
+The SDK has no RPC client of its own. Methods that need chain state read it through `config.chain`, any object with these three methods, and optionally `getRecentPerformanceSamples(limit)` for `slotLengthMs`:
 
 ```ts
 import type { ChainReader } from "@ghostlink/sdk";
@@ -263,7 +344,7 @@ const readerShape: ChainReader = {
 };
 ```
 
-`jsonRpcChainReader(url, { commitment?, fetchFn? })` implements it over Solana JSON-RPC with `fetch` alone, in browsers and Node. An app that already has `@solana/web3.js` can adapt its `Connection` instead:
+`jsonRpcChainReader(url, { commitment?, fetchFn?, timeoutMs? })` implements all four over Solana JSON-RPC with `fetch` alone, in browsers and Node. An app that already has `@solana/web3.js` can adapt its `Connection` instead:
 
 ```ts
 import { Connection, PublicKey } from "@solana/web3.js";
@@ -335,7 +416,13 @@ try {
 | `RelayerOperationPendingError` | Outcome unknown: transport failure, HTTP 5xx, an invalid receipt, or the deadline passed. Carries `operation`, and `status`, `code` and `serverMessage` when the relayer answered. | Keep `error.operation`; finish it with `RelayerClient.settle`. |
 | `RelayerOperationFailedError` | The transaction landed and failed on chain. Carries `receipt`. | Resubmitting returns the same failure: fix the cause, then prepare a new operation (for a session or owner action, a new proof). |
 | `WitnessPendingError` | The leaf's root bucket has not ended. Carries `completesAfterSlot`. | Retry after that slot, or pass `wait` to `witness`. |
-| `IndexerRequestError` | The indexer answered with an error. Carries `path`, `status`, `serverMessage`. A 404 on `witness` means not registered or not snapshotted (yet). | Register or snapshot first, or wait. |
+| `IndexerRequestError` | The indexer answered with an error. Carries `path`, `status`, `serverMessage`. A 404 on `witness` means not registered or not snapshotted (yet). 429 and 503 were already retried. | Register or snapshot first, or wait. |
+| `RequestTimeoutError` (from `@ghostlink/common`) | A service gave no answer in time. Carries `timeoutMs`. | Try again later. |
+| `UnknownRootError` | The indexer served a root the program does not have. Carries `tree`. | Try again later; if it stays, do not use that indexer. |
+| `OwnerActionUnconfirmedError` | The relayer reported a revoke or sweep as confirmed and the chain does not show it. Carries `action` and `receipt`. | Read the pocket again before you believe it. |
+| `IntentSubmissionError` | The solver did not accept a signed intent, or did not answer. Carries `intentHashHex`, `status`, `serverMessage`. | Poll `intentStatus(intentHashHex)`; never sign a new nonce because of it. |
+
+Error messages name what failed and the HTTP status, never the request path, which can contain the wallet's address. The path and the server's text are separate fields, for your own logs and screens. Do not pass them on to a site.
 
 Relayer error codes. Every relayer error response is `{ error, code }`: branch on `code`, log `error`. A response without a code (from the HTTP layer, or an older relayer) gets one from its status: 400 `bad_request`, 403 `partner_only`, 404 `not_found`, 409 `request_conflict`, 413 `body_too_large`, 422 `simulation_failed`, 429 `rate_limited`, 500 `internal`, 503 `unavailable`, others `unknown`.
 
@@ -408,32 +495,6 @@ async function readFactor(): Promise<Uint8Array> {
 
 The `ghostlink:signIn` output contains byte arrays and a `bigint` expiry, so `JSON.stringify` throws on it. Send `signInOutputToDto(output)` (hex bytes, decimal expiry) to your backend. There, decode it, verify the proof with `@ghostlink/verify`, and verify the challenge signature over `loginChallengeDigest(challenge)` before consuming the challenge.
 
-## Sign in through an identity app
-
-A site that does not hold the identity (almost every site) signs users in through the deployment's identity app instead of `client.prove`: `requestLogin` opens the identity app in a popup, the user approves there, and the site receives a login proof bound to its own origin and to a session key it generated. The identity secret, the wallet's signatures and the witnesses never reach the site. The protocol, its origin rules and its limits are in [IDENTITY-HANDOFF.md](../../docs/IDENTITY-HANDOFF.md); [`examples/identity-app`](../../examples/identity-app) and [`examples/nextjs-login`](../../examples/nextjs-login) are complete reference apps.
-
-```ts
-import { requestLogin, parseHandoffSignIn } from "@ghostlink/sdk";
-
-// In a click handler: the popup opens before anything awaits, so pop-up blockers allow it.
-async function signInWithIdentityApp(nonceFromBackend: () => Promise<Uint8Array>) {
-  const approved = await requestLogin({
-    identityOrigin: "https://id.example.com", // the identity app's exact origin, never this site's
-    claim: { mint: "So11111111111111111111111111111111111111112", threshold: 1_000_000_000n, maxAgeSlots: 9_000n }, // optional
-  });
-  // approved.appId is the user's ID for this site; the backend learns it from verifyLogin.
-  return approved.signChallenge(await nonceFromBackend()); // JSON-safe: { proof, publicSignals, key32Hex, expirySlot, signatureHex }
-}
-
-// Backend: decode the body your sign-in route received, then verifyLogin and verifyLoginChallenge as in step 5.
-declare const handoffRequestBody: unknown;
-const decodedSignIn = parseHandoffSignIn(handoffRequestBody); // { proof, publicSignals, key32, expirySlot, signature } or null
-```
-
-- `requestLogin` rejects with a `HandoffError` whose `code` is `popup_blocked`, `closed`, `refused`, `failed` (with the identity app's `identityCode`), `timeout`, `aborted`, `unsupported_version`, `invalid_response` or `invalid_request`. It accepts messages only from the popup it opened, at `identityOrigin`, about its own random request ID, and checks that the answer is a login for this page's origin and session key making exactly the requested claim.
-- The session key is a fresh in-memory Ed25519 `softwareSession()` unless you pass `session`. Only its public key is sent.
-- An identity app answers with `listenForHandoffRequest`, which takes the requesting origin only from the browser, and proves with `client.forOrigin(request.origin).authorizeLogin({ identity, witness, session: request.session, expirySlot, claim })`. `forOrigin` gives a client whose proofs, pockets and owner actions are for another origin; it adds no power (the pure helpers accept any origin) and belongs only in the identity app.
-
 ## Validate a deposit before wallet signing
 
 `client.verifyFunding` checks GET metadata only. An Actions endpoint can return different transaction instructions in its POST response. Use `prepareFundingTransaction` with the user's independently approved app ID, funding wallet, asset and amount. Never extract those approvals from the returned transaction or its display message.
@@ -482,9 +543,11 @@ See the repository's `docs/INTEGRATIONS.md` and `docs/MAINNET-READINESS.md` for 
 
 ## Changes from 0.1.0 source
 
+The [changelog](../../CHANGELOG.md) lists what changed since the 0.1.0 release, including changes that need an edit in your code. Between the first public source and that release:
+
 - `openSession(authorization, pocket, options?)` takes `{ claim, roots, domainHash, timeoutMs, save, pollMs }` and reads the claim from the proof; the positional `(claimFields, roots, domainHash)` form still works but is deprecated. It now waits up to `timeoutMs` (default 60 s) for confirmation instead of throwing `RelayerOperationPendingError` at the first pending receipt; pass `timeoutMs: 0` for the old behaviour.
 - `HoldsAtLeastClaim` uses `threshold` (was `amount`, still accepted) and `kind` is optional.
 - `RelayerClient.submit` throws `RelayerRequestError` (with `status` and `code`) for a 4xx instead of a plain `Error`; `RelayerClient.status` too. `RelayerOperationPendingError` gains `status`, `code` and `serverMessage`.
-- Indexer errors are `IndexerRequestError` (was a plain `Error` with the same message).
+- Indexer errors are `IndexerRequestError` (was a plain `Error`).
 - With a `chain` reader configured, `prove` and `authorizeSession` read `currentSlot` and `authorizationEpoch` when omitted (they were zero/required before) and refuse renewals the program would reject.
 - `verifiedPath` and `localWitness` return the exported `MerkleWitness` type (same shape).

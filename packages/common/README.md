@@ -8,7 +8,11 @@ This package is the protocol's dictionary. It defines, once, how every value in 
 - `poseidon.ts` — every Poseidon value in the protocol (`C`, leaves, `app_id`, `owner_tag`, session commitment, home hash, Merkle zeros).
 - `merkle.ts` — the incremental append-only tree, exactly mirroring the on-chain frontier algorithm, with roots and paths for an older prefix (`rootAt`, `pathAt`) as completed root buckets need.
 - `constants.ts` — protocol constants, including the 128-entry root history and its 150-slot buckets (`ROOT_BUCKET_SLOTS`, `rootBucket`).
-- `intent.ts` — the intent and policy schemas, their canonical bytes and hashes.
+- `intent.ts` — the intent and policy schemas, their canonical bytes and hashes, and `conservativePolicy({ oracleFeeds, ...overrides })`.
+- `tradable.ts` — `policyCanTrade` and `assertPolicyCanTrade`: whether any trade could ever pass a policy. The program values a trade with Pyth prices, so it needs a feed for both mints, or one feed plus speculative limits.
+- `time.ts` — slots and time. `durationToSlots(ms, slotMs)`, `slotsToDuration(slots, slotMs)` and `slotsAgo(currentSlot, slots)`, which stops at zero on a new validator. `SLOT_MS_ESTIMATE` (200 ms) is on the short side on purpose; mainnet measured about 216 ms and devnet about 240 ms in December 2026. Measure when it matters: `client.slotLengthMs()` in `@ghostlink/sdk`.
+- `amount.ts` — `formatTokenAmount(baseUnits, decimals)` and `mintDecimals(mintAccountData)`, for showing people whole tokens.
+- `requests.ts` — how every package calls a service: a time limit on each answer (`RequestTimeoutError`), retries of 429 and 503 with growing random pauses inside a deadline (`RequestOptions`), and `assertSecureUrl`, which accepts `https://`, or `http://` on this machine.
 - `login.ts` — `loginChallengeDigest`, the domain-separated digest of a 32-byte server nonce used for off-chain authentication.
 - `pda.ts` — program-derived address computation for every account.
 - `registration.ts` — the registry authorization message, plus Ledger off-chain framing. Identity derivation separately signs fixed identity text twice; recovery signs that text again.
@@ -25,6 +29,6 @@ A vectors diff in a PR means a protocol change: call it out in the PR descriptio
 
 ## Login and trust boundaries
 
-`loginChallengeDigest(nonce)` computes SHA-256 of `ghostlink:login-challenge:v1` followed by a 32-byte nonce. The backend generates, stores, expires and atomically consumes this nonce for one pending login. It must verify the session's signature over the digest and separately call `verifyLogin` with the expected session key and expiry. A public proof plus public session details alone is replayable. The SDK's `LoginProof.snarkjsProof` is the JSON proof for that verifier; `LoginProof.proof` contains the Solana byte encoding.
+`loginChallengeDigest(nonce)` computes SHA-256 of `ghostlink:login-challenge:v1` followed by a 32-byte nonce. The backend generates, stores, expires and atomically consumes this nonce for one pending login. It must verify the session's signature over the digest and separately call `verifyLogin` with the expected session key and expiry. A public proof plus public session details alone is replayable. `verifyLogin` refuses to run without the session. The SDK's `LoginProof.snarkjsProof` is the JSON proof for that verifier; `LoginProof.proof` contains the Solana byte encoding.
 
 `domainHash` and `appId` are pure functions. They do not enforce browser isolation: any code holding the identity secret can derive every app ID. A witness validated against a supplied root only establishes internal consistency. On-chain programs enforce their root rings; off-chain applications must use a trusted root source.
