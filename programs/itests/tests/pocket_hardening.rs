@@ -16,8 +16,8 @@ const SNAPSHOT_SLOT: u64 = 123_456_789;
 const OPEN_SLOT: u64 = 123_456_790;
 const FILL_SLOT: u64 = 123_456_800;
 const EXPIRY_SLOT: u64 = 123_500_000;
-const UNIX_T: i64 = 1_800_000_000;
-const TIMELOCK_SLOTS: u64 = 216_000;
+/// The session limit of the fixture policies.
+const SESSION_MAX_SLOTS: u64 = 216_000;
 
 // Custom error codes: 6000 + the variant's position in PocketError.
 const PROOF_INVALID: &str = "Custom(6002)";
@@ -55,13 +55,17 @@ struct World {
     solver_sol: Pubkey,
 }
 
+/// Moves the slot; cluster time stays at its start.
 fn set_clock(h: &mut Harness, slot: u64) {
-    h.svm.set_sysvar::<Clock>(&Clock { slot, epoch_start_timestamp: UNIX_T, epoch: 0, leader_schedule_epoch: 0,
-        unix_timestamp: UNIX_T });
+    h.set_time(slot, UNIX_T);
 }
 
 fn slot(w: &World) -> u64 {
     w.h.svm.get_sysvar::<Clock>().slot
+}
+
+fn unix(w: &World) -> i64 {
+    w.h.svm.get_sysvar::<Clock>().unix_timestamp
 }
 
 fn hex_str(bytes: &[u8]) -> String {
@@ -139,9 +143,9 @@ fn sol_feed() -> [u8; 32] {
 /// USDC at $1.00 and SOL at $156.25, published and posted now, in the
 /// sponsored accounts the pocket pins for the policy's feeds.
 fn refresh_prices(w: &mut World) {
-    let (usdc_price, sol_price, now) = (w.usdc_price, w.sol_price, slot(w));
-    w.h.svm.set_account(usdc_price, pyth_update(&usdc_feed(), 100_000_000, -8, 0, UNIX_T, now, true)).unwrap();
-    w.h.svm.set_account(sol_price, pyth_update(&sol_feed(), 15_625_000_000, -8, 0, UNIX_T, now, true)).unwrap();
+    let (usdc_price, sol_price, slot, unix) = (w.usdc_price, w.sol_price, slot(w), unix(w));
+    w.h.svm.set_account(usdc_price, pyth_update(&usdc_feed(), 100_000_000, -8, 0, unix, slot, true)).unwrap();
+    w.h.svm.set_account(sol_price, pyth_update(&sol_feed(), 15_625_000_000, -8, 0, unix, slot, true)).unwrap();
 }
 
 fn open_session_args(w: &World, proof_file: &str, expiry: u64, with_policy: bool) -> OpenSessionArgs {
@@ -438,7 +442,7 @@ fn owner_writes_off_a_frozen_position_and_unblocks_the_policy_change() {
     let proposal = load_json("circuits/keys/owner_speculative_policy_proof.json");
     let propose = propose_policy_ix(&w, feeds_policy(), owner_proof_from(&proposal));
     w.h.send(&[compute_budget(400_000), propose], &[]).expect("owner stages the conservative policy");
-    set_clock(&mut w.h, FILL_SLOT + TIMELOCK_SLOTS);
+    w.h.set_time(FILL_SLOT + 216_000, UNIX_T + DAY);
     let err = w.h.send_expect_err(&[execute_ix(&w)], &[]);
     assert!(err.contains(POSITIONS_OPEN), "the frozen position blocks the change: {err}");
 
@@ -685,22 +689,22 @@ fn oracle_prices_come_only_from_the_fresh_confident_sponsored_account() {
 // ---- Finding 3: rolling daily cap -------------------------------------------
 
 /// programs/pocket/src/window.rs: one-hour buckets, the current one and the 24 before it.
-const BUCKET_SLOTS: u64 = 9_000;
+const BUCKET_SECS: u64 = 3_600;
 const BUCKETS: u64 = 25;
 
-/// Moves the clock and republishes both prices at the new slot.
-fn set_slot(w: &mut World, slot: u64) {
-    set_clock(&mut w.h, slot);
+/// Moves slot and cluster time, and republishes both prices at that time.
+fn advance(w: &mut World, slot: u64, unix: i64) {
+    w.h.set_time(slot, unix);
     refresh_prices(w);
 }
 
-/// Priced spending the window still counts at the current slot, read from
+/// Priced spending the window still counts at the current time, read from
 /// the account bytes the way RollingWindow::total computes it.
 fn spent_in_window(w: &World) -> u64 {
     let data = w.h.account_data(&w.pocket).unwrap();
     let at = layout(&data).spending;
     let u64_at = |i: usize| u64::from_le_bytes(data[i..i + 8].try_into().unwrap());
-    let (latest, now) = (u64_at(at), slot(w) / BUCKET_SLOTS);
+    let (latest, now) = (u64_at(at), unix(w) as u64 / BUCKET_SECS);
     (0..BUCKETS).filter(|i| {
         // Index i holds the newest bucket at or before `latest` with that remainder.
         let bucket = latest - (latest + BUCKETS - i) % BUCKETS;
@@ -710,7 +714,7 @@ fn spent_in_window(w: &World) -> u64 {
 
 /// Renews the fixture session for another day with the committed proof.
 fn renew(w: &mut World) {
-    let mut args = open_session_args(w, "circuits/keys/login_speculative_renew_proof.json", EXPIRY_SLOT + TIMELOCK_SLOTS, false);
+    let mut args = open_session_args(w, "circuits/keys/login_speculative_renew_proof.json", EXPIRY_SLOT + SESSION_MAX_SLOTS, false);
     args.claim_holdings = false;
     let ix = open_session_ix(w, &args);
     w.h.send(&[compute_budget(400_000), ix], &[]).expect("renew the session for another day");
@@ -736,23 +740,27 @@ fn the_daily_cap_cannot_be_exceeded_across_a_window_boundary() {
     for _ in 0..7 {
         spend_25(&mut w).expect("$175 of the $200 cap");
     }
-    // The fixed day began when the pocket opened and reset 24 hours later.
-    let old_reset = OPEN_SLOT + TIMELOCK_SLOTS;
-    set_slot(&mut w, old_reset - 789);
+    // Slots got faster: 230,000 of them, once more than a day, now pass in
+    // under 14 hours. Everything spent still counts.
+    let later = FILL_SLOT + 230_000;
+    advance(&mut w, later, UNIX_T + 13 * HOUR + 2_880);
     renew(&mut w);
-    set_slot(&mut w, old_reset - 1);
+    assert_eq!(spent_in_window(&w), 175_000_000);
     spend_25(&mut w).expect("the last $25 of the cap");
     assert_eq!(spent_in_window(&w), 200_000_000);
-    // A fixed day would reset one slot later and allow another full cap.
-    set_slot(&mut w, old_reset);
     refused(spend_25(&mut w));
+    // A fixed day would reset here and allow another full cap.
+    for unix in [UNIX_T + DAY - 1, UNIX_T + DAY] {
+        advance(&mut w, later + 1, unix);
+        refused(spend_25(&mut w));
+    }
 
     // The first $175 leaves when its hour leaves the window: still counted
-    // in the last slot of the 25th hour, gone in the next one.
-    let leaves = (FILL_SLOT / BUCKET_SLOTS + BUCKETS) * BUCKET_SLOTS;
-    set_slot(&mut w, leaves - 1);
+    // in the last second of the 25th hour, gone in the next one.
+    let leaves = ((UNIX_T as u64 / BUCKET_SECS + BUCKETS) * BUCKET_SECS) as i64;
+    advance(&mut w, later + 2, leaves - 1);
     refused(spend_25(&mut w));
-    set_slot(&mut w, leaves);
+    advance(&mut w, later + 3, leaves);
     assert_eq!(spent_in_window(&w), 25_000_000);
     for _ in 0..7 {
         spend_25(&mut w).expect("the released budget");

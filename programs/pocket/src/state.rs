@@ -5,13 +5,17 @@ use solana_sha256_hasher::hashv;
 use crate::speculative::{SpeculativePolicy, SpeculativeLedger, MAX_POSITIONS};
 use crate::window::RollingWindow;
 
-/// 24 hours in slots (400 ms slots), used for the change timelock and the
-/// rolling daily spending windows.
-pub const TIMELOCK_SLOTS: u64 = 216_000;
-pub const SLOTS_PER_DAY: u64 = 216_000;
+/// The wait before a staged change can be executed, and the span of the
+/// rolling daily spending windows: 24 hours on the cluster clock. Slot
+/// counts are not used for these, because a slot's length has changed and
+/// will change again (docs/adr/0009).
+pub const TIMELOCK_SECS: i64 = 86_400;
+pub const DAY_SECS: u64 = 86_400;
 
-/// How stale the census snapshot behind a holdings claim may be.
-pub const MAX_MIN_SLOT_LAG: u64 = 9_000; // ~1 hour
+/// How stale the census snapshot behind a holdings claim may be, in slots:
+/// an hour at 400 ms a slot, half an hour at 200 ms. Faster slots only make
+/// the claim fresher.
+pub const MAX_MIN_SLOT_LAG: u64 = 9_000;
 
 /// How old an oracle price may be, in seconds of Pyth publish time.
 pub const MAX_ORACLE_AGE_SECS: i64 = 30;
@@ -126,7 +130,8 @@ pub enum Change {
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Eq, Debug, InitSpace)]
 pub struct PendingChange {
     pub change: Change,
-    pub executable_after_slot: u64,
+    /// Cluster time (unix seconds) from which anyone may execute it.
+    pub executable_at: i64,
 }
 
 #[account]
@@ -193,6 +198,11 @@ impl PocketV3 {
             out
         }
     }
+}
+
+/// The cluster clock in whole unix seconds. It never goes backwards.
+pub fn unix_seconds(clock: &Clock) -> Result<u64> {
+    u64::try_from(clock.unix_timestamp).map_err(|_| error!(PocketError::Overflow))
 }
 
 /// The sliding nonce window over a fixed bitmap: bit `nonce % NONCE_WINDOW`
@@ -370,7 +380,8 @@ pub struct SweptHome {
 #[event]
 pub struct ChangeProposed {
     pub pocket: Pubkey,
-    pub executable_after_slot: u64,
+    /// Cluster time in unix seconds.
+    pub executable_at: i64,
 }
 
 #[event]

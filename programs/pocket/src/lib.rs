@@ -7,7 +7,7 @@
 //! promised inside the same transaction or everything reverts. Prices
 //! are checked against an oracle you chose, spending has a daily cap,
 //! and the only exit for funds is your home address — changing that
-//! takes your secret plus a 24-hour wait.
+//! takes your secret plus a 24-hour wait on the cluster clock.
 //!
 //! Safety invariants (tested, not yet independently audited; see docs/THREAT-MODEL.md):
 //! - no instruction moves tokens to a non-home address except an atomic
@@ -276,6 +276,7 @@ pub mod ghostlink_pocket {
     ) -> Result<()> {
         require!(get_stack_height() == 1, PocketError::CpiForbidden);
         let clock = Clock::get()?;
+        let now = unix_seconds(&clock)?;
         let pocket_key = ctx.accounts.pocket.key();
         let pocket = &mut ctx.accounts.pocket;
 
@@ -362,7 +363,7 @@ pub mod ghostlink_pocket {
         // A rolling day: everything spent in the current hour and the 24
         // before it, plus this fill, must stay within the cap (window.rs).
         if mode != 2 {
-            require!(pocket.spending.fits(clock.slot, in_value_usd_e6, pocket.policy.daily_cap_usd_e6)?,
+            require!(pocket.spending.fits(now, in_value_usd_e6, pocket.policy.daily_cap_usd_e6)?,
                 PocketError::DailyCapExceeded);
         }
         let passkey_signed = pocket.session_kind == SESSION_KIND_P256;
@@ -385,7 +386,7 @@ pub mod ghostlink_pocket {
                 require!(parse_mint(&ctx.accounts.out_mint)?.freeze_authority.is_none(),
                     PocketError::FreezableMint);
                 pocket.speculative_ledger.check_buy(spec, args.out_mint, args.in_mint,
-                    ctx.accounts.pocket_out_account.key(), in_value_usd_e6, clock.slot)?;
+                    ctx.accounts.pocket_out_account.key(), in_value_usd_e6, now)?;
             } else {
                 require!(spec.base_mints.contains(&args.out_mint), PocketError::SpeculativeViolation);
                 pocket.speculative_ledger.check_exit(args.in_mint, args.out_mint,
@@ -429,6 +430,7 @@ pub mod ghostlink_pocket {
         require!(get_stack_height() == 1, PocketError::CpiForbidden);
         let pocket_key = ctx.accounts.pocket.key();
         let clock = Clock::get()?;
+        let now = unix_seconds(&clock)?;
         let pocket = &mut ctx.accounts.pocket;
         let fill = &ctx.accounts.fill_state;
 
@@ -478,7 +480,7 @@ pub mod ghostlink_pocket {
         if fill.mode == 1 {
             let spec = pocket.policy.speculative.clone().ok_or(error!(PocketError::NoOracleViolation))?;
             pocket.speculative_ledger.acquire(&spec, args.out_mint, args.in_mint,
-                fill.out_account, received, fill.in_value_usd_e6, clock.slot)?;
+                fill.out_account, received, fill.in_value_usd_e6, now)?;
         } else if fill.mode == 2 {
             released_cost_usd_e6 = pocket.speculative_ledger.exit(args.in_mint, args.out_mint,
                 fill.in_account, args.in_max)?;
@@ -487,7 +489,7 @@ pub mod ghostlink_pocket {
         pocket.mark_nonce(args.nonce);
         // Exits carry no priced input and leave the window untouched.
         if fill.in_value_usd_e6 > 0 {
-            pocket.spending.record(clock.slot, fill.in_value_usd_e6)?;
+            pocket.spending.record(now, fill.in_value_usd_e6)?;
         }
 
         emit!(Filled {
@@ -644,16 +646,10 @@ pub mod ghostlink_pocket {
         check_owner_proof(&ctx.accounts.pocket, &ctx.accounts.registry_tree, &proof, &digest)?;
         ctx.accounts.pocket.consume_owner_action()?;
 
-        let clock = Clock::get()?;
-        let executable_after_slot = clock.slot.saturating_add(TIMELOCK_SLOTS);
-        ctx.accounts.pocket.pending = Some(PendingChange {
-            change,
-            executable_after_slot,
-        });
-        emit!(ChangeProposed {
-            pocket: pocket_key,
-            executable_after_slot,
-        });
+        let executable_at = Clock::get()?.unix_timestamp.checked_add(TIMELOCK_SECS)
+            .ok_or(error!(PocketError::Overflow))?;
+        ctx.accounts.pocket.pending = Some(PendingChange { change, executable_at });
+        emit!(ChangeProposed { pocket: pocket_key, executable_at });
         Ok(())
     }
 
@@ -667,7 +663,7 @@ pub mod ghostlink_pocket {
             .take()
             .ok_or(error!(PocketError::NoChangePending))?;
         require!(
-            Clock::get()?.slot >= pending.executable_after_slot,
+            Clock::get()?.unix_timestamp >= pending.executable_at,
             PocketError::TimelockActive
         );
         match pending.change {

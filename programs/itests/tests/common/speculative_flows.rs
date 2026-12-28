@@ -154,19 +154,36 @@ fn renewal_and_day_roll_keep_exposure_but_reset_only_daily_spending() {
     let solver = w.solver.clone();
     let tx = buy(&w, 7, 10_000_000, 100, 100);
     w.ctx.h.send(&tx, &[&solver]).unwrap();
-    // A rolling day: the first buy leaves the window with its hour, 25 hours later.
-    set_clock(&mut w.ctx.h, FILL_SLOT + TIMELOCK_SLOTS + 9_000);
+    // 225,000 slots would have been 25 hours once; they can pass in 14. The
+    // first buy still counts against the daily cap.
+    let renewal = FILL_SLOT + 225_000;
+    advance(&mut w, renewal, UNIX_T + 14 * HOUR);
     let mut args = open_session_args(&w.ctx, "circuits/keys/login_speculative_renew_proof.json", 0,
         ed25519_key33(&w.ctx.session), false);
-    args.session_expiry_slot = EXPIRY_SLOT + TIMELOCK_SLOTS;
+    args.session_expiry_slot = EXPIRY_SLOT + SESSION_MAX_SLOTS;
     args.claim_holdings = false;
     w.ctx.h.send(&[compute_budget(400_000), open_session_ix(&w.ctx, &args)], &[]).expect("renew after a day");
     assert_eq!(ledger(&w), (10_000_000, 100, 10_000_000));
-    let tx = buy(&w, 8, 20_000_000, 1, 1);
-    refused_without_movement(&mut w, &tx, "Custom(6043)"); // the day does not reset exposure
-    let tx = buy(&w, 9, 10_000_000, 100, 100);
-    w.ctx.h.send(&tx, &[&solver]).expect("new daily window");
-    assert_eq!(ledger(&w), (10_000_000, 200, 20_000_000));
+    let tx = exit(&mut w, 8, 100, 1, 1);
+    w.ctx.h.send(&tx, &[&solver]).expect("the exit frees exposure, not the daily budget");
+    let tx = buy(&w, 9, 20_000_000, 100, 100);
+    w.ctx.h.send(&tx, &[&solver]).expect("the rest of the $30 daily buy budget");
+    let tx = exit(&mut w, 10, 50, 1, 1);
+    w.ctx.h.send(&tx, &[&solver]).unwrap();
+    let tx = buy(&w, 11, 5_000_000, 1, 1);
+    refused_without_movement(&mut w, &tx, "Custom(6042)");
+    // A rolling day: the first buy leaves the window with its hour, 25 hours later.
+    advance(&mut w, renewal + 1, UNIX_T + DAY + HOUR - 1);
+    let tx = buy(&w, 12, 5_000_000, 1, 1);
+    refused_without_movement(&mut w, &tx, "Custom(6042)");
+    advance(&mut w, renewal + 2, UNIX_T + DAY + HOUR);
+    let tx = buy(&w, 13, 15_000_000, 1, 1);
+    refused_without_movement(&mut w, &tx, "Custom(6042)"); // only the first $10 came back
+    let tx = buy(&w, 14, 10_000_000, 100, 100);
+    w.ctx.h.send(&tx, &[&solver]).expect("the first buy's budget is back");
+    assert_eq!(ledger(&w), (30_000_000, 150, 20_000_000));
+    let tx = buy(&w, 15, 1_000_000, 1, 1);
+    refused_without_movement(&mut w, &tx, "Custom(6042)");
 }
 
 #[test]
@@ -191,7 +208,7 @@ fn policy_change_freezes_buys_and_requires_exit_or_recovery() {
         AccountMeta::new(w.ctx.h.payer.pubkey(), true), meta_w(w.ctx.pocket)], data: ix_data("execute_change", &()) };
     let err = w.ctx.h.send_expect_err(&[execute.clone()], &[]);
     assert!(err.contains("Custom(6036)"), "{err}");
-    set_clock(&mut w.ctx.h, FILL_SLOT + TIMELOCK_SLOTS);
+    w.ctx.h.set_time(FILL_SLOT + 216_000, UNIX_T + DAY);
     let err = w.ctx.h.send_expect_err(&[execute.clone()], &[]);
     assert!(err.contains("Custom(6046)"), "{err}");
     assert_eq!(ledger(&w), (10_000_000, 90, 9_000_000));

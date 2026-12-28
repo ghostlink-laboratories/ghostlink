@@ -25,18 +25,12 @@ const SNAPSHOT_SLOT: u64 = 123_456_789;
 const OPEN_SLOT: u64 = 123_456_790;
 const FILL_SLOT: u64 = 123_456_800;
 const EXPIRY_SLOT: u64 = 123_500_000;
-const UNIX_T: i64 = 1_800_000_000;
-const TIMELOCK_SLOTS: u64 = 216_000;
+/// The session limit of the fixture policies.
+const SESSION_MAX_SLOTS: u64 = 216_000;
 
+/// Moves the slot; cluster time stays at its start.
 fn set_clock(h: &mut Harness, slot: u64) {
-    let clock = Clock {
-        slot,
-        epoch_start_timestamp: UNIX_T,
-        epoch: 0,
-        leader_schedule_epoch: 0,
-        unix_timestamp: UNIX_T,
-    };
-    h.svm.set_sysvar::<Clock>(&clock);
+    h.set_time(slot, UNIX_T);
 }
 
 struct Ctx {
@@ -374,6 +368,14 @@ fn fill_world_with_policy(speculative: bool) -> FillWorld {
     svm.set_account(sol_price, pyth_account(&label("sol pyth feed"), 15_625_000_000, -8, UNIX_T)).unwrap();
 
     FillWorld { ctx, solver, pocket_in, solver_in, pocket_out, solver_out, usdc_price, sol_price }
+}
+
+/// Moves slot and cluster time, and republishes both prices at that time.
+fn advance(w: &mut FillWorld, slot: u64, unix: i64) {
+    w.ctx.h.set_time(slot, unix);
+    let svm = &mut w.ctx.h.svm;
+    svm.set_account(w.usdc_price, pyth_account(&label("usdc pyth feed"), 100_000_000, -8, unix)).unwrap();
+    svm.set_account(w.sol_price, pyth_account(&label("sol pyth feed"), 15_625_000_000, -8, unix)).unwrap();
 }
 
 fn fixture_intent(w: &FillWorld) -> IntentArgs {
@@ -903,7 +905,14 @@ fn sweep_changes_and_revoke() {
     let err = w.ctx.h.send_expect_err(&[compute_budget(400_000), owner_action_ix(&w.ctx, "propose", propose("proposeHome"))], &[]);
     assert!(err.contains("ProofInvalid") || err.contains("Custom(6002)"), "{err}");
     w.ctx.h.send(&[compute_budget(400_000), owner_action_ix(&w.ctx, "propose", propose("reproposeHome"))], &[]).expect("fresh re-propose");
-    set_clock(&mut w.ctx.h, FILL_SLOT + TIMELOCK_SLOTS + 10);
+    // The wait is 24 hours on the cluster clock, however many slots pass:
+    // at 216 ms a slot, 216,000 of them take 13 hours.
+    for (slot, unix) in [(FILL_SLOT + 216_000, UNIX_T + 13 * HOUR), (FILL_SLOT + 400_000, UNIX_T + DAY - 1)] {
+        w.ctx.h.set_time(slot, unix);
+        let err = w.ctx.h.send_expect_err(&[execute.clone()], &[]);
+        assert!(err.contains("Custom(6036)") || err.contains("TimelockActive"), "{err}");
+    }
+    w.ctx.h.set_time(FILL_SLOT + 400_001, UNIX_T + DAY);
     let err = w.ctx.h.send_expect_err(&[via_cpi(execute.clone())], &[]);
     assert!(err.contains("CpiForbidden") || err.contains("Custom(6000)"), "{err}");
     w.ctx.h.send(&[execute], &[]).expect("execute after timelock");
@@ -922,11 +931,11 @@ fn sweep_changes_and_revoke() {
         data: ix_data("revoke_session", &SessionOrOwner::Owner(owner_proof("revokeAfterChanges"))),
     };
     w.ctx.h.send(&[compute_budget(400_000), revoke], &[]).expect("revoke");
-    set_clock(&mut w.ctx.h, FILL_SLOT + TIMELOCK_SLOTS + 20);
+    advance(&mut w, FILL_SLOT + 400_020, UNIX_T + DAY + 5);
 
     let mut args = fixture_intent(&w);
     args.nonce = 30;
-    args.deadline_slot = FILL_SLOT + TIMELOCK_SLOTS + 100;
+    args.deadline_slot = FILL_SLOT + 400_100;
     let digest = intent_hash_of(&w, &args);
     let solver = w.solver.clone();
     let solver_pk = solver.pubkey();

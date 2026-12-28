@@ -15,25 +15,17 @@ mod common;
 
 use common::*;
 use ghostlink_verifier::merkle::{tree_account, ROOT_BUCKET_SLOTS, ROOT_HISTORY};
-use solana_clock::Clock;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 
-const UNIX_T: i64 = 1_800_000_000;
 /// The committed fixture proof binds a census snapshot taken at this slot.
 const SNAPSHOT_SLOT: u64 = 123_456_789;
 const EXPIRY_SLOT: u64 = 123_500_000;
 const BPF_LOADER_UPGRADEABLE: &str = "BPFLoaderUpgradeab1e11111111111111111111111";
 
 fn set_clock(h: &mut Harness, slot: u64) {
-    h.svm.set_sysvar::<Clock>(&Clock {
-        slot,
-        epoch_start_timestamp: UNIX_T,
-        epoch: 0,
-        leader_schedule_epoch: 0,
-        unix_timestamp: UNIX_T,
-    });
+    h.set_time(slot, UNIX_T);
 }
 
 fn bucket_start(bucket: u64) -> u64 {

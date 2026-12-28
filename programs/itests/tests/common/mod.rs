@@ -8,6 +8,7 @@ use num_bigint::BigUint;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use solana_account::Account;
+use solana_clock::Clock;
 use solana_instruction::{AccountMeta, Instruction};
 use solana_message::Message;
 use solana_pubkey::Pubkey;
@@ -494,6 +495,11 @@ pub fn create_token_account(payer: &Pubkey, address: &Pubkey, space: u64, lampor
 
 // ---- harness ---------------------------------------------------------------
 
+/// Cluster time (unix seconds) at which the tests start, exactly on the hour.
+pub const UNIX_T: i64 = 1_800_000_000;
+pub const HOUR: i64 = 3_600;
+pub const DAY: i64 = 24 * HOUR;
+
 pub struct Harness {
     pub svm: LiteSVM,
     pub payer: Keypair,
@@ -548,6 +554,18 @@ impl Harness {
     }
 
     /// Send and demand failure, returning the error debug string.
+    /// Slots and cluster time move separately: how long a slot lasts is not
+    /// something the programs may assume.
+    pub fn set_time(&mut self, slot: u64, unix_timestamp: i64) {
+        self.svm.set_sysvar::<Clock>(&Clock {
+            slot,
+            epoch_start_timestamp: UNIX_T,
+            epoch: 0,
+            leader_schedule_epoch: 0,
+            unix_timestamp,
+        });
+    }
+
     pub fn send_expect_err(&mut self, instructions: &[Instruction], signers: &[&Keypair]) -> String {
         match self.send(instructions, signers) {
             Ok(()) => panic!("transaction unexpectedly succeeded"),

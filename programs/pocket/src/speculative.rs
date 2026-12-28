@@ -50,9 +50,9 @@ impl SpeculativeLedger {
     /// Read-only preflight. State changes only after the measured output is
     /// known, inside fill_end; any later error rolls back the entire trade.
     pub fn check_buy(&self, policy: &SpeculativePolicy, mint: Pubkey, base: Pubkey,
-        token_account: Pubkey, cost: u64, now_slot: u64) -> Result<usize> {
+        token_account: Pubkey, cost: u64, now: u64) -> Result<usize> {
         require!(cost > 0 && policy.base_mints.contains(&base), PocketError::SpeculativeViolation);
-        require!(self.buys.fits(now_slot, cost, policy.daily_buy_cap_usd_e6)?, PocketError::SpeculativeDailyCap);
+        require!(self.buys.fits(now, cost, policy.daily_buy_cap_usd_e6)?, PocketError::SpeculativeDailyCap);
         require!(self.cost_exposure()?.checked_add(cost)
             .ok_or(error!(PocketError::Overflow))? <= policy.max_cost_exposure_usd_e6,
             PocketError::SpeculativeExposureCap);
@@ -67,14 +67,14 @@ impl SpeculativeLedger {
     }
 
     pub fn acquire(&mut self, policy: &SpeculativePolicy, mint: Pubkey, base: Pubkey,
-        token_account: Pubkey, quantity: u64, cost: u64, now_slot: u64) -> Result<()> {
+        token_account: Pubkey, quantity: u64, cost: u64, now: u64) -> Result<()> {
         require!(quantity > 0, PocketError::SpeculativeViolation);
-        let i = self.check_buy(policy, mint, base, token_account, cost, now_slot)?;
+        let i = self.check_buy(policy, mint, base, token_account, cost, now)?;
         let previous = self.positions[i];
         let position = Position { mint, base_mint: base, token_account,
             quantity: previous.quantity.checked_add(quantity).ok_or(error!(PocketError::Overflow))?,
             cost_usd_e6: previous.cost_usd_e6.checked_add(cost).ok_or(error!(PocketError::Overflow))? };
-        self.buys.record(now_slot, cost)?;
+        self.buys.record(now, cost)?;
         self.positions[i] = position;
         Ok(())
     }
@@ -120,10 +120,10 @@ impl SpeculativeLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::SLOTS_PER_DAY;
-    use crate::window::BUCKET_SLOTS;
+    use crate::state::DAY_SECS;
+    use crate::window::BUCKET_SECS;
 
-    const NOW: u64 = 123_456_800;
+    const NOW: u64 = 1_800_000_000;
 
     fn policy(base: Pubkey) -> SpeculativePolicy {
         SpeculativePolicy { daily_buy_cap_usd_e6: 30, max_cost_exposure_usd_e6: 20,
@@ -147,8 +147,8 @@ mod tests {
         assert!(!l.has_positions());
         assert!(l.check_buy(&p, mint, base, account, 1, NOW).is_err()); // daily budget never refunded
         // Only time returns it: a day later the purchase may still count, 25 hours later it never does.
-        assert!(l.check_buy(&p, mint, base, account, 1, NOW + SLOTS_PER_DAY - 1).is_err());
-        let later = NOW + SLOTS_PER_DAY + BUCKET_SLOTS;
+        assert!(l.check_buy(&p, mint, base, account, 1, NOW + DAY_SECS - 1).is_err());
+        let later = NOW + DAY_SECS + BUCKET_SECS;
         l.acquire(&p, mint, base, account, 1, 1, later).unwrap();
         l.swept(Pubkey::new_unique());
         assert_eq!(l.cost_exposure().unwrap(), 1);
