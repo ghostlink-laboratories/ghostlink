@@ -39,7 +39,7 @@ async function main() {
       database = openState("INDEXER_STATE_PATH", path, "check INDEXER_STATE_KEY_PATH, INDEXER_STATE_ID, INDEXER_GENESIS_HASH and GHOSTLINK_DEPLOYMENT against its deployment.json",
         () => IndexerDatabase.openExisting(path, key, JSON.stringify({ genesisHash, programs: [REGISTRY, CENSUS, POCKET].map(p => p.toBase58()), commitment: "finalized" }), stateId));
     } finally { key.fill(0); }
-    const store = new IndexerStore(undefined, snapshot => database!.save(snapshot));
+    const store = new IndexerStore();
     const poller = new Poller(rpc.connection, store, undefined, undefined, "finalized", { database, reconcileRoots: true, logOverrides: readLogOverrides(env.INDEXER_LOG_OVERRIDES_PATH),
       maximumPages: Number(env.INDEXER_PAGES_PER_TICK ?? 4),
       maximumTransactions: Number(env.INDEXER_TRANSACTIONS_PER_TICK ?? 32),

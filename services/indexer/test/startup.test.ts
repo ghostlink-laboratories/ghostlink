@@ -76,13 +76,13 @@ it("preserves partial scan history under its pin and rejects substitution before
   const check = new DatabaseSync(w.path, { readOnly: true });
   expect(check.prepare("SELECT name FROM state WHERE name='lease'").all()).toHaveLength(0); check.close();
   const reopened = IndexerDatabase.openExisting(w.path, w.key, w.scope, id);
-  try { expect(reopened.scan()).toEqual(scan); expect(reopened.oldest().map(row => row.signature)).toEqual(["A"]); }
+  try { expect(reopened.scan()).toEqual(scan); expect(reopened.next(10).map(row => row.signature)).toEqual(["A"]); }
   finally { reopened.close(); }
 }, 20000);
 
 it("rejects deleted identity, checkpoint records, and spool tables without recreating them", async () => {
   const w = await fixture();
-  for (const [name, sql] of Object.entries({ snapshot: "DELETE FROM state WHERE name='snapshot'", through: "DELETE FROM state WHERE name='through'",
+  for (const [name, sql] of Object.entries({ head: "DELETE FROM state WHERE name='head'", through: "DELETE FROM state WHERE name='through'",
     scan: "DELETE FROM state WHERE name='scan'", identity: "DELETE FROM metadata WHERE name='indexer-instance-v1'", schema: "DROP TABLE pending" })) {
     const path = join(w.dir, name + ".sqlite"), state = new IndexerDatabase(path, w.key, w.scope), id = state.instanceId!; state.close();
     const changed = new DatabaseSync(path); changed.exec(sql); changed.close();

@@ -51,7 +51,7 @@ it("does not declare an empty RPC history ready when the finalized tree has a le
 
 it("refuses a conflicting root even when leaf counts agree", async () => {
   const w = world(); w.registry.append(7n);
-  const other = new IncrementalTree(); other.append(8n); w.store.apply(registered(other, 5)); w.database.save(w.store.snapshot());
+  const other = new IncrementalTree(); other.append(8n); w.store.apply(registered(other, 5)); w.database.save(w.store);
   await expect(w.poller.tick()).rejects.toThrow(/match finalized/);
   expect(w.database.through()).toBe(0); expect(w.database.scan()!.treeAnchor!.registry.nextIndex).toBe(1);
 });
@@ -126,7 +126,7 @@ it("does not silently attach current roots to a legacy in-progress scan", async 
 function servedWorld(later: number, tamper?: "root" | "missing") {
   const w = world(); w.registry.append(7n);
   const served = w.registry.root;
-  w.store.apply(registered(w.registry, 155)); w.database.save(w.store.snapshot());
+  w.store.apply(registered(w.registry, 155)); w.database.save(w.store);
   w.connection.getMultipleAccountsInfoAndContext.mockImplementation(async (_addresses, config) => {
     if (config?.commitment !== "confirmed") {
       return { context: { slot: 400 }, value: [account(w.registry, REGISTRY, [{ root: served, slot: 155 }]), account(w.census, CENSUS)] };

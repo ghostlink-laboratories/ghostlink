@@ -13,9 +13,11 @@
  * (`withhold`) until `advance`, so reads keep the last reconciled trees
  * while the next scan appends to them.
  *
- * This derived state lives in memory. The hosted entry point persists it
- * through `saveCheckpoint` into the encrypted SQLite checkpoint
- * (database.ts), committed together with the scan spool. The optional
+ * This derived state lives in memory. Transactions are first worked out in
+ * a `Draft`, which the hosted poller commits to the encrypted SQLite
+ * checkpoint (database.ts) together with the scan spool; only then does the
+ * draft become part of the store, so a refused event or a failed write
+ * leaves both as they were. The optional
  * JSON snapshot path (`persistPath`/`load`) is a local development and
  * test facility only; the hosted entry point refuses it (PERSIST_PATH).
  * Everything here is rebuildable from finalized chain history, and
@@ -29,7 +31,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { FieldElement, IncrementalTree, ROOT_BUCKET_SLOTS, ROOT_HISTORY_SIZE, bytes32ToField, rootBucket } from "@ghostlink/common";
+import { FieldElement, IncrementalTree, ROOT_BUCKET_SLOTS, ROOT_HISTORY_SIZE, bytes32ToField, merkleNode, rootBucket } from "@ghostlink/common";
 import type { GhostLinkEvent, InstructionFacts, RegisteredEvent, SnapshotTakenEvent } from "@ghostlink/service-kit";
 
 /**
@@ -118,6 +120,204 @@ export interface Snapshot {
 
 /** Marks an activity entry whose missing values were in the part of the log the runtime cut. */
 const LOG_CUT = { logTruncated: "true" };
+/** Newest activity entries kept, over all pockets. */
+export const ACTIVITY_KEPT = 5000;
+/** Signatures remembered against redelivery by a webhook; older ones are forgotten. */
+const SIGNATURES_REMEMBERED = 10_000;
+
+/** A leaf with what its event said about it, enough to rebuild every table that refers to it. */
+export type LeafRecord =
+  | { tree: "registry"; index: number; leaf: string; slot: number; wallet: string; commitmentHex: string }
+  | { tree: "census"; index: number; leaf: string; slot: number; wallet: string; mint: string; amount: string };
+
+export interface IngestedTransaction { signature: string; events: IndexedEvent[]; programs: string[] }
+
+/** The left-hand nodes the next append to a tree needs: a run of leaves is checked on these before any is kept. */
+class Frontier {
+  private constructor(private readonly nodes: FieldElement[], private readonly zeros: FieldElement[], readonly size: number, readonly root: FieldElement) {}
+
+  static of(tree: IncrementalTree): Frontier {
+    if (!tree.nextIndex) return new Frontier([...tree.zeros], tree.zeros, 0, tree.root);
+    const { siblings, index } = tree.path(tree.nextIndex - 1), nodes = [...siblings];
+    // The newest leaf's own ancestors are the left-hand nodes wherever it is on the left.
+    for (let level = 0, node = tree.leafAt(index)!, i = index; level < tree.depth; level++, i = Math.floor(i / 2)) {
+      if (i % 2 === 0) nodes[level] = node;
+      node = i % 2 === 0 ? merkleNode(node, tree.zeros[level]!) : merkleNode(siblings[level]!, node);
+    }
+    return new Frontier(nodes, tree.zeros, tree.nextIndex, tree.root);
+  }
+
+  append(leaf: FieldElement): Frontier {
+    const nodes = [...this.nodes], depth = this.zeros.length - 1;
+    if (this.size >= 2 ** depth) throw new Error("tree is full");
+    let node = leaf;
+    for (let level = 0, i = this.size; level < depth; level++, i = Math.floor(i / 2)) {
+      if (i % 2 === 0) { nodes[level] = node; node = merkleNode(node, this.zeros[level]!); } else node = merkleNode(nodes[level]!, node);
+    }
+    return new Frontier(nodes, this.zeros, this.size + 1, node);
+  }
+}
+
+/** What a run of transactions changes, checked against the store but not yet part of it. */
+export class Draft {
+  leaves: LeafRecord[] = [];
+  activity: ActivityEntry[] = [];
+  pockets = new Map<string, PocketEntry>();
+  frontiers: Partial<Record<TreeKind, Frontier>> = {};
+  readonly cursors = new Map<string, string>();
+  /** Every transaction of the run, and those of them worth remembering against redelivery. */
+  readonly signatures: string[] = [];
+  readonly remembered: string[] = [];
+  applied = 0;
+
+  constructor(private readonly store: IndexerStore) {}
+
+  /** All of a transaction's events or none of them. */
+  transaction({ signature, events, programs }: IngestedTransaction): void {
+    const before = { leaves: this.leaves.length, activity: this.activity.length, pockets: new Map(this.pockets), frontiers: { ...this.frontiers } };
+    let applied = 0;
+    try {
+      if (events.length && !this.store.applied(signature)) {
+        for (const event of events) if (this.apply(event)) applied++;
+        this.remembered.push(signature);
+      }
+    } catch (error) {
+      this.leaves.length = before.leaves; this.activity.length = before.activity; this.pockets = before.pockets; this.frontiers = before.frontiers;
+      throw error;
+    }
+    for (const program of programs) this.cursors.set(program, signature);
+    this.signatures.push(signature); this.applied += applied;
+  }
+
+  /** The size and root of a tree before and after this run. */
+  before(kind: TreeKind): { nextIndex: number; root: string } { return { nextIndex: this.store[kind].nextIndex, root: this.store[kind].root.toString() }; }
+  after(kind: TreeKind): { nextIndex: number; root: string } {
+    const frontier = this.frontiers[kind]; return frontier ? { nextIndex: frontier.size, root: frontier.root.toString() } : this.before(kind);
+  }
+
+  /** Returns false when the event was a harmless redelivery. */
+  apply(event: IndexedEvent): boolean {
+    switch (event.kind) {
+      case "Registered": {
+        const leaf = this.append("registry", event.leaf, Number(event.leafIndex), event.root, event.slot);
+        if (!leaf) return false;
+        this.leaves.push({ tree: "registry", ...leaf, wallet: event.wallet, commitmentHex: Buffer.from(event.commitment).toString("hex") });
+        return true;
+      }
+      case "SnapshotTaken": {
+        const leaf = this.append("census", event.leaf, event.leafIndex === undefined ? undefined : Number(event.leafIndex), event.root, event.slot);
+        if (!leaf) return false;
+        this.leaves.push({ tree: "census", ...leaf, wallet: event.wallet, mint: event.mint, amount: event.amount.toString() });
+        return true;
+      }
+      case "SessionOpened": {
+        const existing = this.pocket(event.pocket);
+        this.pockets.set(event.pocket, {
+          pocket: event.pocket,
+          appIdHex: Buffer.from(event.appId).toString("hex"),
+          createdAt: existing?.createdAt ?? new Date().toISOString(),
+          sessionExpirySlot: event.sessionExpirySlot.toString(),
+          revoked: false,
+          sweptHomeTo: existing?.sweptHomeTo,
+          pendingChangeAfterSlot: existing?.pendingChangeAfterSlot,
+        });
+        this.note(event.pocket, "SessionOpened", {
+          ...("created" in event ? { created: String(event.created) } : LOG_CUT),
+          expirySlot: event.sessionExpirySlot.toString(),
+        });
+        return true;
+      }
+      case "Filled": {
+        this.note(event.pocket, "Filled", {
+          inMint: event.inMint,
+          inMax: event.inMax.toString(),
+          outMint: event.outMint,
+          ...("mode" in event ? {
+            outReceived: event.outReceived.toString(),
+            usdE6: event.inValueUsdE6.toString(),
+            mode: event.mode.toString(),
+            releasedCostUsdE6: event.releasedCostUsdE6.toString(),
+          } : LOG_CUT),
+        });
+        return true;
+      }
+      case "SweptHome": {
+        this.update(event.pocket, { sweptHomeTo: event.home });
+        this.note(event.pocket, "SweptHome", { home: event.home });
+        return true;
+      }
+      case "SessionRevoked": {
+        this.update(event.pocket, { revoked: true });
+        this.note(event.pocket, "SessionRevoked", {});
+        return true;
+      }
+      case "ChangeProposed": {
+        this.update(event.pocket, { pendingChangeAfterSlot: event.executableAfterSlot?.toString() });
+        this.note(event.pocket, "ChangeProposed", event.executableAfterSlot === undefined ? LOG_CUT : {
+          executableAfterSlot: event.executableAfterSlot.toString(),
+        });
+        return true;
+      }
+      case "ChangeExecuted":
+      case "ChangeCanceled": {
+        this.update(event.pocket, { pendingChangeAfterSlot: undefined });
+        this.note(event.pocket, event.kind, {});
+        return true;
+      }
+      case "PositionWrittenOff": {
+        this.note(event.pocket, "PositionWrittenOff", {
+          tokenAccount: event.tokenAccount,
+          mint: event.mint,
+          quantity: event.quantity.toString(),
+          costUsdE6: event.costUsdE6.toString(),
+        });
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
+  private pocket(pocket: string): PocketEntry | undefined { return this.pockets.get(pocket) ?? this.store.pockets.get(pocket); }
+
+  private update(pocket: string, change: Partial<PocketEntry>): void {
+    const known = this.pocket(pocket);
+    if (known) this.pockets.set(pocket, { ...known, ...change });
+  }
+
+  private note(pocket: string, kind: string, detail: Record<string, string>): void {
+    this.activity.push({ pocket, kind, at: new Date().toISOString(), detail });
+  }
+
+  /**
+   * Checks index and, when the event carries it, root. Redelivery of an
+   * identical leaf is reported as undefined; a different leaf at an
+   * existing index, a gap, or a root that does not chain is refused.
+   */
+  private append(kind: TreeKind, leafBytes: Uint8Array, eventIndex: number | undefined, rootBytes: Uint8Array | undefined, eventSlot: bigint): { index: number; leaf: string; slot: number } | undefined {
+    const frontier = this.frontiers[kind] ?? this.store.frontier(kind), leaf = bytes32ToField(leafBytes), next = frontier.size;
+    const index = eventIndex ?? next;
+    if (index < next) {
+      const present = this.store[kind].leafAt(index)?.toString() ?? this.leaves.find(l => l.tree === kind && l.index === index)?.leaf;
+      if (present === leaf.toString()) return undefined;
+      throw new TreeMismatchError(
+        `${kind} leaf ${index} is already present with different contents — refusing to diverge from the chain`,
+      );
+    }
+    if (index > next) {
+      throw new TreeMismatchError(`${kind} leaf gap: event says ${index}, tree is at ${next} — an earlier event is missing`);
+    }
+    const after = frontier.append(leaf);
+    if (rootBytes && after.root !== bytes32ToField(rootBytes)) {
+      throw new TreeMismatchError(`${kind} root mismatch: the event's root does not chain from this tree — refused`);
+    }
+    if (eventSlot > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`${kind} leaf slot out of range`);
+    const slot = slotValue(Number(eventSlot)), last = this.leaves.filter(l => l.tree === kind).at(-1)?.slot ?? this.store.lastSlot(kind);
+    if (last !== undefined && slot < last) throw new TreeMismatchError(`${kind} leaf slot regressed — refusing to diverge from the chain`);
+    this.frontiers[kind] = after;
+    return { index, leaf: leaf.toString(), slot };
+  }
+}
 
 export class IndexerStore {
   registry = new IncrementalTree();
@@ -149,10 +349,11 @@ export class IndexerStore {
   private buckets: Record<TreeKind, BucketEnd[]> = { registry: [], census: [] };
 
   private withheld = false;
+  private frontiers: Partial<Record<TreeKind, Frontier>> = {};
 
   private persistTimer: NodeJS.Timeout | null = null;
 
-  constructor(private readonly persistPath?: string, private readonly saveCheckpoint?: (snapshot: Snapshot) => void) {}
+  constructor(private readonly persistPath?: string) {}
 
   snapshot(): Snapshot {
     return { registryLeaves: this.registryLeaves, censusLeaves: this.censusLeaves,
@@ -170,15 +371,17 @@ export class IndexerStore {
       snap.registrySlots.length !== snap.registryLeaves.length || snap.censusSlots.length !== snap.censusLeaves.length) {
       throw new Error("indexer snapshot lacks root-bucket slots; rebuild it from chain history");
     }
-    this.registry = new IncrementalTree(); this.census = new IncrementalTree();
+    this.registry = new IncrementalTree(); this.census = new IncrementalTree(); this.frontiers = {};
     this.registryLeaves = []; this.censusLeaves = []; this.registrySlots = []; this.censusSlots = [];
     this.buckets = { registry: [], census: [] }; this.completed = { registry: 0, census: 0 };
     this.completeBefore = { registry: 0, census: 0 };
     for (const kind of ["registry", "census"] as const) {
-      const tree = kind === "registry" ? this.registry : this.census;
       const leaves = kind === "registry" ? snap.registryLeaves : snap.censusLeaves;
       const slots = kind === "registry" ? snap.registrySlots : snap.censusSlots;
-      leaves.forEach((leaf, i) => { this.checkSlot(kind, slots[i]!); tree.append(BigInt(leaf)); this.recordLeaf(kind, leaf, slots[i]!); });
+      leaves.forEach((leaf, i) => {
+        if (slotValue(slots[i]!) < (this.lastSlot(kind) ?? 0)) throw new TreeMismatchError(`${kind} leaf slot regressed — refusing to diverge from the chain`);
+        this.recordLeaf(kind, leaf, slots[i]!);
+      });
       this.completeBefore[kind] = Math.max(this.completeBefore[kind], slotValue(snap.completeBefore[kind]));
     }
     this.bindings = new Map(Object.entries(snap.bindings)); this.latestCensus = new Map(Object.entries(snap.census));
@@ -191,131 +394,61 @@ export class IndexerStore {
   /** From now on only `advance` makes leaves servable. */
   withhold(): void { this.withheld = true; }
 
-  /** One transaction's events and cursor updates commit together; failure restores the last complete state. */
-  checkpointTransaction(signature: string, events: IndexedEvent[], programs: string[], commit: (snapshot: Snapshot) => void): number {
-    const before = JSON.stringify(this.snapshot());
-    try {
-      const applied = this.applyTransaction(signature, events);
-      for (const program of programs) this.setCursor(program, signature);
-      commit(this.snapshot());
-      return applied;
-    } catch (error) { this.restore(JSON.parse(before) as Snapshot); throw error; }
-    finally { if (this.persistTimer) clearTimeout(this.persistTimer); this.persistTimer = null; }
+  /**
+   * Applies transactions in order. `commit` saves what they change before the store changes, so a
+   * failed write leaves the store as it was. A transaction that cannot be applied ends the run: the
+   * ones before it stand and its error is thrown.
+   */
+  checkpoint(transactions: IngestedTransaction[], commit: (draft: Draft) => void): number {
+    const draft = new Draft(this); let failure: { error: unknown } | undefined;
+    for (const transaction of transactions) {
+      try { draft.transaction(transaction); } catch (error) { failure = { error }; break; }
+    }
+    if (draft.signatures.length) { commit(draft); this.adopt(draft); }
+    if (failure) throw failure.error;
+    return draft.applied;
   }
 
   /** Deduplicate whole transactions across polling, webhook retries and restarts. */
   applyTransaction(signature: string, events: IndexedEvent[]): number {
-    if (this.processedTransactions.has(signature)) return 0;
-    let applied = 0;
-    for (const event of events) if (this.apply(event)) applied += 1;
-    if (events.length) {
-      this.processedTransactions.add(signature);
-      this.persist();
-    }
-    return applied;
+    return this.checkpoint([{ signature, events, programs: [] }], () => {});
   }
 
   /** Applies one event. Returns false when it was a harmless redelivery. */
   apply(event: IndexedEvent): boolean {
-    switch (event.kind) {
-      case "Registered": {
-        const { index, duplicate } = this.appendChecked("registry", event.leaf, Number(event.leafIndex), event.root, event.slot);
-        if (duplicate) return false;
-        this.pendingBindings.push({ wallet: event.wallet, entry: {
-          leafIndex: index,
-          commitmentHex: Buffer.from(event.commitment).toString("hex"),
-          slot: event.slot.toString(),
-        } });
-        if (!this.withheld) this.settle("registry");
-        break;
-      }
-      case "SnapshotTaken": {
-        const { index, duplicate } = this.appendChecked("census", event.leaf, event.leafIndex === undefined ? this.census.nextIndex : Number(event.leafIndex), event.root, event.slot);
-        if (duplicate) return false;
-        this.pendingCensus.push({
-          leafIndex: index,
-          wallet: event.wallet,
-          mint: event.mint,
-          amount: event.amount.toString(),
-          slot: event.slot.toString(),
-        });
-        if (!this.withheld) this.settle("census");
-        break;
-      }
-      case "SessionOpened": {
-        const appIdHex = Buffer.from(event.appId).toString("hex");
-        const existing = this.pockets.get(event.pocket);
-        this.pockets.set(event.pocket, {
-          pocket: event.pocket,
-          appIdHex,
-          createdAt: existing?.createdAt ?? new Date().toISOString(),
-          sessionExpirySlot: event.sessionExpirySlot.toString(),
-          revoked: false,
-          sweptHomeTo: existing?.sweptHomeTo,
-          pendingChangeAfterSlot: existing?.pendingChangeAfterSlot,
-        });
-        this.note(event.pocket, "SessionOpened", {
-          ...("created" in event ? { created: String(event.created) } : LOG_CUT),
-          expirySlot: event.sessionExpirySlot.toString(),
-        });
-        break;
-      }
-      case "Filled": {
-        this.note(event.pocket, "Filled", {
-          inMint: event.inMint,
-          inMax: event.inMax.toString(),
-          outMint: event.outMint,
-          ...("mode" in event ? {
-            outReceived: event.outReceived.toString(),
-            usdE6: event.inValueUsdE6.toString(),
-            mode: event.mode.toString(),
-            releasedCostUsdE6: event.releasedCostUsdE6.toString(),
-          } : LOG_CUT),
-        });
-        break;
-      }
-      case "SweptHome": {
-        const p = this.pockets.get(event.pocket);
-        if (p) p.sweptHomeTo = event.home;
-        this.note(event.pocket, "SweptHome", { home: event.home });
-        break;
-      }
-      case "SessionRevoked": {
-        const p = this.pockets.get(event.pocket);
-        if (p) p.revoked = true;
-        this.note(event.pocket, "SessionRevoked", {});
-        break;
-      }
-      case "ChangeProposed": {
-        const p = this.pockets.get(event.pocket);
-        if (p) p.pendingChangeAfterSlot = event.executableAfterSlot?.toString();
-        this.note(event.pocket, "ChangeProposed", event.executableAfterSlot === undefined ? LOG_CUT : {
-          executableAfterSlot: event.executableAfterSlot.toString(),
-        });
-        break;
-      }
-      case "ChangeExecuted":
-      case "ChangeCanceled": {
-        const p = this.pockets.get(event.pocket);
-        if (p) p.pendingChangeAfterSlot = undefined;
-        this.note(event.pocket, event.kind, {});
-        break;
-      }
-      case "PositionWrittenOff": {
-        this.note(event.pocket, "PositionWrittenOff", {
-          tokenAccount: event.tokenAccount,
-          mint: event.mint,
-          quantity: event.quantity.toString(),
-          costUsdE6: event.costUsdE6.toString(),
-        });
-        break;
-      }
-      default:
-        return false;
-    }
-    this.persist();
+    const draft = new Draft(this);
+    if (!draft.apply(event)) return false;
+    this.adopt(draft);
     return true;
   }
+
+  private adopt(draft: Draft): void {
+    for (const leaf of draft.leaves) {
+      this.recordLeaf(leaf.tree, leaf.leaf, leaf.slot);
+      if (leaf.tree === "registry") this.pendingBindings.push({ wallet: leaf.wallet, entry: { leafIndex: leaf.index, commitmentHex: leaf.commitmentHex, slot: String(leaf.slot) } });
+      else this.pendingCensus.push({ leafIndex: leaf.index, wallet: leaf.wallet, mint: leaf.mint, amount: leaf.amount, slot: String(leaf.slot) });
+    }
+    Object.assign(this.frontiers, draft.frontiers);
+    if (!this.withheld) for (const kind of ["registry", "census"] as const) this.settle(kind);
+    for (const [pocket, entry] of draft.pockets) this.pockets.set(pocket, entry);
+    this.activity.push(...draft.activity);
+    if (this.activity.length > ACTIVITY_KEPT) this.activity.splice(0, this.activity.length - ACTIVITY_KEPT);
+    for (const [program, signature] of draft.cursors) this.cursors.set(program, signature);
+    for (const signature of draft.remembered) this.processedTransactions.add(signature);
+    for (const signature of this.processedTransactions) {
+      if (this.processedTransactions.size <= SIGNATURES_REMEMBERED) break;
+      this.processedTransactions.delete(signature); // Oldest first.
+    }
+    this.persist();
+  }
+
+  /** Whether a recent transaction was applied already. Poller cursors and the scan spool never offer one twice. */
+  applied(signature: string): boolean { return this.processedTransactions.has(signature); }
+
+  /** What appending to `kind` needs, kept in step with the tree. */
+  frontier(kind: TreeKind): Frontier { return this.frontiers[kind] ??= Frontier.of(this[kind]); }
+
+  lastSlot(kind: TreeKind): number | undefined { return (kind === "registry" ? this.registrySlots : this.censusSlots).at(-1); }
 
   setCursor(program: string, signature: string): void {
     this.cursors.set(program, signature);
@@ -415,17 +548,10 @@ export class IndexerStore {
     return size;
   }
 
-  private checkSlot(kind: TreeKind, slot: number): void {
-    const slots = kind === "registry" ? this.registrySlots : this.censusSlots;
-    slotValue(slot);
-    if (slots.length && slot < slots[slots.length - 1]!) {
-      throw new TreeMismatchError(`${kind} leaf slot regressed — refusing to diverge from the chain`);
-    }
-  }
-
-  /** Records an appended leaf: its slot, and its tree's root as its bucket's latest. */
+  /** Appends a checked leaf and records its slot, and its tree's root as its bucket's latest. */
   private recordLeaf(kind: TreeKind, leaf: string, slot: number): void {
-    const tree = kind === "registry" ? this.registry : this.census;
+    const tree = this[kind];
+    tree.append(BigInt(leaf));
     (kind === "registry" ? this.registryLeaves : this.censusLeaves).push(leaf);
     (kind === "registry" ? this.registrySlots : this.censusSlots).push(slot);
     const ends = this.buckets[kind], bucket = rootBucket(slot), last = ends[ends.length - 1];
@@ -436,11 +562,6 @@ export class IndexerStore {
     }
     // A leaf at this slot proves every earlier bucket of this tree has ended.
     if (!this.withheld) this.completeBefore[kind] = Math.max(this.completeBefore[kind], bucket * ROOT_BUCKET_SLOTS);
-  }
-
-  private note(pocket: string, kind: string, detail: Record<string, string>): void {
-    this.activity.push({ pocket, kind, at: new Date().toISOString(), detail });
-    if (this.activity.length > 5000) this.activity.splice(0, this.activity.length - 5000);
   }
 
   pocketByAppId(appIdHex: string): PocketEntry | undefined {
@@ -459,42 +580,6 @@ export class IndexerStore {
   }
 
   /**
-   * Checks index and, when the event carries it, root BEFORE touching the tree.
-   * Redelivery of an identical leaf is reported as a duplicate; a
-   * different leaf at an existing index, a gap, or a root that does not
-   * chain is refused with the tree unchanged.
-   */
-  private appendChecked(
-    kind: TreeKind,
-    leafBytes: Uint8Array,
-    eventIndex: number,
-    rootBytes: Uint8Array | undefined,
-    eventSlot: bigint,
-  ): { index: number; duplicate: boolean } {
-    const tree = kind === "registry" ? this.registry : this.census;
-    const leaf = bytes32ToField(leafBytes);
-    const next = tree.nextIndex;
-    if (eventIndex < next) {
-      if (tree.leafAt(eventIndex) === leaf) return { index: eventIndex, duplicate: true };
-      throw new TreeMismatchError(
-        `${kind} leaf ${eventIndex} is already present with different contents — refusing to diverge from the chain`,
-      );
-    }
-    if (eventIndex > next) {
-      throw new TreeMismatchError(`${kind} leaf gap: event says ${eventIndex}, tree is at ${next} — an earlier event is missing`);
-    }
-    if (rootBytes && tree.rootAfterAppend(leaf) !== bytes32ToField(rootBytes)) {
-      throw new TreeMismatchError(`${kind} root mismatch: the event's root does not chain from this tree — refused`);
-    }
-    if (eventSlot > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`${kind} leaf slot out of range`);
-    const slot = Number(eventSlot);
-    this.checkSlot(kind, slot);
-    tree.append(leaf);
-    this.recordLeaf(kind, leaf.toString(), slot);
-    return { index: next, duplicate: false };
-  }
-
-  /**
    * Roots a prover may use: one per completed bucket, most recent last,
    * within the ROOT_HISTORY_SIZE entries the program's ring keeps.
    */
@@ -507,7 +592,7 @@ export class IndexerStore {
 
   /** Debounced, atomic snapshot write (temp file + rename). */
   private persist(): void {
-    if (this.saveCheckpoint || !this.persistPath || this.persistTimer) return;
+    if (!this.persistPath || this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       this.flush();
@@ -516,7 +601,6 @@ export class IndexerStore {
   }
 
   flush(): void {
-    if (this.saveCheckpoint) { this.saveCheckpoint(this.snapshot()); return; }
     if (!this.persistPath) return;
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);

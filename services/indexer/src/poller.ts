@@ -49,8 +49,8 @@ export class Poller {
     // In-process fixtures remain ephemeral; the hosted entry always supplies scoped persistent storage.
     this.database = options.database ?? new IndexerDatabase(":memory:", randomBytes(32), JSON.stringify(["ephemeral", programs.map(p => p.toBase58()), commitment]));
     if (options.reconcileRoots) store.withhold();
-    if (!options.database) this.database.save(store.snapshot()); // Explicit ephemeral fixture only.
-    store.restore(this.database.snapshot());
+    if (options.database) store.restore(this.database.snapshot());
+    else this.database.save(store); // Explicit ephemeral fixture only.
     store.advance(this.database.through()); // Buckets that ended by the last completed scan are servable.
   }
   drain(): void { this.draining = true; }
@@ -86,7 +86,7 @@ export class Poller {
       }
       let processed = 0;
       while (processed < this.maximumTransactions && available()) {
-        const group = this.database.oldest(); if (!group.length) break;
+        const group = this.database.next(this.maximumTransactions - processed); if (!group.length) break;
         for (const info of group) {
           if (processed >= this.maximumTransactions || !available()) break;
           let events: IndexedEvent[] = [];
@@ -97,7 +97,7 @@ export class Poller {
             if (events.length > 256) throw new UnreadableTransactionError(info.signature, "it has more events than the ingestion work envelope");
           }
           // Checkpoint and dequeue are one FULL SQLite transaction; a crash cannot leave one ahead of the other.
-          applied += this.store.checkpointTransaction(info.signature, events, info.programs, snapshot => this.database.complete(info.signature, snapshot));
+          applied += this.store.checkpoint([{ signature: info.signature, events, programs: info.programs }], draft => this.database.commit(draft));
           processed++;
         }
       }
