@@ -34,9 +34,9 @@ The Solana runtime keeps about 10 KB of log per transaction and then writes the 
 
 Any event that survived in the log must agree with the same method. The next event's root and the finalized tree accounts still have to match, so a wrong rebuild cannot be served.
 
-Some transactions cannot be read or rebuilt: the RPC returns no metadata, balances that do not add up, an instruction this version does not know, or a transaction version its client library cannot parse. The indexer then stops there. `lastError` in `/health` and the log name the signature and the reason. Nothing after it is applied, and reads continue until the served trees are too old.
+Some transactions cannot be read or rebuilt: the RPC returns no metadata, balances that do not add up, an instruction this version does not know, or a transaction version its client library cannot parse. The indexer then stops there. `poller.lastError` in `/health` and the log name the signature and the reason. Nothing after it is applied, and reads continue until the served trees are too old.
 
-The same happens when the providers do not return a transaction at all, or not within 10 seconds each. One failed read says nothing about the transaction, so the indexer waits for three in a row. Then it first asks for a transaction that loaded before. If that one loads and the next read of the other one fails again, the indexer names the other one: `reading it failed 4 times in a row, although the RPC answers requests for others`. If neither loads, the provider is at fault and no transaction is named. `lastError` is then `ingestion failed; preserving the durable checkpoint`, as it is when a list of signatures cannot be read. In both cases the indexer keeps trying and goes on by itself once the read succeeds.
+The same happens when the providers do not return a transaction at all, or not within 10 seconds each. One failed read says nothing about the transaction, so the indexer waits for three in a row. Then it first asks for a transaction that loaded before. If that one loads and the next read of the other one fails again, the indexer names the other one: `reading it failed 4 times in a row, although the RPC answers requests for others`. If neither loads, the provider is at fault and no transaction is named. `poller.lastError` is then `ingestion failed; preserving the durable checkpoint`, as it is when a list of signatures cannot be read. In both cases the indexer keeps trying and goes on by itself once the read succeeds.
 
 To go on past a transaction that is named:
 
@@ -131,7 +131,7 @@ Reads answer from the served snapshot: both trees as they stood when the last sc
 
 `/ready` returns 200 while there is a served snapshot younger than `INDEXER_MAX_SNAPSHOT_AGE_MS` and this worker still owns the pinned state with its required records. Its body and `/health` give the snapshot's `slot`, the time `at` which the chain was first seen at that slot, its `ageMs` and the `maximumAgeMs`. A provider that keeps answering with the same slot does not make the snapshot look recent. `/roots/:tree` and `/leaves/:tree` carry `completeBeforeSlot`, the first slot their answer does not cover. With the default 5-second poll a served root is normally a few seconds behind finality, plus the wait for its bucket to end.
 
-`/health` stays 200 for diagnosis: `ok` is false while the last tick failed, whether or not reads continue.
+`/health` stays 200 for diagnosis: `ok` is false while the last tick failed, whether or not reads continue, and `poller.lastError` says why. It is one of this service's own messages; provider text is never shown.
 
 The hosted roots, paths, leaves, bindings, census, Pocket/activity and stats routes answer 503 only in these cases:
 
@@ -140,7 +140,7 @@ The hosted roots, paths, leaves, bindings, census, Pocket/activity and stats rou
 - the chain's own ring contradicts the roots, or has pushed them out;
 - ownership of the state was lost, required records are missing, or the service is draining.
 
-A failed or slow scan alone does not withdraw anything. A scan that does not match the chain is never served; the snapshot before it is, until it is too old. Pocket, activity and stats answers are not part of the snapshot: they show each finalized transaction as soon as it is applied, and the trees do not vouch for them. Clients must still retry a 503 with backoff. `/health` also exposes `rootReconciliationRequired`, `rootsUsable`, `rootsCheckedAt` and `catchingUp`; they are not a promise of future proof acceptance.
+A failed or slow scan alone does not withdraw anything. A scan that does not match the chain is never served; the snapshot before it is, until it is too old. Pocket, activity and stats answers are not part of the snapshot: they show each finalized transaction as soon as it is applied, and the trees do not vouch for them. Clients must still retry a 503 with backoff. The `poller` object of `/health` also has `rootReconciliationRequired`, `rootsUsable`, `rootsCheckedAt`, `catchingUp`, `pendingTransactions` and `appliedThroughSlot`; they are not a promise of future proof acceptance.
 
 SIGTERM/SIGINT stops new webhooks and polling admission. Already admitted pages and transactions finish and are saved; the service waits up to 30 seconds before forced termination. The durable state remains authoritative after either exit.
 

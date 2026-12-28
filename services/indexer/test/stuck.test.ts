@@ -1,5 +1,8 @@
 /** A transaction that never loads is named; an outage is not blamed on one. */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import { buildServer } from "../src/server.js";
 import { chain } from "./chain-fixture.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -16,7 +19,9 @@ describe("a transaction the provider never returns", () => {
     const { c, broken, reads } = setup(5), poller = c.start(); broken.add("R3");
     for (let n = 0; n < 3; n++) { await expect(poller.tick()).rejects.toThrow(/unavailable/); expect(poller.status.lastError).toBe(generic); }
     c.connection.getTransaction.mockClear(); await expect(poller.tick()).rejects.toThrow(named); expect(poller.status.lastError).toMatch(named); expect(c.store.registryLeaves).toHaveLength(2); expect(reads()[1]).toBe("R3"); expect(reads()[0]).not.toBe("R3");
-    broken.clear(); await poller.tick(); expect(poller.status).toMatchObject({ lastError: null, catchingUp: false }); c.matches();
+    const server = buildServer(c.store, { poller: poller.status }); server.listen(0, "127.0.0.1"); await once(server, "listening"); onTestFinished(() => { server.close(); });
+    const health = async () => (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/health`)).json(); expect(await health()).toMatchObject({ ok: false, poller: { lastError: expect.stringMatching(named), catchingUp: true } });
+    broken.clear(); await poller.tick(); expect(poller.status).toMatchObject({ lastError: null, catchingUp: false }); c.matches(); expect(await health()).toMatchObject({ ok: true, poller: { lastError: null } });
   });
   it("is named when it is the only one waiting, after another transaction was read as a test", async () => {
     const { c, broken, add, reads } = setup(2), poller = c.start(); await poller.tick(); add(); broken.add("R3"); c.connection.getTransaction.mockClear();

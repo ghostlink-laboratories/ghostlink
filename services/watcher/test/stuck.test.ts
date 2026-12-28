@@ -18,7 +18,7 @@ describe("a transaction the provider never returns", () => {
   it("is named after three failures while the ones beside it load, and is passed with its log or once it loads", async () => {
     const { w, broken, reads } = setup(["T1", "T2", "T3", "T4"]), db = w.open(), watcher = w.watcher(db); broken.add("T3");
     for (let n = 0; n < 3; n++) { await expect(watcher.tick()).rejects.toThrow(/unavailable/); expect(watcher.status.lastError).toBe(generic); }
-    w.chain.getTransaction.mockClear(); await expect(watcher.tick()).rejects.toThrow(named); expect(watcher.status.lastError).toMatch(named); expect(db.snapshot().cursor).toBe("T2"); expect(reads()).toEqual(["T4", "T3", "T4"]);
+    w.chain.getTransaction.mockClear(); await expect(watcher.tick()).rejects.toThrow(named); expect(watcher.health()).toMatchObject({ ready: false, lastError: expect.stringMatching(named), catchingUp: true, pendingTransactions: 2 }); expect(db.snapshot().cursor).toBe("T2"); expect(reads()).toEqual(["T4", "T3", "T4"]);
     db.close(); const reopened = w.open(), supplied = w.watcher(reopened, undefined, { logOverrides: new Map([["T3", []]]) }); vi.spyOn(console, "warn").mockImplementation(() => {});
     await supplied.tick(); expect(supplied.status).toMatchObject({ lastError: null, catchingUp: false }); expect(reopened.snapshot().cursor).toBe("T4");
   });

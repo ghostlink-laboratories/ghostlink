@@ -246,7 +246,7 @@ export class Watcher {
       pocketProgram: POCKET.toBase58(), payer: null, receiver: "fixture", threshold: largeFillUsdE6.toString() });
     if (this.state.scope.pocketProgram !== POCKET.toBase58() || this.state.scope.payer !== (cranker?.publicKey.toBase58() ?? null) ||
       this.state.scope.threshold !== largeFillUsdE6.toString()) throw new Error("watcher state configuration mismatch");
-    this.pending.restore(this.state.snapshot().pending); this.reportOutbox();
+    this.pending.restore(this.state.snapshot().pending); this.reportOutbox(); this.status.appliedThroughSlot = this.state.through();
     if (cranker) this.durableCranker = new DurableCranker(connection, cranker, journal!);
   }
   get idle(): boolean { return !this.busy; }
@@ -258,6 +258,11 @@ export class Watcher {
     const oldest = this.status.oldestUndeliveredAt;
     if (oldest !== null && Date.now() - Date.parse(oldest) >= OVERDUE_MS) return false;
     return !this.stopping && !this.status.catchingUp && this.status.lastError === null && fresh(this.status.lastSuccessAt) && fresh(this.status.lastHeadAdvancedAt);
+  }
+  /** What `/health` and `/ready` show. `lastError` is one of this service's own messages, never provider or receiver text. */
+  health() {
+    const { lastError, catchingUp, pendingTransactions, appliedThroughSlot, undeliveredAlerts, oldestUndeliveredAt, alertsGivenUp } = this.status;
+    return { ready: this.ready(), lastError, catchingUp, pendingTransactions, appliedThroughSlot, undeliveredAlerts, oldestUndeliveredAt, alertsGivenUp };
   }
   async tick(): Promise<void> {
     if (this.busy || this.stopping) return;
@@ -296,7 +301,7 @@ export class Watcher {
       }
       let full = false;
       for (let processed = 0; processed < this.limits.maximumTransactions && available();) {
-        if (!this.state.count()) break;
+        if (!(this.status.pendingTransactions = this.state.count())) break;
         if ((full = !this.makeRoom())) break;
         const count = await this.process(Math.min(this.limits.fetchConcurrency, this.limits.maximumTransactions - processed), available); if (!count) break;
         processed += count;
@@ -498,9 +503,8 @@ async function main() {
     server.requestTimeout = 5000; server.headersTimeout = 5000; server.keepAliveTimeout = 1000; server.maxConnections = 64;
     server.on("request", (req, res) => {
       const route = req.method === "GET" && (req.url === "/ready" || req.url === "/health");
-      const ready = watcher.ready(); res.writeHead(route ? (req.url === "/ready" && !ready ? 503 : 200) : 404, { "content-type": "application/json" });
-      res.end(JSON.stringify(route ? { ready, undeliveredAlerts: watcher.status.undeliveredAlerts, oldestUndeliveredAt: watcher.status.oldestUndeliveredAt,
-        alertsGivenUp: watcher.status.alertsGivenUp } : { error: "not found" }));
+      const health = watcher.health(); res.writeHead(route ? (req.url === "/ready" && !health.ready ? 503 : 200) : 404, { "content-type": "application/json" });
+      res.end(JSON.stringify(route ? health : { error: "not found" }));
     });
     await listen(server, port, portName);
     const polling = watcher.start(interval);
