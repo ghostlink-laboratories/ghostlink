@@ -11,10 +11,10 @@ pnpm --filter @ghostlink/example-bot-session start
 
 | Example | What it shows |
 | --- | --- |
-| [`verify-login`](verify-login/src/index.ts) | A website backend verifies a real Groth16 login proof with `@ghostlink/verify`. The proof says "registered, holds at least 100 tokens" without containing a wallet address. Replays on another domain, inflated claims, stale snapshots, unknown trees and tampered signals are all rejected. Offline. |
-| [`bot-session`](bot-session/src/index.ts) | A trading bot creates a temporary session key, shares only the public key, and signs an exact swap intent for a policy-limited pocket with `@ghostlink/sdk`. Changing the amount, the minimum output or the policy breaks the signature. Offline. |
-| [`identity-app`](identity-app) | A reference **identity app** any deployment can host on its identity origin: connect a wallet, derive and register the identity, snapshot holdings, approve sites' sign-in requests on a consent screen, and revoke or sweep the pocket the identity has at a site. Unbranded Next.js; the name and every endpoint come from the environment ([`example.env`](identity-app/example.env)). |
-| [`nextjs-login`](nextjs-login) | A minimal **Next.js site** with "Continue with GhostLink": the button opens the identity app in a popup, a route issues single-use nonces, another verifies with `verifyLogin` and `verifyLoginChallenge` against the site's own RPC and indexer, and a signed-in page shows the user's ID for this site ([`example.env`](nextjs-login/example.env)). |
+| [`verify-login`](verify-login/src/index.ts) | A website backend verifies a real Groth16 login proof with `@ghostlink/verify`. The proof says "registered, holds at least 100 tokens" without containing a wallet address. Replays on another domain, someone else's session key, inflated claims, stale snapshots, unknown trees and tampered signals are all rejected. Then it checks the signature over the server's nonce, which turns a proof into a login. Offline. |
+| [`bot-session`](bot-session/src/index.ts) | A trading bot creates a temporary session key, shares only the public key, and signs an exact swap intent for a policy-limited pocket with `@ghostlink/sdk`. Changing the amount, the minimum output or the policy breaks the signature. The policy names a price feed for each token, because a pocket without them cannot trade. Offline. |
+| [`identity-app`](identity-app) | A reference **identity app** any deployment can host on its identity origin: connect a wallet, choose a passkey if you want one, derive and register the identity, snapshot holdings, approve sites' sign-in requests on a consent screen, and revoke or sweep the pocket the identity has at a site. Unbranded Next.js; the name and every endpoint come from the environment ([`example.env`](identity-app/example.env)). |
+| [`nextjs-login`](nextjs-login) | A minimal **Next.js site** with "Continue with GhostLink": the button opens the identity app in a popup, a route issues signed single-use nonces, another verifies with `verifyLogin` and `verifyLoginChallenge` against the site's own RPC and indexer, and a signed-in page shows the user's ID for this site ([`example.env`](nextjs-login/example.env)). |
 
 The last two work together through the [identity handoff](../docs/IDENTITY-HANDOFF.md). The [Next.js login guide](../docs/guides/nextjs-login.md) walks through them from a fresh clone.
 
@@ -32,13 +32,13 @@ You need the local stack ([docs/SETUP.md](../docs/SETUP.md)) and the circuit fil
 
 Then:
 
-1. On http://localhost:3001: **Development wallet** (or your own wallet), **Get 2 test SOL**, **Unlock identity**, **Register this identity**. For the token gate also **Take snapshot** (native SOL).
-2. Wait about a minute: a registration becomes provable when its root-history bucket ends.
+1. On http://localhost:3001: **Development wallet** (or your own wallet), **Get 2 test SOL**, **Continue without a passkey** or **Protect with a passkey**, **Register this identity**. For the token gate also **Take snapshot** (native SOL).
+2. Wait up to a minute: a registration becomes provable when its root-history bucket ends.
 3. On http://localhost:3000: **Continue with GhostLink**. In the popup check that it names `http://localhost:3000`, connect and unlock the same wallet, and **Approve**. The popup closes and the site shows your ID.
 
 Worth checking by hand: **Decline** and closing the popup each give their own message on the site; with pop-ups blocked for localhost:3000 the button says so; http://localhost:3001/handoff opened directly says there is nothing to approve; the identity app refuses to load in a frame (`X-Frame-Options: DENY`, `frame-ancestors 'none'`); signing in twice gives the same ID. To test the token gate, uncomment the `GATE_*` lines in `examples/nextjs-login/.env.local` and restart the site.
 
-Without a browser, with the stack from terminal 1 running: `pnpm --filter @ghostlink/example-nextjs-login e2e` drives the identity app's approval code and the site's route handlers with real proofs.
+Offline tests: `pnpm --filter @ghostlink/example-identity-app test` and `pnpm --filter @ghostlink/example-nextjs-login test`. Without a browser, with the stack from terminal 1 running: `pnpm --filter @ghostlink/example-nextjs-login e2e` drives the identity app's approval code and the site's route handlers with real proofs.
 
 ## Going further
 
