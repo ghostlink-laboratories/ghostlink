@@ -108,7 +108,7 @@ export async function exerciseRecoveryDestinations(options: {
   );
   let response = (await result.json()) as {
     state: string; requestIdHex: string; signature: string;
-    tokenPairs: { source: string; destination: string; mint: string }[];
+    tokenPairs: { source: string; destination?: string; mint?: string; skipped?: string }[];
   };
   if (options.recovery) {
     assert.equal(response.state, "unknown");
@@ -132,7 +132,8 @@ export async function exerciseRecoveryDestinations(options: {
     response.tokenPairs[0]!.destination,
     response.tokenPairs[1]!.destination,
   );
-  const destination = new PublicKey(response.tokenPairs[0]!.destination),
+  assert(response.tokenPairs.every(pair => pair.destination && !pair.skipped));
+  const destination = new PublicKey(response.tokenPairs[0]!.destination!),
     info = await connection.getAccountInfo(destination, "confirmed");
   assert(info);
   assert(info.owner.equals(TOKEN));
@@ -230,13 +231,13 @@ export async function exerciseRecoveryDestinations(options: {
     `two fresh recovery accounts failed: ${await res.clone().text()}`,
   );
   const outcomes = (await res.json()) as {
-    tokenPairs: { source: string; destination: string; mint: string }[];
+    tokenPairs: { source: string; destination?: string; mint?: string; skipped?: string }[];
   };
   for (const entry of locked) {
     const pair = outcomes.tokenPairs.find(
       (p) => p.source === entry.source.toBase58(),
     );
-    assert(pair);
+    assert(pair?.destination && !pair.skipped);
     const info = await connection.getAccountInfo(
       new PublicKey(pair.destination),
       "confirmed",

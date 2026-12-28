@@ -1,6 +1,6 @@
 /** Full Pocket settlement against cloned binaries. Never used outside the guarded localnet harness. */
 import { PublicKey, SystemProgram, type Connection, type Keypair, type TransactionInstruction } from "@solana/web3.js";
-import { ataAddress, createAtaIdempotentIx, fillStatePda, isPocketNonceUsed, readPocketAccount, rollingWindowTotal,
+import { ataAddress, createAtaIdempotentIx, fillStatePda, isPocketNonceUsed, readClusterClock, readPocketAccount, rollingWindowTotal,
   type RollingWindowState } from "@ghostlink/service-kit";
 import type { BotConsent, BotIntentParams } from "@ghostlink/bot";
 import type { IntentSubmission } from "@ghostlink/common";
@@ -33,7 +33,7 @@ export async function exerciseJupiterPocket(x: {
   console.log("✓ Pocket buy through real Jupiter/Raydium programs, lost acknowledgment, durable retry and exact nonce consumption");
   const buyState = readPocketAccount(await state());
   const position = buyState.speculativePositions[0];
-  const boughtInWindow = rollingWindowTotal(buyState.speculativeBuys, BigInt(await c.getSlot("confirmed")));
+  const boughtInWindow = rollingWindowTotal(buyState.speculativeBuys, await readClusterClock(c, "confirmed"));
   if (speculative && (!position || buyState.speculativePositions.length !== 1 || position.quantity !== received ||
     !position.mint.equals(output) || !position.baseMint.equals(input) || !position.tokenAccount.equals(ataAddress(pocket, output)) ||
     position.costUsdE6 <= 0n || position.costUsdE6 !== boughtInWindow)) {

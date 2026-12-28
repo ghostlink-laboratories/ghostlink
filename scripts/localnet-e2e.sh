@@ -44,6 +44,11 @@ done
 echo "== genesis accounts =="
 node services/e2e/dist/genesis.js "$GENESIS_DIR"
 
+# A change is executable 216,000 slots after its proposal at the earliest. No run waits for that, so
+# the watcher drill, which executes one from the genesis accounts, starts the chain beyond it.
+START=()
+if [ "${WATCHER_DRILL:-}" = 1 ]; then START=(--warp-slot 216100); fi
+
 echo "== starting validator =="
 echo "Disposable ledger: $LEDGER_DIR"
 solana-test-validator \
@@ -51,7 +56,7 @@ solana-test-validator \
   --bpf-program "$REGISTRY_ID" "$DEPLOY_DIR/ghostlink_registry.so" \
   --bpf-program "$CENSUS_ID" "$DEPLOY_DIR/ghostlink_census.so" \
   --bpf-program "$POCKET_ID" "$DEPLOY_DIR/ghostlink_pocket.so" \
-  --account-dir "$GENESIS_DIR" \
+  --account-dir "$GENESIS_DIR" ${START[@]+"${START[@]}"} \
   &
 VALIDATOR_PID=$!
 trap 'kill $VALIDATOR_PID 2>/dev/null || true' EXIT

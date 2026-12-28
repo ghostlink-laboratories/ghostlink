@@ -28,10 +28,10 @@ describe("SDK instructions match the services' on-chain-tested builders", async 
     chain: { getGenesisHash: async () => "11111111111111111111111111111111", getSlot: async () => 1n, getAccount: async () => null } });
   const payer = key(), pocket = key(), home = key();
   const proof = { a: bytes(64, 1), b: bytes(128, 2), c: bytes(64, 3) };
-  const registryRoot = 12345n;
-  const kitProof = { proofA: proof.a, proofB: proof.b, proofC: proof.c, registryRoot: fieldToBytes32(registryRoot) };
+  const registryRoot = 12345n, validUntil = 1_800_001_800n;
+  const kitProof = { proofA: proof.a, proofB: proof.b, proofC: proof.c, registryRoot: fieldToBytes32(registryRoot), validUntil };
   const authorization = (action: OwnerAuthorization["action"], extra: Partial<OwnerAuthorization> = {}): OwnerAuthorization =>
-    ({ action, pocket: pocket.toBytes(), appId: 1n, ownerActionNonce: 0n, registryRoot, proof, ...extra });
+    ({ action, pocket: pocket.toBytes(), appId: 1n, validUntil, registryRoot, proof, ...extra });
   const oracleFeeds = [{ mint: bytes(32, 4), feedId: bytes(32, 5), decimals: 6 }];
   const policy: Policy = { ...conservativePolicy({ oracleFeeds: [...oracleFeeds, { mint: bytes(32, 7), feedId: bytes(32, 8), decimals: 6 }] }),
     allowedOutMints: [bytes(32, 4)], oracleFeeds,

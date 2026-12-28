@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
-import { POCKET, readPocketAccount } from "@ghostlink/service-kit";
+import { TIMELOCK_MIN_SLOTS, timelockPassed } from "@ghostlink/common";
+import { POCKET, readClusterClock, readPocketAccount } from "@ghostlink/service-kit";
 import { CrankJournal, DurableCranker, Watcher, WatcherState } from "@ghostlink/watcher";
 import { startRpcFaultFixture } from "./rpc-fault.js";
 import { watcherGenesis } from "./watcher-fixture.js";
@@ -34,7 +35,8 @@ export async function exerciseWatcher(input: {
     const value = Reflect.get(target, property, target);
     return typeof value === "function" ? value.bind(target) : value;
   } });
-  const fixtures = watcherGenesis(), mature = fixtures[0]!, future = fixtures[1]!;
+  const [mature, ...waiting] = watcherGenesis() as [Fixture, ...Fixture[]];
+  type Fixture = ReturnType<typeof watcherGenesis>[number];
   const read = async (address: PublicKey) => {
     const info = await connection.getAccountInfo(address, "confirmed"); assert(info); return readPocketAccount(info);
   };
@@ -57,15 +59,18 @@ export async function exerciseWatcher(input: {
     assert(response.ok, `watcher fixture owner action failed: ${await response.text()}`);
   };
   try {
-    assert.equal((await read(mature.pocket)).pending?.executableAfterSlot, 0n);
-    assert((await read(future.pocket)).pending!.executableAfterSlot > BigInt(await connection.getSlot("confirmed")));
+    const clock = await readClusterClock(connection, "confirmed");
+    assert(clock.slot >= TIMELOCK_MIN_SLOTS, "the validator must start beyond the slot wait");
+    assert(timelockPassed((await read(mature.pocket)).pending!, clock));
+    for (const { pocket: address } of waiting) assert(!timelockPassed((await read(address)).pending!, clock));
     let watcher = restore();
     await watcher.tick();
-    assert(delivered.some(item => item.pocket === pocket.toBase58() && item.subject === "Large fill on your pocket" && item.mode === 0), "actual PocketV3 Filled event must reach the watcher");
+    assert(delivered.some(item => item.pocket === pocket.toBase58() && item.subject === "Large fill on your pocket" && item.mode === 0), "actual PocketV4 Filled event must reach the watcher");
     // Genesis fixtures have no historical proposal events. Exercise their actual crank directly;
     // the watcher then observes real execution logs and recovers the same outstanding journal packet.
     const cranker = new DurableCranker(crankConnection, payer, journal!);
-    await cranker.execute(future.pocket.toBase58()); assert.equal(broadcasts, 0);
+    for (const { pocket: address } of waiting) await cranker.execute(address.toBase58());
+    assert.equal(broadcasts, 0); assert.equal(journal!.spent(), 0);
     rpc.arm();
     const balanceBefore = await connection.getBalance(payer.publicKey, "confirmed");
     await assert.rejects(() => cranker.execute(mature.pocket.toBase58()));
@@ -75,8 +80,8 @@ export async function exerciseWatcher(input: {
       lastValidBlockHeight: prepared.packet.lastValidBlockHeight }, "confirmed");
     const executed = await read(mature.pocket);
     assert(executed.home.equals(mature.newHome)); assert.equal(executed.pending, undefined);
-    assert.equal(executed.ownerActionNonce, 1n);
-    assert((await read(future.pocket)).home.equals(future.home));
+    assert.equal(executed.changeCount, 1n);
+    for (const fixture of waiting) assert((await read(fixture.pocket)).home.equals(fixture.home));
     assert.equal(delivered.filter(item => item.pocket === mature.pocket.toBase58()).length, 0);
     watcher = restore();
     await assert.rejects(() => watcher.tick()); assert.equal(failedDeliveries, 1);
@@ -88,22 +93,26 @@ export async function exerciseWatcher(input: {
     assert.equal(journal!.spent(), balanceBefore - await connection.getBalance(payer.publicKey, "confirmed"));
     assert.equal(watcher.pending.size, 0);
     assert.equal(delivered.filter(item => item.pocket === mature.pocket.toBase58() && String(item.subject).includes("executed")).length, 1);
-    console.log("✓ watcher recovered its durably reserved packet after lost acceptance and restart, reconciled one actual fee, preserved the future timelock and retried receiver delivery");
+    console.log("✓ watcher recovered its durably reserved packet after lost acceptance and restart, reconciled one actual fee, left both changes with a wait still to come alone and retried receiver delivery");
 
     // Real owner-authorized proposal/revocation/cancellation on the ordinary E2E pocket.
     const homeBefore = (await read(pocket)).home;
     const change = Buffer.concat([Buffer.from([0]), Keypair.generate().publicKey.toBuffer()]);
     await action("propose", change); await watcher.tick();
-    assert(watcher.pending.snapshot().some(([key]) => key === pocket.toBase58()));
-    assert((await read(pocket)).pending!.executableAfterSlot > BigInt(await connection.getSlot("confirmed")));
-    assert(delivered.some(item => item.pocket === pocket.toBase58() && String(item.subject).includes("proposed")));
+    const proposed = (await read(pocket)).pending!, waits = { changeId: proposed.id.toString(), executableAt: proposed.executableAt.toString() };
+    assert(!timelockPassed(proposed, await readClusterClock(connection, "confirmed")));
+    assert.deepEqual(watcher.pending.snapshot().filter(change => change.pocket === pocket.toBase58()),
+      [{ pocket: pocket.toBase58(), ...waits, proposedSlot: proposed.proposedSlot.toString() }]);
+    const alert = delivered.find(item => item.pocket === pocket.toBase58() && String(item.subject).includes("proposed") && item.changeId === waits.changeId);
+    assert(alert, "the proposal's alert must name its change id");
+    assert.equal(alert.executableAt, waits.executableAt); assert.equal(alert.executableFromSlot, (proposed.proposedSlot + TIMELOCK_MIN_SLOTS).toString());
     await action("revoke"); await watcher.tick();
     assert((await read(pocket)).pending, "revocation must not pretend to cancel a separate pending change");
     await action("cancel", change); watcher = restore(); await watcher.tick();
     const cancelled = await read(pocket);
     assert.equal(cancelled.pending, undefined); assert(cancelled.home.equals(homeBefore));
     assert.equal(cancelled.sessionExpirySlot, 0n);
-    assert(!watcher.pending.snapshot().some(([key]) => key === pocket.toBase58()));
+    assert(!watcher.pending.snapshot().some(change => change.pocket === pocket.toBase58()));
     assert(!delivered.some(item => item.pocket === pocket.toBase58() && String(item.subject).includes("executed")));
     console.log("✓ real owner proposal was observed, revocation stayed separate, and cancellation survived watcher restart without a false execution alert");
   } finally { runningWatcher?.close(); journal?.close(); journalKey.fill(0); await rpc.close(); rmSync(directory, { recursive: true, force: true }); }

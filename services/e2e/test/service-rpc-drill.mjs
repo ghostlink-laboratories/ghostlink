@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Keypair, Transaction } from "@solana/web3.js";
 import bs58 from "bs58";
-import { POCKET, REGISTRY, CENSUS, POCKET_ACCOUNT_SIZE, censusConfigPda, pocketPda } from "@ghostlink/service-kit";
+import { conservativePolicy } from "@ghostlink/common";
+import { POCKET, REGISTRY, CENSUS, censusConfigPda, encodePocketAccount, pocketPda } from "@ghostlink/service-kit";
 import { RelayerJournal } from "@ghostlink/relayer/journal";
 import { WatcherState } from "@ghostlink/watcher";
 import { IndexerDatabase } from "../../indexer/dist/database.js";
@@ -21,9 +22,9 @@ const marker = "SYNTHETIC_SERVICE_RPC_SECRET";
 const genesis = Keypair.generate().publicKey.toBase58();
 const wrongGenesis = Keypair.generate().publicKey.toBase58();
 const payer = Keypair.generate();
-const appIdHex = "01".repeat(32), pocketData = Buffer.alloc(POCKET_ACCOUNT_SIZE);
-createHash("sha256").update("account:PocketV3").digest().copy(pocketData, 0, 0, 8);
-Buffer.from(appIdHex, "hex").copy(pocketData, 8); payer.publicKey.toBuffer().copy(pocketData, 72);
+const appIdHex = "01".repeat(32);
+const pocketData = encodePocketAccount({ appId: Buffer.from(appIdHex, "hex"), home: payer.publicKey,
+  policy: conservativePolicy({ oracleFeeds: [1, 2].map(n => ({ mint: new Uint8Array(32).fill(n), feedId: new Uint8Array(32).fill(n), decimals: 6 })) }) });
 // The census config the relayer reads before paying a snapshot: discriminator, 100,000-lamport fee, bump.
 const censusConfig = Buffer.alloc(17);
 createHash("sha256").update("account:Config").digest().copy(censusConfig, 0, 0, 8);

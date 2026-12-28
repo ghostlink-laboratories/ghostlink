@@ -15,7 +15,13 @@
  *   7. fund the pocket through the Actions (Blink) endpoint
  *   8. fill through the solver (inventory, or cloned Jupiter with the fork fixture)
  *   9. sweep home with an owner proof through the relayer
- *  10. stage and cancel a policy change with app-submitted owner proofs
+ *  10. sweep again with one account frozen by its issuer, which the SDK names
+ *  11. stage a policy change with app-submitted owner proofs, fail to execute
+ *      it early, and cancel it; and see an expired owner proof refused
+ *
+ * Executing a change needs 24 hours and 216,000 slots, which no validator run
+ * can wait for: programs/itests covers both waits, and WATCHER_DRILL=1 starts
+ * the validator far enough on.
  *
  * Registration, snapshot, witness, session opening and every owner action
  * go through @ghostlink/sdk client methods, exactly as an integrator calls
@@ -100,6 +106,7 @@ import { startSolverFixture } from "./solver-session.js";
 import { JupiterForkPlanner, loadJupiterFixture, syncNative } from "./jupiter-fixture.js";
 import { exerciseJupiterPocket } from "./jupiter-pocket.js";
 import { startRpcFaultFixture } from "./rpc-fault.js";
+import { exerciseExpiredProof, exerciseFrozenSweep, exercisePolicyChange, shortLivedSweep } from "./owner-actions.js";
 
 const RPC = process.env.RPC_URL ?? "http://127.0.0.1:8899";
 const ROOT = process.env.REPO_ROOT ?? join(process.cwd(), "..", "..");
@@ -296,7 +303,7 @@ async function main() {
     actions: actionsUrl,
     prover,
     origin,
-    // Owner actions read the pocket's nonce, home and pending change through plain JSON-RPC.
+    // Owner actions read the pocket and the cluster clock through plain JSON-RPC.
     chain: jsonRpcChainReader(RPC),
   });
 
@@ -422,6 +429,7 @@ async function main() {
     bigActionThresholdUsdE6: 50_000_000n,
     noOracleCapUsdE6: 20_000_000n,
     sessionMaxSlots: 216_000n,
+    maxPriceAgeSecs: 90,
     allowedOutMints: [],
     oracleFeeds: [
       { mint: inputMint.toBytes(), feedId: usdcFeedId, decimals: inputDecimals },
@@ -503,7 +511,7 @@ async function main() {
   // The SDK's dependency-free account decoder must agree with the services' on the fields owner actions bind.
   const sdkState = await gl.pocketState(pocket.toBytes());
   const kitState = readPocketAccount((await connection.getAccountInfo(pocket, "confirmed"))!);
-  if (!sdkState || bytesToHex(sdkState.home) !== bytesToHex(kitState.home.toBytes()) || sdkState.ownerActionNonce !== kitState.ownerActionNonce ||
+  if (!sdkState || bytesToHex(sdkState.home) !== bytesToHex(kitState.home.toBytes()) || sdkState.changeCount !== kitState.changeCount || sdkState.sessionSweepNonce !== kitState.sessionSweepNonce ||
     sdkState.authorizationEpoch !== kitState.authorizationEpoch || sdkState.sessionExpirySlot !== kitState.sessionExpirySlot ||
     sdkState.maxSessionExpirySlot !== kitState.maxSessionExpirySlot || bytesToHex(policyHash(sdkState.policy)) !== bytesToHex(policyHash(kitState.policy))) {
     throw new Error("SDK pocket decoder disagrees with the confirmed account");
@@ -515,7 +523,7 @@ async function main() {
   await botFixture.confirm(consent.id);
   ok("bot permissions confirmed on-chain and encrypted session restored after server restart");
 
-  // Owner actions: the SDK reads the pocket's nonce, home and pending change from the chain and proves on this machine.
+  // Owner actions: the SDK reads the pocket's home, epoch and pending change from the chain and proves on this machine.
   const ownerWitness = { registry: witness.registry };
   const proveOwner = (action: OwnerActionKind, change?: Uint8Array) => {
     // The drills hand a staged home change as its Borsh bytes (tag 0, then the key).
@@ -526,6 +534,8 @@ async function main() {
   // The drills post raw relayer requests to exercise the relayer's own refusals; the SDK builds the exact body.
   const ownerBody = async (action: OwnerActionKind, change?: Uint8Array) =>
     ownerActionRequest(await proveOwner(action, change)) as unknown as Record<string, unknown>;
+  const ownerDrill = { connection, payer, wallet, pocket, policy, gl, identity, witness: ownerWitness, send, web3 };
+  const minuteProof = await shortLivedSweep(ownerDrill); // Refused at the end of the run, when its minute is over.
 
   // ---- fund through the Blink ----------------------------------------------
   const appIdHex = bytesToHex(fieldToBytes32(appId));
@@ -698,27 +708,13 @@ async function main() {
       store.pockets.get(pocket.toBase58())?.sweptHomeTo !== wallet.publicKey.toBase58()) {
     throw new Error("indexer did not retain actual trade mode/cost and owner recovery history");
   }
-  ok("indexer retained actual PocketV3 trade mode/cost and subsequent owner recovery history");
+  ok("indexer retained actual PocketV4 trade mode/cost and subsequent owner recovery history");
 
-  // ---- policy change with app-submitted owner proofs ------------------------------
+  // ---- the other owner actions ------------------------------------------------------
+  await exerciseFrozenSweep(ownerDrill);
   // The reference relayer submits home changes only, so a policy change goes out as SDK instructions in the app's own transaction.
-  const tighter: Policy = { ...policy, dailyCapUsdE6: policy.dailyCapUsdE6 / 2n };
-  const proposal = await gl.proveOwnerAction({ identity, witness: ownerWitness, action: "propose", change: { policy: tighter } });
-  await send(web3(gl.ownerActionInstructions(proposal, { payer: payer.publicKey.toBytes() })), []);
-  const staged = await gl.pocketState(pocket.toBytes());
-  if (!staged?.pending || !("policy" in staged.pending.change) || bytesToHex(policyHash(staged.pending.change.policy)) !== bytesToHex(policyHash(tighter)) ||
-    staged.pending.executableAfterSlot <= await gl.currentSlot() || staged.ownerActionNonce !== proposal.ownerActionNonce + 1n ||
-    bytesToHex(policyHash(staged.policy)) !== bytesToHex(policyHash(policy))) {
-    throw new Error("proposed policy change was not staged behind the timelock");
-  }
-  const cancellation = await gl.proveOwnerAction({ identity, witness: ownerWitness, action: "cancel" });
-  await send(web3(gl.ownerActionInstructions(cancellation, { payer: payer.publicKey.toBytes() })), []);
-  const unchanged = await gl.pocketState(pocket.toBytes());
-  if (!unchanged || unchanged.pending || unchanged.ownerActionNonce !== proposal.ownerActionNonce + 2n ||
-    bytesToHex(policyHash(unchanged.policy)) !== bytesToHex(policyHash(policy))) {
-    throw new Error("cancelled policy change was not cleared");
-  }
-  ok("app-submitted owner proofs staged a policy change behind the 24-hour timelock and cancelled it");
+  await exercisePolicyChange(ownerDrill);
+  await exerciseExpiredProof(ownerDrill, minuteProof);
 
   if (process.env.RECOVERY_DESTINATION_DRILL === "1") {
     const {exerciseRecoveryDestinations}=await import("./recovery-destinations.js");
