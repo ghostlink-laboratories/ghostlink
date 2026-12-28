@@ -19,17 +19,31 @@ export interface RelayerRecord {
 export interface FundingEvidence { balanceLamports: bigint; slot: number; minimumReserveLamports: bigint }
 const hex32 = (s: string) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 const SPENDING_WINDOW_MS = 86_400_000;
+/** What the totals need from one record, kept in memory so that no probe or request decrypts retained records. */
+interface Entry {
+  /** Fee plus rent; undefined until a packet is saved. */
+  cost?: bigint;
+  chargedAt?: number;
+  leaseUntil?: number;
+  /** A balance read at or after this slot already includes the packet's final effect. */
+  finalSlot?: number;
+}
+function entryOf(record: RelayerRecord): Entry {
+  if (!record.packet) return { leaseUntil: record.lease?.until };
+  const { confirmationStatus, slot } = record.observation;
+  return { cost: BigInt(record.packet.feeLamports) + BigInt(record.packet.rentLamports), chargedAt: record.chargedAt,
+    finalSlot: confirmationStatus === "finalized" && Number.isSafeInteger(slot) ? slot : undefined };
+}
+const inWindow = (entry: Entry, now: number) => entry.chargedAt !== undefined && now - entry.chargedAt < SPENDING_WINDOW_MS;
 /**
  * A record that can no longer affect spending, liquidity or a broadcast: a finalized receipt whose
  * slot this balance read covers and whose charge left the rolling 24-hour window, or an expired
  * claim that never saved a packet (nothing is sent before its packet is saved). Pending, confirmed
  * and unknown packets never qualify; they stay reserved until reconciled.
  */
-function settled(record: RelayerRecord, balanceSlot: number, now: number): boolean {
-  if (!record.packet) return record.lease !== undefined && record.lease.until <= now;
-  const slot = record.observation.slot;
-  return record.observation.confirmationStatus === "finalized" && slot !== undefined && Number.isSafeInteger(slot) && slot <= balanceSlot &&
-    record.chargedAt !== undefined && now - record.chargedAt >= SPENDING_WINDOW_MS;
+function settled(entry: Entry, balanceSlot: number, now: number): boolean {
+  if (entry.cost === undefined) return entry.leaseUntil !== undefined && entry.leaseUntil <= now;
+  return entry.finalSlot !== undefined && entry.finalSlot <= balanceSlot && entry.chargedAt !== undefined && !inWindow(entry, now);
 }
 function journalNamespace(scope: RelayerScope): string {
   const ordered = { genesisHash: scope.genesisHash, payer: scope.payer, pocket: scope.pocket, registry: scope.registry, census: scope.census };
@@ -42,6 +56,9 @@ export class RelayerJournal {
   readonly dailyBudget: bigint;
   #storage: EncryptedSqlite;
   #openedInstanceId?: string;
+  #entries?: Map<string, Entry>;
+  /** SQLite's counter of other connections' commits, as of `#entries`. */
+  #dataVersion?: number;
   constructor(path: string, key: Uint8Array, scope: RelayerScope, dailyBudget = 2_000_000_000n,
     private readonly clock = Date.now, private readonly maximumRecords = 10_000,
     private readonly mode: "active" | "maintenance" = "active", existing = false) {
@@ -60,6 +77,8 @@ export class RelayerJournal {
       });
       this.#openedInstanceId = this.instanceId;
       if (mode === "active" && !this.#openedInstanceId) throw new Error("relayer journal identity missing; reconcile legacy state before cutover");
+      // Authenticates every retained record before any paid work. Maintenance reads what is intact, page by page.
+      if (mode === "active") this.#index();
     } catch (e) { this.#storage.close(); throw e; }
   }
   close(): void { this.#storage.close(); }
@@ -119,35 +138,57 @@ export class RelayerJournal {
       return value;
     } finally { bytes.fill(0); }
   }
-  #write(value: RelayerRecord): void {
-    const bytes = Buffer.from(JSON.stringify(value));
-    try { this.#storage.db.prepare("INSERT INTO operations VALUES (?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record")
-      .run(value.id, this.#storage.seal(bytes, JSON.stringify([this.scope, value.id]))); }
-    finally { bytes.fill(0); }
+  /**
+   * The in-memory view of every record, rebuilt from the authenticated records when the journal
+   * opens and whenever another connection has committed since.
+   */
+  #index(): Map<string, Entry> {
+    const version = Number(this.#storage.db.prepare("PRAGMA data_version").get()!.data_version);
+    if (!this.#entries || version !== this.#dataVersion) {
+      this.#entries = undefined;
+      this.#entries = new Map(this.#storage.db.prepare("SELECT id FROM operations").all().map(row => {
+        const id = String(row.id); return [id, entryOf(this.get(id)!)];
+      }));
+      this.#dataVersion = version;
+    }
+    return this.#entries;
+  }
+  /** Runs one write transaction. The index changes only after its commit, so a failed commit leaves both as they were. */
+  #change<T>(work: (write: (record: RelayerRecord) => void, remove: (id: string) => void) => T): T {
+    const changes = new Map<string, Entry | undefined>();
+    const result = this.#storage.transaction(() => {
+      this.#index();
+      return work(record => {
+        const bytes = Buffer.from(JSON.stringify(record));
+        try { this.#storage.db.prepare("INSERT INTO operations VALUES (?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record")
+          .run(record.id, this.#storage.seal(bytes, JSON.stringify([this.scope, record.id]))); }
+        finally { bytes.fill(0); }
+        changes.set(record.id, entryOf(record));
+      }, id => {
+        this.#storage.db.prepare("DELETE FROM operations WHERE id=?").run(id);
+        changes.set(id, undefined);
+      });
+    });
+    for (const [id, entry] of changes) if (entry) this.#entries!.set(id, entry); else this.#entries!.delete(id);
+    return result;
   }
   spent(now = this.#now()): bigint {
     let total = 0n;
-    for (const row of this.#storage.db.prepare("SELECT id FROM operations").all()) {
-      const r = this.get(String(row.id))!;
-      if (r.packet && r.chargedAt !== undefined && now - r.chargedAt < SPENDING_WINDOW_MS) total += BigInt(r.packet.feeLamports) + BigInt(r.packet.rentLamports);
-    }
+    for (const entry of this.#index().values()) if (entry.cost !== undefined && inWindow(entry, now)) total += entry.cost;
     return total;
   }
-  /** Bounded by maximumRecords. Called by periodic probes and atomic preparation, never by a public health poll. */
+  /** Totals over the in-memory index: bounded by maximumRecords, and no record is read or decrypted. */
   inspect(balanceSlot: number, now = this.#now()) {
+    const entries = this.#index(), reconcileIds: string[] = [], prunable: string[] = [];
     let spent = 0n, unsettled = 0n;
-    const ids = this.#storage.db.prepare("SELECT id FROM operations ORDER BY id").all();
-    const reconcileIds: string[] = [], prunable: string[] = [];
-    for (const row of ids) {
-      const record = this.get(String(row.id))!;
-      if (prunable.length < 100 && settled(record, balanceSlot, now)) prunable.push(record.id);
-      if (!record.packet) continue;
-      const cost = BigInt(record.packet.feeLamports) + BigInt(record.packet.rentLamports);
-      if (record.chargedAt !== undefined && now - record.chargedAt < SPENDING_WINDOW_MS) spent += cost;
-      if (record.observation.confirmationStatus !== "finalized" || (record.observation.slot ?? Infinity) > balanceSlot) unsettled += cost;
-      if (record.observation.confirmationStatus !== "finalized") reconcileIds.push(record.id);
+    for (const [id, entry] of entries) {
+      if (prunable.length < 100 && settled(entry, balanceSlot, now)) prunable.push(id);
+      if (entry.cost === undefined) continue;
+      if (inWindow(entry, now)) spent += entry.cost;
+      if (entry.finalSlot === undefined || entry.finalSlot > balanceSlot) unsettled += entry.cost;
+      if (entry.finalSlot === undefined) reconcileIds.push(id);
     }
-    return { records: ids.length, maximumRecords: this.maximumRecords, spent, unsettled, reconcileIds, prunable };
+    return { records: entries.size, maximumRecords: this.maximumRecords, spent, unsettled, reconcileIds: reconcileIds.sort(), prunable };
   }
   /**
    * Retention, so permissionless traffic (e.g. snapshots of arbitrary accounts) cannot fill the
@@ -157,39 +198,39 @@ export class RelayerJournal {
    */
   prune(ids: readonly string[], balanceSlot: number, now = this.#now()): number {
     if (ids.length > 100 || !ids.every(hex32) || !Number.isSafeInteger(balanceSlot) || balanceSlot < 0) throw new Error("invalid relayer retention request");
-    return this.#storage.transaction(() => {
+    return this.#change((_write, remove) => {
       this.assertSubmissionAllowed();
       let removed = 0;
       for (const id of ids) {
         const record = this.get(id);
-        if (!record || !settled(record, balanceSlot, now)) continue;
-        this.#storage.db.prepare("DELETE FROM operations WHERE id=?").run(id); removed++;
+        if (!record || !settled(entryOf(record), balanceSlot, now)) continue;
+        remove(id); removed++;
       }
       return removed;
     });
   }
   claim(id: string, digest: string): { record: RelayerRecord; token?: string } {
     if (!hex32(id) || !hex32(digest)) throw new Error("invalid relayer request identity");
-    return this.#storage.transaction(() => {
+    return this.#change(write => {
       this.assertSubmissionAllowed();
       const prior = this.get(id), now = this.#now();
       if (prior && prior.digest !== digest) throw new HttpError(409, "request ID is bound to different content");
       if (prior?.packet || (prior?.lease && prior.lease.until > now)) return { record: prior };
-      if (!prior && Number(this.#storage.db.prepare("SELECT COUNT(*) AS count FROM operations").get()!.count) >= this.maximumRecords) throw new HttpError(503, "relayer journal capacity exhausted");
+      if (!prior && this.#index().size >= this.maximumRecords) throw new HttpError(503, "relayer journal capacity exhausted");
       const token = randomBytes(32).toString("hex");
       const record: RelayerRecord = { id, digest, lease: { token, until: now + 30_000 }, observation: { requestIdHex: id, state: "preparing" }, observedSlot: 0 };
-      this.#write(record); return { record, token };
+      write(record); return { record, token };
     });
   }
   release(id: string, token: string): void {
-    this.#storage.transaction(() => {
+    this.#change((_write, remove) => {
       this.assertSubmissionAllowed();
       const record = this.get(id);
-      if (record?.lease?.token === token && !record.packet) this.#storage.db.prepare("DELETE FROM operations WHERE id=?").run(id);
+      if (record?.lease?.token === token && !record.packet) remove(id);
     });
   }
   prepare(id: string, token: string, packet: RelayerPacket, funding: FundingEvidence): RelayerRecord {
-    return this.#storage.transaction(() => {
+    return this.#change(write => {
       this.assertSubmissionAllowed();
       const record = this.get(id), now = this.#now();
       if (!record || record.packet || record.lease?.token !== token || record.lease.until <= now) throw new Error("relayer preparation lease lost");
@@ -203,18 +244,18 @@ export class RelayerJournal {
       record.packet = structuredClone(packet); record.chargedAt = now; delete record.lease;
       record.observedSlot = packet.minContextSlot;
       record.observation = { requestIdHex: id, state: "pending", signature: packet.signature, tokenPairs: packet.tokenPairs };
-      this.#write(record); return record; // FULL commit reserves the charge AND packet before send.
+      write(record); return record; // FULL commit reserves the charge AND packet before send.
     });
   }
   observe(id: string, receipt: RelayerReceipt, slot: number): RelayerReceipt {
-    return this.#storage.transaction(() => {
+    return this.#change(write => {
       const r = this.get(id);
       if (!r?.packet || receipt.requestIdHex !== id || receipt.signature !== r.packet.signature) throw new Error("relayer receipt identity mismatch");
       if (!Number.isSafeInteger(slot) || slot < r.observedSlot) throw new Error("stale relayer observation");
       if (r.observation.confirmationStatus !== "finalized") {
         // A disappeared/stale receipt cannot automatically enable a confirmed transaction to be sent again.
         if (r.observation.confirmationStatus !== "confirmed" || receipt.confirmationStatus) r.observation = { ...receipt, tokenPairs: r.packet.tokenPairs };
-        r.observedSlot = slot; this.#write(r);
+        r.observedSlot = slot; write(r);
       }
       return r.observation;
     });

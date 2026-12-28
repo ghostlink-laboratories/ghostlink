@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Connection, Keypair, SystemProgram, Transaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { POCKET, REGISTRY, CENSUS } from "@ghostlink/service-kit";
+import { EncryptedSqlite } from "@ghostlink/service-kit/storage";
 import { RelayerJournal } from "../src/journal.js";
 import { RelayerSubmission, requestIdentity } from "../src/submission.js";
 import { reconcileRetainedRelayerOperations } from "../src/reconciliation.js";
@@ -273,6 +274,35 @@ describe("durable relayer submissions", () => {
     const audit = RelayerJournal.openForMaintenance(w.path, w.key, w.scope); cleanup.push(() => audit.close());
     expect(() => audit.prune([unresolved], 1_000_000)).toThrow(/forbids/);
     expect(() => j.prune(["bad"], 60)).toThrow(/retention/);
+  });
+  it("answers totals without decrypting retained records again, and follows writes from other handles", async () => {
+    const w = world(), j = w.open(w.path, 10_000_000n), service = w.submit(j);
+    const ids = Array.from({ length: 40 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+    for (const requestId of ids) await service.submit(requestId, digest, w.make);
+    const decrypt = vi.spyOn(EncryptedSqlite.prototype, "open"); cleanup.push(() => decrypt.mockRestore());
+    for (let i = 0; i < 20; i++) expect(j.inspect(50)).toMatchObject({ records: 40, spent: 404_000n, unsettled: 404_000n });
+    expect(j.spent()).toBe(404_000n);
+    expect(decrypt).not.toHaveBeenCalled();
+    // One more paid request costs a fixed number of reads, however many records are retained.
+    await service.submit("ff".repeat(32), digest, w.make);
+    expect(decrypt.mock.calls.length).toBeLessThan(20);
+    expect(j.inspect(50)).toMatchObject({ records: 41, spent: 414_100n });
+    decrypt.mockClear();
+    // Another handle's commits are noticed, and a restart rebuilds the same totals from the records.
+    const other = w.open(w.path, 10_000_000n);
+    other.observe(ids[0]!, { ...j.get(ids[0]!)!.observation, state: "finalized", confirmationStatus: "finalized", slot: 51 }, 51);
+    expect(j.inspect(51)).toMatchObject({ records: 41, spent: 414_100n, unsettled: 404_000n });
+    expect(j.inspect(51)).toEqual(other.inspect(51)); expect(w.open(w.path, 10_000_000n).inspect(51)).toEqual(j.inspect(51));
+  });
+  it("checks every retained record when it opens and refuses a damaged one", async () => {
+    const w = world(), j = w.open(); await w.submit(j).submit(id, digest, w.make); await w.submit(j).submit("03".repeat(32), digest, w.make);
+    j.close();
+    const raw = new DatabaseSync(w.path), row = raw.prepare("SELECT record FROM operations WHERE id=?").get(id)!.record as Uint8Array;
+    raw.prepare("UPDATE operations SET record=? WHERE id=?").run(row, "03".repeat(32)); raw.close(); // A valid record under another ID.
+    expect(() => w.open()).toThrow();
+    const maintenance = RelayerJournal.openForMaintenance(w.path, w.key, w.scope); cleanup.push(() => maintenance.close());
+    expect(maintenance.get(id)?.packet).toBeDefined(); // An operator can still read what is intact.
+    expect(() => maintenance.inspect(50)).toThrow();
   });
   it("requires a fresh observation ID for snapshots, while canonical retries keep their identity", () => {
     const body = { wallet: "wallet", holding: "holding" };
