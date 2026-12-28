@@ -7,8 +7,10 @@
  * asks the wallet to sign the identity message again.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { GhostLink, deriveIdentity, jsonRpcChainReader, type DerivedIdentity } from "@ghostlink/sdk";
+import { GhostLink, jsonRpcChainReader, type DerivedIdentity } from "@ghostlink/sdk";
+import type { FieldElement } from "@ghostlink/common";
 import { createWorkerProver } from "@ghostlink/prover-wasm";
+import { browserPasskeyIds, passkeyStillAnswers, unlockIdentity, type UnlockChoice } from "../lib/passkey";
 import type { PublicConfig } from "../lib/public-config";
 import { connectWallet, developmentWallet, usable, watchWallets, type ConnectedWallet, type StandardWallet } from "../lib/wallets";
 
@@ -19,32 +21,45 @@ export interface IdentityContextValue {
   wallets: StandardWallet[];
   wallet: ConnectedWallet | null;
   identity: DerivedIdentity | null;
+  /** What the connected wallet registered: null for nothing yet, undefined while that is not known. */
+  registered: FieldElement | null | undefined;
+  /** Asks again what the wallet registered. */
+  checkRegistered: () => Promise<void>;
+  setRegistered: (commitment: FieldElement) => void;
+  /** True when this browser knows which passkey the connected wallet's identity uses. */
+  savedPasskey: boolean;
+  /** Whether the passkey still gives the answer the open identity was made with. */
+  confirmPasskey: () => Promise<boolean>;
   /** The host shown in the identity message wallets sign. */
   identityDomain: string;
   busy: string | null;
   error: string | null;
   setError: (message: string | null) => void;
   connect: (wallet: StandardWallet | "development") => Promise<void>;
-  unlock: () => Promise<DerivedIdentity | null>;
+  unlock: (choice: UnlockChoice) => Promise<void>;
   lock: () => void;
   /** Runs `task` with a busy label, keeping its error visible. Resolves undefined on failure. */
   run: <T>(label: string, task: () => Promise<T>) => Promise<T | undefined>;
 }
 
-const Ctx = createContext<IdentityContextValue | null>(null);
+export const IdentityContext = createContext<IdentityContextValue | null>(null);
 
 export function useIdentity(): IdentityContextValue {
-  const value = useContext(Ctx);
+  const value = useContext(IdentityContext);
   if (!value) throw new Error("useIdentity must be used inside <IdentityProvider>");
   return value;
 }
 
+const passkeyIds = () => browserPasskeyIds(window.localStorage);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function IdentityProvider({ config, children }: { config: PublicConfig; children: ReactNode }) {
   const [wallets, setWallets] = useState<StandardWallet[]>([]);
   const [wallet, setWallet] = useState<ConnectedWallet | null>(null);
   const [identity, setIdentity] = useState<DerivedIdentity | null>(null);
+  const [registered, setRegistered] = useState<FieldElement | null | undefined>(undefined);
+  const [savedPasskey, setSavedPasskey] = useState(false);
+  const factor = useRef<Uint8Array | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [host, setHost] = useState("");
@@ -81,32 +96,53 @@ export function IdentityProvider({ config, children }: { config: PublicConfig; c
     }
   }, []);
 
+  const lookUp = useCallback(async (of: ConnectedWallet) => {
+    setRegistered(undefined);
+    const commitment = await run("Checking whether this wallet has an identity…", async () => (await client()).registeredCommitment(of.publicKey));
+    if (commitment !== undefined) setRegistered(commitment);
+  }, [run, client]);
+
   const connect = useCallback(async (choice: StandardWallet | "development") => {
-    await run("Connecting the wallet…", async () => {
-      const connected = choice === "development" ? developmentWallet() : await connectWallet(choice);
-      setIdentity(null);
-      setWallet(connected);
-    });
-  }, [run]);
+    const connected = await run("Connecting the wallet…", async () => choice === "development" ? developmentWallet() : await connectWallet(choice));
+    if (!connected) return;
+    setIdentity(null);
+    setWallet(connected);
+    setSavedPasskey(passkeyIds().load(connected.address) !== undefined);
+    await lookUp(connected);
+  }, [run, lookUp]);
+
+  const checkRegistered = useCallback(async () => { if (wallet) await lookUp(wallet); }, [wallet, lookUp]);
 
   const identityDomain = config.identityDomain ?? host;
 
-  const unlock = useCallback(async () => {
-    if (!wallet) return null;
-    const derived = await run("Waiting for the wallet to sign the identity message (twice)…", () =>
-      deriveIdentity(wallet.signer, { cluster: config.deployment.cluster, domain: identityDomain, address: wallet.address }));
-    if (derived) setIdentity(derived);
-    return derived ?? null;
-  }, [wallet, run, config.deployment.cluster, identityDomain]);
+  const unlock = useCallback(async (choice: UnlockChoice) => {
+    if (!wallet || registered === undefined) return;
+    const label = choice === "wallet" ? "Waiting for the wallet to sign the identity message (twice)…"
+      : "Waiting for your passkey, then for the wallet to sign the identity message (twice)…";
+    const unlocked = await run(label, () => unlockIdentity({
+      wallet, choice, registered, cluster: config.deployment.cluster, domain: identityDomain, ids: passkeyIds(),
+    }));
+    setSavedPasskey(passkeyIds().load(wallet.address) !== undefined);
+    if (!unlocked) return;
+    factor.current = unlocked.factor;
+    setIdentity(unlocked.identity);
+  }, [wallet, registered, run, config.deployment.cluster, identityDomain]);
+
+  const confirmPasskey = useCallback(async () =>
+    Boolean(wallet && factor.current) && passkeyStillAnswers(wallet!.address, factor.current!, passkeyIds()), [wallet]);
 
   const lock = useCallback(() => {
     // Overwrite the secret's bytes too; other references (a finished proof's input) were already dropped.
     identity?.secret.fill(0);
+    factor.current?.fill(0);
+    factor.current = null;
     setIdentity(null);
   }, [identity]);
 
   const value = useMemo<IdentityContextValue>(() => ({
-    config, client, wallets, wallet, identity, identityDomain, busy, error, setError, connect, unlock, lock, run,
-  }), [config, client, wallets, wallet, identity, identityDomain, busy, error, connect, unlock, lock, run]);
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+    config, client, wallets, wallet, identity, registered, checkRegistered, setRegistered, savedPasskey, confirmPasskey,
+    identityDomain, busy, error, setError, connect, unlock, lock, run,
+  }), [config, client, wallets, wallet, identity, registered, checkRegistered, savedPasskey, confirmPasskey, identityDomain, busy, error,
+    connect, unlock, lock, run]);
+  return <IdentityContext.Provider value={value}>{children}</IdentityContext.Provider>;
 }

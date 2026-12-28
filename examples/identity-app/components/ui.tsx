@@ -1,6 +1,7 @@
 "use client";
 /** Small shared pieces: the page frame, buttons that stay focusable while busy, and the wallet panel. */
 import { useState, type ReactNode } from "react";
+import { prfAvailable } from "@ghostlink/sdk";
 import { dimmed, s } from "../lib/styles";
 import { requestLocalAirdrop } from "../lib/wallets";
 import { useIdentity } from "./identity";
@@ -43,9 +44,14 @@ export function Button({ children, onClick, secondary, off }: { children: ReactN
   );
 }
 
-/** Choose a wallet, then derive the identity from it. */
-export function WalletPanel() {
-  const { config, wallets, wallet, identity, identityDomain, connect, unlock, lock, run } = useIdentity();
+/** What a passkey does and what losing it means, wherever the user chooses or registers one. */
+export const PASSKEY_SENTENCE = "With a passkey, a page that tricks your wallet into signing the identity message still cannot use your identity: it would need your passkey too.";
+export const PASSKEY_WARNING = "The passkey becomes part of the identity for good. If you lose it, you lose this identity: no more sign-ins with it, no control over its pockets, " +
+  "and this wallet can never register another one. Use a passkey that your password manager or your devices back up.";
+
+/** Choose a wallet, then derive the identity from it. `register` is false where the user cannot register, in the sign-in window. */
+export function WalletPanel({ register = true }: { register?: boolean }) {
+  const { config, wallets, wallet, identity, connect, lock, run } = useIdentity();
   const [funded, setFunded] = useState(false);
   if (!wallet) {
     return (
@@ -79,16 +85,55 @@ export function WalletPanel() {
       )}
       {identity ? (
         <>
-          <p>Identity unlocked for this page. It is kept in memory only.</p>
+          <p>Identity unlocked for this page{identity.withFactor ? ", with your passkey" : ""}. It is kept in memory only.</p>
           <div style={s.row}><Button secondary onClick={lock}>Lock</Button></div>
         </>
-      ) : (
-        <>
-          <p>To use your identity, the wallet signs a fixed sign-in message for <strong>{identityDomain}</strong> twice.
-            The identity is computed from that signature on this device and never leaves it.</p>
-          <div style={s.row}><Button onClick={() => void unlock()}>Unlock identity</Button></div>
-        </>
-      )}
+      ) : <Unlock register={register} />}
     </section>
+  );
+}
+
+/** The ways to open the identity that fit what the wallet has registered. */
+export function Unlock({ register }: { register: boolean }) {
+  const { config, busy, registered, savedPasskey, identityDomain, checkRegistered, unlock } = useIdentity();
+  const again = <div style={s.row}><Button onClick={() => void checkRegistered()}>Check again</Button></div>;
+  if (registered === undefined) return busy ? null : <><p>This app could not find out whether this wallet has an identity.</p>{again}</>;
+  const signs = <p>To use your identity, the wallet signs a fixed sign-in message for <strong>{identityDomain}</strong> twice.
+    The identity is computed from that signature on this device and never leaves it.</p>;
+  if (registered !== null) {
+    return (
+      <>
+        {signs}
+        <div style={s.row}>
+          {savedPasskey
+            ? <><Button onClick={() => void unlock("passkey")}>Unlock with your passkey</Button>
+              <Button secondary onClick={() => void unlock("wallet")}>Unlock without a passkey</Button></>
+            : <><Button onClick={() => void unlock("wallet")}>Unlock identity</Button>
+              <Button secondary onClick={() => void unlock("passkey")}>I protected it with a passkey</Button></>}
+        </div>
+      </>
+    );
+  }
+  if (!register) {
+    return (
+      <>
+        <p>This wallet has no identity yet. <a href="/" target="_blank" rel="noopener">Open {config.appName}</a>, register one there, then come back to this window.</p>
+        {again}
+      </>
+    );
+  }
+  const passkeys = prfAvailable();
+  return (
+    <>
+      <p>This wallet has no identity yet. Choose how to protect it now: a passkey cannot be added after registering.</p>
+      {signs}
+      {passkeys || savedPasskey ? <><p>{PASSKEY_SENTENCE}</p><p style={s.note}>{PASSKEY_WARNING}</p></>
+        : <p style={s.note}>This browser does not offer passkeys, so the wallet&apos;s signature alone will protect the identity. Never sign the identity message on another site.</p>}
+      <div style={s.row}>
+        {savedPasskey ? <Button onClick={() => void unlock("passkey")}>Continue with your passkey</Button>
+          : passkeys && <Button onClick={() => void unlock("new-passkey")}>Protect with a passkey</Button>}
+        <Button secondary={passkeys || savedPasskey} onClick={() => void unlock("wallet")}>Continue without a passkey</Button>
+      </div>
+    </>
   );
 }
