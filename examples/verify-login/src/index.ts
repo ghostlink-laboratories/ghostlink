@@ -8,8 +8,9 @@
  *
  * Run it:  pnpm --filter @ghostlink/example-verify-login start
  */
+import { createPrivateKey, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { holdingsClaim, verifyLogin, type VerifyLoginErrorCode, type VerifyLoginParams } from "@ghostlink/verify";
+import { holdingsClaim, loginChallengeDigest, verifyLogin, verifyLoginChallenge, type VerifyLoginErrorCode, type VerifyLoginParams } from "@ghostlink/verify";
 
 const repo = new URL("../../../", import.meta.url);
 const readJson = (path: string) => JSON.parse(readFileSync(new URL(path, repo), "utf8"));
@@ -24,21 +25,21 @@ const trustedRoots = async () => ({ registry: [signals.registry_root], census: [
 
 // The census only grows, so an old snapshot (a past peak, a briefly borrowed balance) stays
 // provable forever. The site decides how old a snapshot it accepts. Production code reads
-// currentSlot from its own RPC; here the chain is pretended to be an hour past the proof's bound.
-const maxAgeSlots = 9_000n; // about an hour of Solana slots
+// currentSlot from its own RPC; here the chain is pretended to be half an hour past the proof's bound.
+const maxAgeSlots = 9_000n; // about half an hour of Solana slots
 const currentSlot = BigInt(signals.min_slot) + maxAgeSlots;
 // The token gate: at least 100 tokens (6 decimals) of the fixture mint.
 const holdsAtLeast = holdingsClaim(Buffer.from(vectors.census.mint, "hex"), 100_000_000n);
+// The session key and expiry the browser announced. The proof is bound to both.
+const session = { key32: new Uint8Array(Buffer.from(vectors.identity.sessionPubkey, "hex")), expirySlot: BigInt(vectors.identity.expirySlot), currentSlot };
 
 const login: VerifyLoginParams = {
   proof: fixture.proof,
   publicSignals: fixture.publicSignals,
   expectedDomain: "https://app.example.com",
   roots: trustedRoots,
-  expect: { holdsAtLeast, minSlot: currentSlot - maxAgeSlots },
+  expect: { holdsAtLeast, minSlot: currentSlot - maxAgeSlots, session },
 };
-// A real backend also binds the proof to the client's session key (expect.session) and checks
-// that key's signature over a single-use nonce with verifyLoginChallenge: see packages/verify.
 
 const tampered = [...login.publicSignals];
 tampered[3] = "1"; // app_id: try to log in as a different user
@@ -58,9 +59,14 @@ const cases: { label: string; request: VerifyLoginParams; reject?: VerifyLoginEr
     reject: "threshold_too_low",
   },
   {
-    label: "same proof a day later: snapshot too old",
-    request: { ...login, expect: { ...login.expect, minSlot: currentSlot + 216_000n - maxAgeSlots } },
+    label: "same proof an hour later: snapshot too old",
+    request: { ...login, expect: { ...login.expect, minSlot: currentSlot + 18_000n - maxAgeSlots, session: { ...session, currentSlot: currentSlot + 18_000n } } },
     reject: "snapshot_too_old",
+  },
+  {
+    label: "someone else's session key",
+    request: { ...login, expect: { ...login.expect, session: { ...session, key32: new Uint8Array(randomBytes(32)) } } },
+    reject: "wrong_session",
   },
   {
     label: "built against an unknown tree",
@@ -72,15 +78,25 @@ const cases: { label: string; request: VerifyLoginParams; reject?: VerifyLoginEr
 
 console.log("GhostLink login verification: a real Groth16 proof with no wallet address inside\n");
 let failures = 0;
+const report = (label: string, asExpected: boolean, outcome: string) => {
+  if (!asExpected) failures++;
+  console.log(`${asExpected ? "ok  " : "FAIL"}  ${label.padEnd(43)} ${outcome}`);
+};
 for (const { label, request, reject } of cases) {
   const result = await verifyLogin(request);
-  const asExpected = reject === undefined ? result.ok : !result.ok && result.code === reject;
-  if (!asExpected) failures++;
-  const outcome = result.ok
-    ? `accepted, app user ID ${result.appId!.slice(0, 6)}...${result.appId!.slice(-4)}`
-    : `rejected: ${result.reason}`;
-  console.log(`${asExpected ? "ok  " : "FAIL"}  ${label.padEnd(42)} ${outcome}`);
+  report(label, reject === undefined ? result.ok : !result.ok && result.code === reject,
+    result.ok ? `accepted, app user ID ${result.appId.slice(0, 6)}...${result.appId.slice(-4)}` : `rejected: ${result.reason}`);
 }
+
+// A proof can be copied, so on its own it is not a login. The server also sends a random nonce, once,
+// and the session key the proof is bound to must sign it. The browser holds that key; here it is a test key.
+const nonce = new Uint8Array(randomBytes(32));
+const answer = (key: KeyObject) => verifyLoginChallenge({ key32: session.key32, nonce, signature: new Uint8Array(sign(null, loginChallengeDigest(nonce), key)) });
+const seed = Buffer.from(vectors.identity.sessionSeed, "hex");
+const sessionKey = createPrivateKey({ format: "der", type: "pkcs8", key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]) });
+report("the browser signs the server's nonce", answer(sessionKey), "accepted: this is the login");
+const copied = answer(generateKeyPairSync("ed25519").privateKey);
+report("copied proof, nonce signed by another key", !copied, "rejected: the proof's session key did not sign it");
 console.log(
   failures === 0
     ? "\nThe app user ID is stable for this site and unlinkable across sites. The proof is bound to its domain."
