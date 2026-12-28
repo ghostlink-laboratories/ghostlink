@@ -329,8 +329,8 @@ async function verifyLoginChecked(params: VerifyLoginParams): Promise<VerifyLogi
     return fail("wrong_authorization", "proof bound to a different authorization purpose, policy, deployment or revocation epoch");
   }
 
-  // 4. The proof's shape and the key, before anything goes over the network:
-  // junk must not cost the root source a request.
+  // 4. The proof's shape, the key and where roots come from. Nothing goes over
+  // the network until the proof has passed: anyone can send one that does not.
   if (!wellFormedProof(params.proof)) return fail("malformed_proof", "proof is malformed");
   // A missing key, or one from another circuit build, is the server's fault, not the proof's.
   let vk: unknown;
@@ -348,35 +348,16 @@ async function verifyLoginChecked(params: VerifyLoginParams): Promise<VerifyLogi
       "manifest names, so no proof made for that deployment can pass: set verificationKey to the key of its circuit build");
   }
 
-  // 5. Roots must be known recent roots (stale-root control).
   const source = params.roots ?? params.indexer;
-  if (!source) {
-    if (!params.allowUnverifiedRoots) {
-      return fail("server_configuration", "no root source configured (roots: indexer URL or function)");
-    }
-  } else {
-    if (typeof source !== "function") {
-      try { assertSecureUrl(source, "the root source"); }
-      catch (e) { return fail("server_configuration", `${errorMessage(e)}; for an indexer on a private network pass roots as a function`); }
-    }
-    let roots: { registry: string[]; census: string[] };
-    try {
-      roots = typeof source === "function" ? await source() : await fetchRoots(source, params.fetchFn ?? fetch, params.requests);
-    } catch (e) {
-      return fail("roots_unavailable", `root source unavailable: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    if (!Array.isArray(roots?.registry) || !Array.isArray(roots?.census)) {
-      return fail("roots_unavailable", "root source returned an unexpected shape");
-    }
-    if (!roots.registry.some((r) => parseField(r) === signals.registry_root)) {
-      return fail("unknown_root", "unknown registry root");
-    }
-    if (signals.claim_holdings === 1n && !roots.census.some((r) => parseField(r) === signals.census_root)) {
-      return fail("unknown_root", "unknown census root");
-    }
+  if (!source && !params.allowUnverifiedRoots) {
+    return fail("server_configuration", "no root source configured (roots: indexer URL or function)");
+  }
+  if (source && typeof source !== "function") {
+    try { assertSecureUrl(source, "the root source"); }
+    catch (e) { return fail("server_configuration", `${errorMessage(e)}; for an indexer on a private network pass roots as a function`); }
   }
 
-  // 6. The proof itself. A runtime that cannot run the verifier is the
+  // 5. The proof itself. A runtime that cannot run the verifier is the
   // server's fault, not the proof's.
   const wasm = (globalThis as { WebAssembly?: { CompileError: new () => Error } }).WebAssembly;
   if (typeof wasm !== "object") return verifierUnavailable("this runtime has no WebAssembly");
@@ -399,6 +380,25 @@ async function verifyLoginChecked(params: VerifyLoginParams): Promise<VerifyLogi
     return fail("malformed_proof", "proof is malformed");
   }
   if (!valid) return fail("invalid_proof", "proof failed verification");
+
+  // 6. Roots must be known recent roots (stale-root control).
+  if (source) {
+    let roots: { registry: string[]; census: string[] };
+    try {
+      roots = typeof source === "function" ? await source() : await fetchRoots(source, params.fetchFn ?? fetch, params.requests);
+    } catch (e) {
+      return fail("roots_unavailable", `root source unavailable: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (!Array.isArray(roots?.registry) || !Array.isArray(roots?.census)) {
+      return fail("roots_unavailable", "root source returned an unexpected shape");
+    }
+    if (!roots.registry.some((r) => parseField(r) === signals.registry_root)) {
+      return fail("unknown_root", "unknown registry root");
+    }
+    if (signals.claim_holdings === 1n && !roots.census.some((r) => parseField(r) === signals.census_root)) {
+      return fail("unknown_root", "unknown census root");
+    }
+  }
 
   return { ok: true, appId: signals.app_id.toString() };
 }

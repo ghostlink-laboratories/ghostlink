@@ -26,10 +26,12 @@ const mint = toBase58(joinBytes32(BigInt(signals[4]!), BigInt(signals[5]!)));
 
 let slot = expirySlot - 100n;
 let indexerUp = true;
+let registryRoots: string[];
 
 beforeEach(() => {
   slot = expirySlot - 100n;
   indexerUp = true;
+  registryRoots = ["1", signals[0]!];
   for (const key of ["GATE_MINT", "GATE_THRESHOLD", "GATE_MAX_AGE_SLOTS", "GHOSTLINK_DEPLOYMENT", "LOGIN_VERIFYING_KEY"]) delete process.env[key];
   Object.assign(process.env, { SITE_ORIGIN: SITE, IDENTITY_ORIGIN: "https://id.example", GHOSTLINK_INDEXER_URL: "https://indexer.test",
     GHOSTLINK_RPC_URL: "https://rpc.test", LOGIN_SESSION_SLOTS: "216000" });
@@ -40,7 +42,7 @@ beforeEach(() => {
       return Response.json({ jsonrpc: "2.0", id: 1, result: Number(slot) });
     }
     if (!indexerUp) return new Response("down", { status: 503 });
-    if (url === "https://indexer.test/roots/registry") return Response.json({ tree: "registry", roots: ["1", signals[0]], nextIndex: 1 });
+    if (url === "https://indexer.test/roots/registry") return Response.json({ tree: "registry", roots: registryRoots, nextIndex: 1 });
     if (url === "https://indexer.test/roots/census") return Response.json({ tree: "census", roots: [signals[1]], nextIndex: 1 });
     throw new Error(`unexpected fetch ${url}`);
   });
@@ -171,8 +173,12 @@ describe("starter routes", () => {
     const tampered = await signInBody();
     tampered.publicSignals = [...signals];
     tampered.publicSignals[0] = "2";
-    expect(await (await post(verifyRoute, tampered)).json()).toEqual({ code: "unknown_root" });
+    expect(await (await post(verifyRoute, tampered)).json()).toEqual({ code: "invalid_proof" });
+    registryRoots = ["1"];
+    expect(await (await post(verifyRoute, await signInBody())).json()).toEqual({ code: "unknown_root" });
     indexerUp = false;
+    // A proof that does not hold is refused without the indexer; only a good one has to wait for it.
+    expect((await post(verifyRoute, { ...tampered, ...await signInBody(), publicSignals: tampered.publicSignals })).status).toBe(401);
     const down = await post(verifyRoute, await signInBody());
     expect(down.status).toBe(503);
     expect(await down.json()).toEqual({ code: "roots_unavailable" });

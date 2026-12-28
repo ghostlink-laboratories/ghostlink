@@ -50,10 +50,10 @@ Try it with a real proof: [`examples/verify-login`](../../examples/verify-login/
 2. The proof is bound to `expectedDomain`. A proof made for another site fails.
 3. The session: the proof is bound to the session key and expiry the browser announced (`expect.session`), and the session has not expired. Optional claims: holdings of a mint at or above a threshold (which requires a minimum snapshot slot), and the user's announced home address.
 4. Purpose: a website login proof cannot authorize a pocket, and a pocket authorization must match the exact policy, session kind, deployment and pocket revocation epoch (`authorizationEpoch`, default zero) you pass in `expect.pocket`.
-5. The registry root (and census root, for holdings claims) is one your root source recognises. An indexer lists one root per completed 150-slot bucket, the roots the programs keep for at least 128 buckets.
-6. The Groth16 proof verifies against the login verifying key bundled with the package (`keys/login_vk.json`, compiled into the code).
+5. The Groth16 proof verifies against the login verifying key bundled with the package (`keys/login_vk.json`, compiled into the code).
+6. The registry root (and census root, for holdings claims) is one your root source recognises. An indexer lists one root per completed 150-slot bucket, the roots the programs keep for at least 128 buckets.
 
-`verifyLogin` never throws on malformed input. It returns `{ ok: false, code, reason }`. It checks everything it can without the network first: a malformed proof, a wrong domain or a missing expectation never makes it ask your indexer.
+`verifyLogin` never throws on malformed input. It returns `{ ok: false, code, reason }`. It asks your indexer only once everything else has passed, the proof included. So a request with a changed root gets `invalid_proof`; `unknown_root` means a proof that holds, for a root your source does not know. Checking a proof takes some processor time, so limit how often one client can call your sign-in route.
 
 ## The root source
 
@@ -77,7 +77,7 @@ A refusal carries a stable `code` beside the human-readable `reason`. Branch on 
 | `session_too_long` | The session expires further ahead than `maxSessionSlots`. |
 | `wrong_home` | The proof is bound to another home address. |
 | `wrong_authorization` | A login used as a pocket authorization or the reverse, or another policy, deployment or revocation epoch. |
-| `unknown_root` | The registry or census root is not one your root source knows. |
+| `unknown_root` | The proof holds, but its registry or census root is not one your root source knows. |
 | `malformed_proof` | The proof object cannot be parsed. |
 | `invalid_proof` | The Groth16 proof does not verify. |
 | `invalid_expectation` | `expect.session` is missing, your `expectedDomain` or `expect` values are malformed, or a token gate lacks `minSlot`: a server bug. |

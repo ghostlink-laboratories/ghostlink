@@ -69,6 +69,24 @@ describe.skipIf(!built)("verifyLogin", () => {
     expect(source).not.toHaveBeenCalled();
   });
 
+  it("asks the root source nothing until the proof itself has passed", async () => {
+    const good = base(), changed = (i: number) => good.publicSignals.map((v, k) => (k === i ? "1" : v));
+    const down = vi.fn(async () => { throw new Error("offline"); }), other = vi.fn(async () => ({ registry: ["2"], census: ["2"] }));
+    for (const source of [down, other]) {
+      // A root the prover made up, or any other changed signal: the proof does not hold, whatever the source would say.
+      for (const signal of [0, 1, 3]) expect(await verifyLogin({ ...good, publicSignals: changed(signal), roots: source })).toMatchObject({ ok: false, code: "invalid_proof" });
+      expect(await verifyLogin({ ...good, proof: { ...good.proof, pi_a: (good.proof as { pi_c: string[] }).pi_c }, roots: source })).toMatchObject({ ok: false, code: expect.stringMatching(/^(invalid|malformed)_proof$/) });
+      expect(source).not.toHaveBeenCalled();
+    }
+    // A proof that holds gets the same answers as before.
+    expect(await verifyLogin({ ...good, roots: down })).toMatchObject({ ok: false, code: "roots_unavailable" });
+    expect(await verifyLogin({ ...good, roots: other })).toMatchObject({ ok: false, code: "unknown_root" });
+    expect([down, other].map(source => source.mock.calls.length)).toEqual([1, 1]);
+    // What is missing on the server is still said first, whatever the proof.
+    for (const roots of [undefined, "http://indexer.internal:8787"]) expect(await verifyLogin({ ...good, publicSignals: changed(3), roots })).toMatchObject({ code: "server_configuration" });
+    expect(await verifyLogin({ ...good, publicSignals: changed(3), roots: undefined, allowUnverifiedRoots: true })).toMatchObject({ code: "invalid_proof" });
+  });
+
   describe("an indexer as root source", () => {
     const served = { registry: { roots: [pub.registry_root] }, census: { roots: [pub.census_root] } };
     const answer = (url: unknown) => Response.json(String(url).endsWith("/registry") ? served.registry : served.census);

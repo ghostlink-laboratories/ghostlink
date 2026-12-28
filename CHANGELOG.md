@@ -109,7 +109,7 @@ Also changed:
 - **What a site learns from a failed sign-in** is one of three fixed codes with a fixed sentence. An error text, which can name the wallet, stays in the identity app. SDK error messages no longer contain request paths; the path is a separate field.
 - With a chain reader, the SDK checks that the tree roots an indexer serves are the program's own, and believes a revoke or sweep only when the chain shows it (`UnknownRootError`, `OwnerActionUnconfirmedError`).
 - `proveLogin` publishes no snapshot root when no balance was asked for, and refuses a prover's answer that differs from what was asked.
-- `verifyLogin` checks everything it can before its first network call.
+- `verifyLogin` checks everything it can before its first network call, the proof included. A request with a changed root now gets `invalid_proof` instead of `unknown_root` or `roots_unavailable`; answers for proofs that hold are the same.
 - The bot's consent server counts requests per Telegram user after sign-in, so requests that never signed in cannot use up anyone's allowance.
 - The Next.js starter signs its challenges instead of storing them, refuses oversized requests before reading them, and answers "busy" instead of failing when its stores are full.
 - The identity app sends a full Content Security Policy with script nonces and a fixed list of hosts it may connect to.
