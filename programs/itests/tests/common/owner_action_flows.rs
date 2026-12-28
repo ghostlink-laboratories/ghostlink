@@ -130,7 +130,7 @@ fn an_owner_proof_works_until_it_expires_and_never_for_more_than_an_hour() {
 }
 
 #[test]
-fn a_thief_with_the_secret_and_a_session_cannot_keep_the_owner_out() {
+fn a_thief_with_the_secret_and_a_session_can_outrun_a_revoke_but_not_a_cancel_or_a_sweep() {
     let mut w = world(false);
     let home = w.home;
     let pairs = home_accounts(&mut w, &home);
@@ -185,15 +185,23 @@ fn a_thief_with_the_secret_and_a_session_cannot_keep_the_owner_out() {
     w.h.send(&cancel_second, &[]).expect("the owner's second cancel");
     assert_eq!(pending_change(&w), None);
 
-    // A revoke names the epoch it ends. The thief's own revoke moved it, so
-    // the owner proves once more, for the epoch the chain now shows.
+    // A revoke is different: it names the epoch it ends, and the thief's own
+    // revoke moved that. Proved again for the epoch the chain now shows, it
+    // would land, unless the thief moves the epoch first once more.
     refused(&mut w, &revoke, PROOF_INVALID);
     let revoke_now = owner_revoke(&w, "revokeEpoch1");
     pump(&mut w);
-    w.h.send(&revoke_now, &[]).expect("the owner's revoke");
+    assert!(succeeds_on_a_copy(&w, &revoke_now), "nothing else keeps the owner's revoke out");
+    let tx = [session_sig(&w, &session_revoke_digest(&w.pocket, 1)), revoke_ix(&w, SessionOrOwner::Session { webauthn: None })];
+    w.h.send(&tx, &[]).expect("the thief's second revoke");
+    refused(&mut w, &revoke_now, PROOF_INVALID);
     assert_eq!((authorization_epoch(&w), session_expiry(&w)), (2, 0));
-    let tx = session_sweep_tx(&w, &[]);
-    refused(&mut w, &tx, SESSION_EXPIRED);
+
+    // The first sweep proof still empties the pocket, whatever the epoch is.
+    let (usdc, pocket) = (w.usdc, w.pocket);
+    w.h.svm.set_account(w.pocket_usdc, token_account(&usdc, &pocket, 5_000_000)).unwrap();
+    w.h.send(&sweep, &[]).expect("the owner's sweep, again");
+    assert_eq!(w.h.token_balance(&pairs[0].1), Some(105_000_000), "and everything went home again");
 }
 
 #[test]
