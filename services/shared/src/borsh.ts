@@ -34,6 +34,12 @@ export class BorshWriter {
     return this;
   }
 
+  /** Unix times: the programs keep them as i64. */
+  i64(v: bigint): this {
+    if (typeof v !== "bigint" || v < -(1n << 63n) || v >= 1n << 63n) throw new RangeError(`i64 out of range: ${v}`);
+    return this.u64(BigInt.asUintN(64, v));
+  }
+
   bool(v: boolean): this {
     return this.u8(v ? 1 : 0);
   }

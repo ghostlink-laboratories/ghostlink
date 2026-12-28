@@ -8,6 +8,7 @@ import { hexToBytes } from "@ghostlink/common";
 import { CENSUS_PROGRAM_ID, POCKET_PROGRAM_ID, REGISTRY_PROGRAM_ID } from "@ghostlink/common";
 import {
   BorshWriter,
+  cancelChangeIx,
   decodeEventData,
   decodeLogs,
   disc,
@@ -25,7 +26,7 @@ const vectors = JSON.parse(
   readFileSync(join(root, "packages/common/fixtures/vectors.json"), "utf8"),
 );
 
-it("decodes the complete PocketV3 Filled layout and rejects truncated or unsupported modes", () => {
+it("decodes the complete PocketV4 Filled layout and rejects truncated or unsupported modes", () => {
   // Matches programs/pocket/src/state.rs: four 32-byte fields, three u64 amounts, mode u8 and released cost u64.
   const encoded = Buffer.concat([eventDisc("Filled"), Buffer.alloc(32, 1), Buffer.alloc(32, 2), Buffer.alloc(32, 3),
     new BorshWriter().u64(7n).out(), Buffer.alloc(32, 4), new BorshWriter().u64(8n).u64(0n).u8(2).u64(900n).out()]);
@@ -47,7 +48,26 @@ it("decodes a frozen-position write-off and rejects a truncated one", () => {
   expect(decodeLogs(frameAsProgramLogs(REGISTRY_PROGRAM_ID, [`Program data: ${encoded.toString("base64")}`]))).toHaveLength(0);
 });
 
+it("decodes a proposed change with its id and time, and rejects the older layout", () => {
+  // programs/pocket/src/state.rs ChangeProposed: pocket, change id u64, executable_at i64.
+  const encoded = Buffer.concat([eventDisc("ChangeProposed"), Buffer.alloc(32, 1), new BorshWriter().u64(4n).i64(1_800_086_400n).out()]);
+  expect(encoded).toHaveLength(56);
+  expect(decodeEventData(encoded)).toEqual({ kind: "ChangeProposed", pocket: new PublicKey(Buffer.alloc(32, 1)).toBase58(),
+    changeId: 4n, executableAt: 1_800_086_400n });
+  // The earlier event held one slot number, which must not be read as a time.
+  expect(decodeEventData(encoded.subarray(0, 48))).toBeNull();
+});
+
 describe("instruction encoding", () => {
+  it("writes an owner proof with the time it is valid until", () => {
+    const pocket = new PublicKey(vectors.pdas.pocket.address), proof = { proofA: new Uint8Array(64).fill(1), proofB: new Uint8Array(128).fill(2),
+      proofC: new Uint8Array(64).fill(3), registryRoot: new Uint8Array(32).fill(4) };
+    const cancel = (validUntil: bigint) => cancelChangeIx({ payer: pocket, pocket, proof: { ...proof, validUntil } }).data;
+    expect(cancel(1_800_001_800n)).toHaveLength(8 + 296);
+    expect(cancel(1_800_001_800n).readBigInt64LE(8 + 288)).toBe(1_800_001_800n);
+    expect(() => cancel(1n << 63n)).toThrow(/i64 out of range/);
+  });
+
   it("passes the intent's output mint last to fill_begin", () => {
     const pocket = new PublicKey(vectors.pdas.pocket.address), outMint = new PublicKey(Buffer.alloc(32, 9));
     const ix = fillBeginIx({ solver: pocket, pocket, pocketIn: pocket, solverIn: pocket, pocketOut: pocket, inPrice: pocket,

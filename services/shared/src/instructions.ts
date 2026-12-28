@@ -263,6 +263,7 @@ export function writePolicy(w: BorshWriter, p: Policy): void {
     .u64(p.bigActionThresholdUsdE6)
     .u64(p.noOracleCapUsdE6)
     .u64(p.sessionMaxSlots)
+    .u16(p.maxPriceAgeSecs)
     .vec(p.allowedOutMints, (ww, m) => ww.fixed(m, 32))
     .vec(p.oracleFeeds, (ww, f) => {
       ww.fixed(f.mint, 32).fixed(f.feedId, 32).u8(f.decimals);
@@ -393,10 +394,12 @@ export interface OwnerProofFields {
   proofB: Uint8Array;
   proofC: Uint8Array;
   registryRoot: Uint8Array;
+  /** Unix seconds; the proof's action digest binds the same value. */
+  validUntil: bigint;
 }
 
 const writeOwnerProof = (w: BorshWriter, p: OwnerProofFields) => {
-  w.fixed(p.proofA, 64).fixed(p.proofB, 128).fixed(p.proofC, 64).fixed(p.registryRoot, 32);
+  w.fixed(p.proofA, 64).fixed(p.proofB, 128).fixed(p.proofC, 64).fixed(p.registryRoot, 32).i64(p.validUntil);
 };
 
 /** SessionOrOwner enum: 0 = Session { webauthn }, 1 = Owner(proof). */

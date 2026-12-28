@@ -12,7 +12,7 @@ import { POCKET, POCKET_ACCOUNT_SIZE } from "@ghostlink/service-kit";
 if (process.platform === "win32") throw new Error("Run this signal drill on Linux/WSL");
 const genesisHash = Keypair.generate().publicKey.toBase58(), user = Keypair.generate().publicKey;
 const appIdHex = "01".repeat(32), pocketData = Buffer.alloc(POCKET_ACCOUNT_SIZE);
-createHash("sha256").update("account:PocketV3").digest().copy(pocketData, 0, 0, 8);
+createHash("sha256").update("account:PocketV4").digest().copy(pocketData, 0, 0, 8);
 Buffer.from(appIdHex, "hex").copy(pocketData, 8); user.toBuffer().copy(pocketData, 72);
 let slot = 10, blocks = 0, enter, release;
 const entered = new Promise(resolve => { enter = resolve; }), blocked = new Promise(resolve => { release = resolve; });

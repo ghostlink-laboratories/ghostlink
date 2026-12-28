@@ -38,6 +38,10 @@ class Reader {
     return v;
   }
 
+  i64(): bigint {
+    return BigInt.asIntN(64, this.u64());
+  }
+
   bytes32(): Uint8Array {
     return this.take(32);
   }
@@ -105,7 +109,10 @@ export interface FilledEvent {
 export interface ChangeProposedEvent {
   kind: "ChangeProposed";
   pocket: string;
-  executableAfterSlot: bigint;
+  /** The pending change's id; a pocket never uses one twice. */
+  changeId: bigint;
+  /** Unix seconds. The change also waits TIMELOCK_MIN_SLOTS slots from the slot of this transaction. */
+  executableAt: bigint;
 }
 
 export interface SweptHomeEvent {
@@ -207,7 +214,8 @@ const DISCS: [string, (r: Reader) => GhostLinkEvent][] = [
     (r) => ({
       kind: "ChangeProposed",
       pocket: r.pubkey(),
-      executableAfterSlot: r.u64(),
+      changeId: r.u64(),
+      executableAt: r.i64(),
     }),
   ],
   [

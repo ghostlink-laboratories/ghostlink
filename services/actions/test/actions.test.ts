@@ -16,7 +16,7 @@ function token(owner = user) {
 function fixture() {
   let slot = 48;
   const data = Buffer.alloc(POCKET_ACCOUNT_SIZE);
-  createHash("sha256").update("account:PocketV3").digest().copy(data, 0, 0, 8);
+  createHash("sha256").update("account:PocketV4").digest().copy(data, 0, 0, 8);
   Buffer.from(appIdHex, "hex").copy(data, 8); user.toBuffer().copy(data, 72);
   const mintData = Buffer.alloc(82); mintData[44] = 6; mintData[45] = 1;
   const state = { pocket: info(POCKET, data), mint: info(TOKEN, mintData), source: token(), destination: token(pocket) as ReturnType<typeof info> | null };
