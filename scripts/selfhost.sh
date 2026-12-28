@@ -10,36 +10,43 @@
 #   bash scripts/selfhost.sh status --config <file> [--wait <seconds>]
 #                                   print each service's readiness; exit 0 only when all are ready
 #   bash scripts/selfhost.sh stop   --config <file>   SIGTERM each service and wait for it to drain
+#   bash scripts/selfhost.sh run    --config <file> --service <name>
+#                                   run one service in the foreground, for systemd or another supervisor
+#   bash scripts/selfhost.sh rotate-logs --config <file>
+#                                   move aside logs that have reached their size limit (start does this too)
 #
 # The configuration file holds KEY=VALUE lines (scripts/selfhost.env.example
 # explains every key). It is read, never executed. Each service receives only
-# its own variables, in an otherwise empty environment.
+# its own variables, in an otherwise empty environment. Values never go on a
+# command line, where every user of the machine could read them.
 set -euo pipefail
 umask 077
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ALL_SERVICES="indexer relayer solver actions watcher"
 
 usage() {
-  echo "usage: bash scripts/selfhost.sh <init|start|status|stop> --config <file> [--wait <seconds>] (status only)" >&2
+  echo "usage: bash scripts/selfhost.sh <init|start|status|stop|run|rotate-logs> --config <file> [--wait <seconds>] (status only) [--service <name>] (run only)" >&2
   exit 2
 }
 die() { echo "selfhost: $*" >&2; exit 1; }
 
 COMMAND="${1:-}"
 [ "$#" -gt 0 ] && shift
-CONFIG="" WAIT=""
+CONFIG="" WAIT="" SERVICE=""
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || usage
   case "$1" in
     --config) CONFIG="$2" ;;
     --wait) WAIT="$2" ;;
+    --service) SERVICE="$2" ;;
     *) usage ;;
   esac
   shift 2
 done
-case "$COMMAND" in init|start|status|stop) ;; *) usage ;; esac
+case "$COMMAND" in init|start|status|stop|run|rotate-logs) ;; *) usage ;; esac
 [ -n "$CONFIG" ] || usage
 [ -z "$WAIT" ] || { [ "$COMMAND" = status ] && [[ "$WAIT" =~ ^[0-9]+$ ]]; } || usage
+if [ "$COMMAND" = run ]; then [ -n "$SERVICE" ] || usage; else [ -z "$SERVICE" ] || usage; fi
 
 # ---- configuration -----------------------------------------------------------
 
@@ -83,6 +90,12 @@ for svc in $SERVICES; do
   case " $ALL_SERVICES " in *" $svc "*) ;; *) die "SERVICES: unknown service $svc (choose from: $ALL_SERVICES)" ;; esac
   [ -f "$ROOT/services/$svc/dist/index.js" ] || die "services/$svc is not built; run pnpm install --frozen-lockfile && pnpm -r build"
 done
+if [ "$COMMAND" = run ]; then
+  case " $SERVICES " in *" $SERVICE "*) SERVICES="$SERVICE" ;; *) die "--service $SERVICE is not one of the configured services ($SERVICES)" ;; esac
+fi
+LOG_MAX_MB="$(cfg GHOSTLINK_LOG_MAX_MB 20)" LOG_KEEP="$(cfg GHOSTLINK_LOG_KEEP 3)"
+[[ "$LOG_MAX_MB" =~ ^[1-9][0-9]{0,4}$ ]] || die "GHOSTLINK_LOG_MAX_MB must be a whole number of megabytes from 1 to 99999"
+[[ "$LOG_KEEP" =~ ^[1-9][0-9]?$ ]] || die "GHOSTLINK_LOG_KEEP must be a whole number from 1 to 99"
 WATCHER_MODE="$(cfg WATCHER_MODE observer)"
 case "$WATCHER_MODE" in observer|funded) ;; *) die "WATCHER_MODE must be observer or funded" ;; esac
 
@@ -124,7 +137,7 @@ bind_state() {
   GENESIS="${configured:-${manifest_genesis:-$recorded}}"
   if [ -z "$GENESIS" ]; then
     [ -n "$(cfg RPC_URL)" ] || die "set GHOSTLINK_GENESIS_HASH: with only RPC_ENDPOINTS_PATH the runner cannot ask the chain for it"
-    GENESIS="$(helper genesis "$(cfg RPC_URL)")" || die "cannot read the genesis hash from RPC_URL; is the node running?"
+    GENESIS="$(RPC_URL="$(cfg RPC_URL)" helper genesis)" || die "cannot read the genesis hash from RPC_URL; is the node running?"
     echo "Adopting genesis $GENESIS from RPC_URL (set GHOSTLINK_GENESIS_HASH to pin it independently)."
   fi
   local candidate
@@ -174,6 +187,21 @@ service_env() {
   esac
 }
 
+# Replaces the current (sub)shell with a command that inherits nothing but ENV_ARGS. The values go
+# through the environment, which only this user can read, never through an argument list.
+exec_clean() {
+  local name pair drop=(-u SHLVL -u _) # bash sets these two itself
+  while read -r name; do export -n "${name?}"; done < <(compgen -e)
+  while read -r _ _ name; do export -nf "$name"; done < <(declare -Fx)
+  for pair in "${ENV_ARGS[@]}"; do export "${pair?}"; done
+  # bash passes on inherited names it cannot hold as variables ("a.b"), so env drops those by name.
+  while IFS= read -r -d '' pair; do
+    name="${pair%%=*}"
+    [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || drop+=(-u "$name")
+  done < <(env -0)
+  exec env "${drop[@]}" "$@"
+}
+
 init_service() {
   local svc="$1" dir="$STATE/$1"
   [ "$svc" != actions ] || return 0 # Actions holds no state and no keys.
@@ -183,15 +211,20 @@ init_service() {
   [ "$svc" != watcher ] || args=("$WATCHER_MODE" "$dir")
   echo "Initializing $svc state in $dir"
   service_env "$svc" init
-  env -i "${ENV_ARGS[@]}" "$NODE" "$ROOT/services/$svc/dist/initialize.js" "${args[@]}" 2>&1 | grep -v -e ExperimentalWarning -e trace-warnings ||
+  (exec_clean "$NODE" "$ROOT/services/$svc/dist/initialize.js" "${args[@]}") 2>&1 | grep -v -e ExperimentalWarning -e trace-warnings ||
     true
   [ -f "$dir/deployment.json" ] || die "$svc initialization failed (see the message above)"
 }
 
 init_all() {
+  mkdir -p "$STATE/run"
+  # One at a time: a supervisor may start several services at once on a new state directory.
+  exec 9> "$STATE/run/init.lock"
+  flock 9
   bind_state
   local svc
   for svc in $SERVICES; do init_service "$svc"; done
+  exec 9>&-
 }
 
 # ---- processes ---------------------------------------------------------------
@@ -204,13 +237,45 @@ running() {
   [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -qF "services/$1/dist/index.js"
 }
 
+# Keeps each log near GHOSTLINK_LOG_MAX_MB, with GHOSTLINK_LOG_KEEP older copies beside it. A running
+# service appends to its open file, so the log is copied and emptied in place: nothing restarts, and
+# at most the few lines written between the two steps are lost.
+rotate_logs() {
+  local svc log i
+  for svc in $SERVICES; do
+    log="$STATE/logs/$svc.log"
+    [ -f "$log" ] && [ "$(wc -c < "$log")" -ge $((LOG_MAX_MB * 1048576)) ] || continue
+    for ((i = LOG_KEEP - 1; i >= 1; i--)); do
+      if [ -f "$log.$i" ]; then mv -f "$log.$i" "$log.$((i + 1))"; fi
+    done
+    cp "$log" "$log.1"
+    : > "$log"
+    echo "rotated $log"
+  done
+}
+
 start_service() {
-  local svc="$1" log="$STATE/logs/$1.log"
+  local svc="$1" log="$STATE/logs/$1.log" pid i
   if running "$svc"; then echo "$svc: already running (pid $(pid_of "$svc"))"; return 0; fi
   service_env "$svc" run
   echo "== $(date -u +%Y-%m-%dT%H:%M:%SZ) starting $svc ==" >> "$log"
-  nohup env -i "${ENV_ARGS[@]}" "$NODE" "$ROOT/services/$svc/dist/index.js" >> "$log" 2>&1 < /dev/null &
-  echo "$!" > "$STATE/run/$svc.pid"
+  (exec_clean nohup "$NODE" "$ROOT/services/$svc/dist/index.js") >> "$log" 2>&1 < /dev/null &
+  pid=$!
+  echo "$pid" > "$STATE/run/$svc.pid"
+  # Until the subshell has become the service, running() would call it dead.
+  for ((i = 0; i < 50; i++)); do
+    if running "$svc" || ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+}
+
+# One service in the foreground under the supervisor's control; its output goes to the supervisor.
+run_service() {
+  local svc="$1"
+  if running "$svc"; then die "$svc is already running (pid $(pid_of "$svc")); stop it first"; fi
+  service_env "$svc" run
+  echo "$$" > "$STATE/run/$svc.pid"
+  exec_clean "$NODE" "$ROOT/services/$svc/dist/index.js"
 }
 
 # Waits until a started service answers /health, or reports the end of its log if it exits.
@@ -290,6 +355,7 @@ case "$COMMAND" in
     ;;
   start)
     init_all
+    rotate_logs
     for svc in $SERVICES; do start_service "$svc"; done
     failed=0
     for svc in $SERVICES; do wait_alive "$svc" || failed=1; done
@@ -307,6 +373,14 @@ case "$COMMAND" in
       sleep 0.7
     done
     echo "$summary"
+    ;;
+  run)
+    init_all
+    run_service "$SERVICE"
+    ;;
+  rotate-logs)
+    [ -d "$STATE/logs" ] || { echo "no logs in $STATE"; exit 0; }
+    rotate_logs
     ;;
   stop)
     [ -d "$STATE/run" ] || { echo "nothing to stop"; exit 0; }

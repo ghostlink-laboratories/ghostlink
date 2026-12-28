@@ -97,7 +97,7 @@ bash scripts/selfhost.sh start --config ~/ghostlink/selfhost.env
 bash scripts/selfhost.sh status --config ~/ghostlink/selfhost.env --wait 300
 ```
 
-`start` launches each service as its own `node services/<name>/dist/index.js` process in an otherwise empty environment, writes its PID to `GHOSTLINK_STATE_DIR/run/` and appends its output to `GHOSTLINK_STATE_DIR/logs/<name>.log`, then waits until each answers `/health`. A service that exits during startup is reported with the end of its log, which names the problem (see [troubleshooting](#troubleshooting)). Running services are left alone, so `start` can be repeated after fixing one.
+`start` launches each service as its own `node services/<name>/dist/index.js` process in an otherwise empty environment, never putting an RPC URL or a secret on a command line, where other users of the machine could read it. It writes its PID to `GHOSTLINK_STATE_DIR/run/` and appends its output to `GHOSTLINK_STATE_DIR/logs/<name>.log`, and waits until each answers `/health`. A service that exits during startup is reported with the end of its log, which names the problem (see [troubleshooting](#troubleshooting)). Running services are left alone, so `start` can be repeated after fixing one.
 
 `status` prints one line per service and exits 0 only when every service is running and **ready**; `--wait <seconds>` waits for that. Because the indexer refuses reads while each poll scans, `status` retries a not-ready answer a few times before reporting it. Ready means the service's `/ready` answers 200:
 
@@ -114,6 +114,8 @@ bash scripts/selfhost.sh status --config ~/ghostlink/selfhost.env --wait 300
 ```bash
 bash scripts/selfhost.sh stop --config ~/ghostlink/selfhost.env
 ```
+
+These commands do not survive a reboot. For a server that should come back by itself, run the services under [systemd](#run-under-systemd) instead of `start`.
 
 `stop` sends SIGTERM to each service it started (it checks the process is still that service before signalling) and waits up to 40 seconds. Each service stops taking work, finishes what it admitted and closes its state; one that cannot finish within 30 seconds exits by itself, and its journal keeps what reconciliation needs.
 
@@ -146,13 +148,61 @@ node scripts/deployment.mjs fee withdraw <manifest.json> <lamports|all> --to <ad
 
 ## 8. Logs, upgrades and backups
 
-**Logs** are in `GHOSTLINK_STATE_DIR/logs`, one file per service, appended across restarts. Services never print keys, storage keys or RPC credentials; rotate the files with your usual tooling.
+**Logs** are in `GHOSTLINK_STATE_DIR/logs`, one file per service, appended across restarts. Services never print keys, storage keys or RPC credentials. `start` moves aside every log that has reached `GHOSTLINK_LOG_MAX_MB` (20 by default) and keeps `GHOSTLINK_LOG_KEEP` older copies (3) beside it as `<name>.log.1`, `.2` and so on. A running stack needs the same check on a schedule, or a busy or failing service can fill the disk. It is safe while the services run:
+
+```bash
+# crontab -e: once an hour
+17 * * * * bash $HOME/ghostlink-src/scripts/selfhost.sh rotate-logs --config $HOME/ghostlink/selfhost.env >/dev/null
+```
+
+A log can pass the limit by what a service writes in one hour. Under systemd the journal takes the output and limits its own size, so none of this is needed.
 
 **Upgrading the services:** `git pull`, `pnpm install --frozen-lockfile`, `pnpm -r build`, then `stop` and `start`. Services refuse state they cannot use (an indexer checkpoint from before root-history buckets, for one) instead of changing it, so read the changes and the operations guides before upgrading. Never delete or recreate state to get past a refusal.
 
 **Upgrading the programs:** rebuild for your manifest and run `scripts/deploy-programs.sh` again with the same keys; deploying to existing program IDs upgrades them, which only their upgrade authority can do ([deployments](DEPLOYMENTS.md#4-deploy)). The manifest stays the same as long as the program IDs and verifying keys do. New verifying keys mean new program IDs and a new manifest, so new service state.
 
 **Backups:** the relayer, solver and watcher journals record money already spent and transactions in flight; losing them risks paying twice. Follow [backup and restore](BACKUP-RESTORE.md): use each service's encrypted backup command, never copy live SQLite files, and know that a restored journal is quarantined until reconciled. Back up the keys (`payer.json`, `storage-key` files, `deployment.json` pins) separately through your secret system; the indexer can be rebuilt from chain history instead (move its directory aside and run `init`; this needs an RPC that serves the programs' full history).
+
+## Run under systemd
+
+`selfhost.sh run --service <name>` runs one service in the foreground: it creates missing state as `start` does and then becomes the service itself, so a supervisor sees its exit status and can stop it with SIGTERM. One template unit covers all five. It starts them at boot and restarts one that fails. Save it as `/etc/systemd/system/ghostlink@.service`, with your user name and paths:
+
+```ini
+[Unit]
+Description=GhostLink %i
+Wants=network-online.target
+After=network-online.target
+# Give up after 10 failures in 15 minutes: a wrong setting does not fix itself.
+StartLimitIntervalSec=900
+StartLimitBurst=10
+
+[Service]
+User=ghostlink
+# systemd does not read your shell profile: name the directory that holds node.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/bash /home/ghostlink/ghostlink-src/scripts/selfhost.sh run --config /home/ghostlink/ghostlink/selfhost.env --service %i
+Restart=on-failure
+RestartSec=30
+# A service drains for up to 30 seconds before it exits.
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+bash scripts/selfhost.sh stop --config ~/ghostlink/selfhost.env          # if start is still in charge
+sudo systemctl daemon-reload
+sudo systemctl enable --now ghostlink@indexer ghostlink@relayer ghostlink@solver ghostlink@actions ghostlink@watcher
+bash scripts/selfhost.sh status --config ~/ghostlink/selfhost.env --wait 300
+journalctl -u 'ghostlink@*' --since today                                # the logs
+```
+
+Use `systemctl`, not `start` and `stop`, from then on; `status` works either way. An indexer or watcher that was killed holds its state's lease for up to 90 seconds, so its first restarts can fail with "already owned by another worker" until the lease ends. That is normal, and the unit keeps trying. After a reboot, check `status` once: a relayer or solver whose payer has run dry starts but is not ready.
 
 ## Never share
 
@@ -186,7 +236,7 @@ Messages name variables, paths, ports and public values only. A damaged keypair 
 - **Trustworthy proving keys.** The development keys let whoever made them forge proofs. Real value needs a public ceremony and programs rebuilt with its keys.
 - **An audit.** Neither the programs nor the services have had an external security review.
 - **High availability.** Each service is one process with local SQLite state and a single-owner lease. There is no clustering, replication or failover; two copies of the same state do not coordinate.
-- **Process supervision.** The runner does not restart a crashed service or start the stack at boot. Wrap `start`/`stop` in your init system, or run the same commands and environment under systemd, if you need that. The runner itself is tested on Linux and WSL only.
+- **Process supervision.** `start` does not restart a crashed service or bring the stack back at boot; the [systemd unit](#run-under-systemd) does. The runner is tested on Linux and WSL only.
 - **TLS, a reverse proxy, firewalling, monitoring and alerting.** Bring your own; the operator ports expose metrics on loopback.
 - **Scale.** The indexer's checkpoint is bounded and rewritten whole on each applied transaction ([indexer operations](INDEXER-OPERATIONS.md#configuration-and-migration)). Measure throughput and storage at your intended size.
 - **Container images.** None are provided yet.

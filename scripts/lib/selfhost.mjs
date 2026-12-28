@@ -3,7 +3,9 @@
  * Small helpers for scripts/selfhost.sh, with no dependencies:
  *
  *   field <file.json> <dotted.path>   prints a JSON field (exit 3 when absent)
- *   genesis <rpc url>                 prints the RPC's genesis hash (exit 1 when unreachable)
+ *   genesis                           prints the genesis hash of the RPC named by the RPC_URL
+ *                                     environment variable (exit 1 when unreachable). Not an argument:
+ *                                     a provider URL can hold an API key, and other users can read arguments
  *   probe <url>                       GETs a service endpoint and prints one line:
  *                                     "ready", "not ready: <failing checks>" or "no answer";
  *                                     exit 0 for HTTP 200, 1 for another status, 2 for no answer
@@ -17,9 +19,9 @@ if (command === "field" && args.length === 2) {
   for (const key of args[1].split(".")) value = value?.[key];
   if (value === undefined || value === null) process.exit(3);
   console.log(typeof value === "object" ? JSON.stringify(value) : String(value));
-} else if (command === "genesis" && args.length === 1) {
+} else if (command === "genesis" && args.length === 0 && process.env.RPC_URL) {
   try {
-    const response = await fetch(args[0], { method: "POST", headers: { "content-type": "application/json" },
+    const response = await fetch(process.env.RPC_URL, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getGenesisHash" }), signal: AbortSignal.timeout(10_000) });
     const body = await response.json();
     if (typeof body.result !== "string") process.exit(1);
@@ -36,6 +38,6 @@ if (command === "field" && args.length === 2) {
   console.log(failing.length ? `not ready: ${failing.join(", ")}` : `not ready (HTTP ${response.status})`);
   process.exit(1);
 } else {
-  console.error("usage: selfhost.mjs field <file> <path> | genesis <rpc url> | probe <url>");
+  console.error("usage: selfhost.mjs field <file> <path> | genesis (with RPC_URL set) | probe <url>");
   process.exit(2);
 }
