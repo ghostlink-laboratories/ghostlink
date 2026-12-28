@@ -41,6 +41,32 @@ describe("prover artifact integrity", () => {
   });
 });
 
+describe("downloads", () => {
+  it("joins a body that arrives in pieces and checks the whole of it", async () => {
+    const pieces = () => new Response(new ReadableStream({ start(c) { c.enqueue(bytes.slice(0, 1)); c.enqueue(bytes.slice(1)); c.close(); } }));
+    const pinned = { ...artifacts, wasmSha256: hash, zkeySha256: hash };
+    await createProver({ login: pinned, fetchFn: (async () => pieces()) as unknown as typeof fetch }).prove("login", {});
+    expect((fullProve.mock.calls as unknown[][])[0]![1]).toEqual(bytes);
+  });
+
+  it("gives up on a server that stops sending, before or during the body", async () => {
+    vi.useFakeTimers();
+    try {
+      const silent = () => new Promise<Response>(() => undefined);
+      const halfway = async () => new Response(new ReadableStream({ start(c) { c.enqueue(bytes); } }));
+      for (const answer of [silent, halfway]) {
+        const signals: AbortSignal[] = [];
+        const fetchStalled = ((_url: string, init: RequestInit) => { signals.push(init.signal!); return answer(); }) as unknown as typeof fetch;
+        const failed = createProver({ login: artifacts, fetchFn: fetchStalled }).prove("login", {}).catch((e: unknown) => e);
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(String(await failed)).toMatch(/nothing received for 30 s/);
+        expect(signals.every((s) => s.aborted)).toBe(true);
+      }
+      expect(fullProve).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe("login-only configuration", () => {
   it("needs no owner artifacts, and refuses an owner proof clearly without downloading", async () => {
     const prover = createProver({ login: { ...artifacts, wasmSha256: hash, zkeySha256: hash }, fetchFn: fetchFn as typeof fetch });

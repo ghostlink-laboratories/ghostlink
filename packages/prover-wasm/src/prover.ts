@@ -86,6 +86,42 @@ function loadFullProve(): Promise<FullProve> {
   return fullProveLoad;
 }
 
+/** Longest silence during a download. Proving keys are tens of megabytes, so the limit is on stalls, not on the whole. */
+const STALL_MS = 30_000;
+
+/** The body of `url`, giving up when nothing arrives for `STALL_MS`. */
+async function fetchBytes(fetchFn: typeof fetch, url: string): Promise<Uint8Array> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** The next step, or an error (and an aborted download) when it takes too long. */
+  const step = async <T>(work: Promise<T>): Promise<T> => {
+    const stalled = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`${url}: nothing received for ${STALL_MS / 1_000} s`));
+        controller.abort();
+      }, STALL_MS);
+    });
+    try { return await Promise.race([work, stalled]); }
+    finally { clearTimeout(timer); }
+  };
+  const res = await step(fetchFn(url, { signal: controller.signal }));
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  if (!res.body) return new Uint8Array(await step(res.arrayBuffer()));
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await step(reader.read());
+    if (done) break;
+    chunks.push(value);
+    length += value.length;
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+  return bytes;
+}
+
 export function createProver(config: ProverConfig): Prover {
   const fetchFn = config.fetchFn ?? fetch;
   const cache = new Map<string, Promise<Uint8Array>>();
@@ -108,9 +144,7 @@ export function createProver(config: ProverConfig): Prover {
   }
 
   async function download(url: string, expectedSha256?: string): Promise<Uint8Array> {
-    const res = await fetchFn(url);
-    if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-    const bytes = new Uint8Array(await res.arrayBuffer());
+    const bytes = await fetchBytes(fetchFn, url);
     if (expectedSha256) {
       const digest = await crypto.subtle.digest("SHA-256", bytes.slice().buffer as ArrayBuffer);
       const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
