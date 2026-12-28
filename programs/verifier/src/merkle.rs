@@ -10,16 +10,17 @@ use crate::VerifierError;
 pub const TREE_DEPTH: usize = 26;
 pub const ROOT_HISTORY: usize = 128;
 
-/// Width of one root-history bucket, in slots (about a minute at 400 ms
-/// per slot). The ring keeps one root per bucket: every append inside a
+/// Width of one root-history bucket, in slots (30 seconds at a 200 ms slot
+/// target). The ring keeps one root per bucket: every append inside a
 /// bucket overwrites the newest entry, and only the first append of a
 /// later bucket pushes a new one. However many appends arrive, the
 /// `ROOT_HISTORY` entries therefore span at least `ROOT_HISTORY` buckets
-/// — 19,200 slots, about 2.1 hours, more than twice the pocket's one-hour
-/// census freshness window — so spam cannot push a root out of the ring
-/// faster than time passes. Provers use the root of a bucket that has
-/// ended: the newest entry can still be overwritten while its bucket is
-/// open. (packages/common `ROOT_BUCKET_SLOTS` mirrors this value.)
+/// — 19,200 slots, just over an hour at 200 ms and more than twice the
+/// pocket's 9,000-slot census freshness window, whatever a slot lasts — so
+/// spam cannot push a root out of the ring faster than time passes. Provers
+/// use the root of a bucket that has ended: the newest entry can still be
+/// overwritten while its bucket is open. (packages/common
+/// `ROOT_BUCKET_SLOTS` mirrors this value.)
 pub const ROOT_BUCKET_SLOTS: u64 = 150;
 
 /// The root-history bucket a slot falls in.
@@ -92,8 +93,10 @@ impl RootRing<'_> {
         self.slots[cursor] = slot;
     }
 
+    /// Whether `root` is in the history. Entries not written yet are zero,
+    /// so the all-zero value never counts as a root.
     pub fn contains(&self, root: &[u8; 32]) -> bool {
-        self.roots.iter().any(|r| r == root)
+        root != &[0u8; 32] && self.roots.iter().any(|r| r == root)
     }
 }
 
@@ -119,9 +122,10 @@ pub mod tree_account {
     pub const ACCOUNT_LEN: usize = ROOT_SLOTS_OFFSET + 8 * ROOT_HISTORY;
 
     /// True when `root` is one of the account's last 128 bucket roots.
+    /// Entries not written yet are zero, so the all-zero value is never one.
     /// The caller must have verified the account's owner program id.
     pub fn ring_contains(data: &[u8], root: &[u8; 32]) -> bool {
-        if data.len() < TOTAL_LEN {
+        if data.len() < TOTAL_LEN || root == &[0u8; 32] {
             return false;
         }
         for i in 0..ROOT_HISTORY {
@@ -176,5 +180,21 @@ mod tests {
         assert!(ring.contains(&root(3)) && !ring.contains(&root(4)) && ring.contains(&root(5)));
         assert_eq!(*ring.cursor, 1);
         assert_eq!(ring.slots[1], ROOT_BUCKET_SLOTS + 1);
+    }
+
+    #[test]
+    fn unwritten_entries_never_count_as_a_root() {
+        let mut roots = [[0u8; 32]; ROOT_HISTORY];
+        let mut slots = [0u64; ROOT_HISTORY];
+        let mut cursor = 0u8;
+        let mut ring = RootRing { roots: &mut roots, slots: &mut slots, cursor: &mut cursor };
+        ring.reset(root(1), 10);
+        assert!(ring.contains(&root(1)));
+        assert!(!ring.contains(&[0u8; 32]));
+
+        let mut data = vec![0u8; tree_account::ACCOUNT_LEN];
+        data[tree_account::ROOTS_OFFSET..tree_account::ROOTS_OFFSET + 32].copy_from_slice(&root(1));
+        assert!(tree_account::ring_contains(&data, &root(1)));
+        assert!(!tree_account::ring_contains(&data, &[0u8; 32]));
     }
 }

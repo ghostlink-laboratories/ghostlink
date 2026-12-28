@@ -8,7 +8,7 @@
 //! snapshot can never lie about a balance.
 //!
 //! Spam resistance (ADR 0005):
-//! - recent roots are kept one per ~1-minute bucket, so no burst of
+//! - recent roots are kept one per 150-slot bucket, so no burst of
 //!   snapshots can push the roots in-flight proofs use out of the history;
 //! - every snapshot pays a fee into the fee vault, so filling the tree's
 //!   2^26 leaves costs far more than network fees;

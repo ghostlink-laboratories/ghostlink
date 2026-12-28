@@ -6,7 +6,7 @@
 //! Solana's Ed25519 precompile, inspected instruction-by-instruction) and
 //! appends one leaf to an append-only Merkle tree. There is no update, no
 //! delete, and no admin — a wallet that wants a new secret uses a new
-//! wallet. Recent roots are kept one per ~1-minute bucket (see
+//! wallet. Recent roots are kept one per 150-slot bucket (see
 //! `ghostlink_verifier::merkle::RootRing`), so a burst of registrations
 //! cannot push the roots in-flight proofs use out of the history.
 
