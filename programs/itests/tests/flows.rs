@@ -15,6 +15,8 @@ mod common;
 mod speculative_flows;
 #[path = "common/recovery_flows.rs"]
 mod recovery_flows;
+#[path = "common/opening_flows.rs"]
+mod opening_flows;
 
 use common::*;
 use solana_clock::Clock;

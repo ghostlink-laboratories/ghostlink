@@ -7,6 +7,8 @@
 mod common;
 #[path = "common/owner_action_flows.rs"]
 mod owner_action_flows;
+#[path = "common/fill_refusals.rs"]
+mod fill_refusals;
 
 use common::*;
 use solana_clock::Clock;
