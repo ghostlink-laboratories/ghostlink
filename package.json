@@ -22,6 +22,7 @@
     "test:package:bot": "node scripts/package-sdk.mjs --bot --test",
     "build": "pnpm -r --filter './packages/*' build",
     "test": "pnpm -r test",
+    "test:scripts": "node --test \"scripts/test/*.test.mjs\"",
     "test:vectors": "pnpm --filter @ghostlink/common test",
     "typecheck": "pnpm -r typecheck"
   }

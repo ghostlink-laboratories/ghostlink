@@ -1,0 +1,12 @@
+{
+  "comment": "Digests (verifyingKeyDigest) of every verifying key made by a single-party development setup. Whoever ran the setup could forge proofs for these keys, so scripts/deployment.mjs refuses to build or deploy a mainnet-beta deployment with any of them. scripts/build-circuits.sh adds the keys it makes; ceremony keys never belong here (docs/CEREMONY.md).",
+  "login": [
+    "698d1d1f81d71d025b61bea0f35332c1f4fb9bce4a768a13156dd3b85fe17df4",
+    "95274c2ae9b8252244086da7ebe1897e85310bed1eb6385af24fec0f3afc2743",
+    "bf3c18cb589f0d21a0eb25aa4fa07a544fc59c7fa0f6cdacc1cd1d31c50d3001"
+  ],
+  "owner": [
+    "ac8fdaa01a5a07e7b884da3e5a5b8e45e39c85ac6ee6ccc6cb9e5c5fd1914d94",
+    "0765078951eff3f1b1c8ce70a3d9c676fa39c9b6e7a83227b0b9d4f749bbad11"
+  ]
+}

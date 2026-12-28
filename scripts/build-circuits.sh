@@ -50,6 +50,10 @@ for c in login owner; do
   $SNARKJS zkey export verificationkey "$BUILD/${c}_dev.zkey" "circuits/keys/${c}_vk.json"
 done
 
+# Mark the new keys as development keys: scripts/deployment.mjs refuses to
+# build or deploy a mainnet-beta deployment with any key on that list.
+node scripts/deployment.mjs record-development-keys
+
 # Server verification must use the same key as the generated prover and
 # the Rust verifier. A throwaway setup changes all three together.
 cp circuits/keys/login_vk.json packages/verify/keys/login_vk.json

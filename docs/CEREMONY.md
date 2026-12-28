@@ -97,6 +97,8 @@ scripts/ceremony/install.sh ~/ghostlink-ceremony <min-contributions>
 
 Then run the test suites with `GHOSTLINK_ZKEY_SUFFIX=final`, rebuild the programs and commit every changed key and fixture together. This is a protocol change: proofs made with the old keys stop verifying, and the programs must be redeployed with the new keys. Do not run `scripts/build-circuits.sh` afterwards; it replaces the committed keys with new development keys.
 
+Until you install ceremony keys, `scripts/deployment.mjs` and the build and deploy scripts refuse every `mainnet-beta` manifest. They compare the checkout's verifying keys with `circuits/keys/development-keys.json`, the list of keys that a single person made. `scripts/build-circuits.sh` adds the keys it makes; never add or remove one by hand to get past the refusal, and never put a ceremony key on it. The check stops an accident. It does not prove that a ceremony was sound: only [verifying the transcript](#verifying-a-ceremony) does. In the same pull request, update the pins in `circuits/keys/proving-artifacts.json` ([releasing](../RELEASING.md#github-release-and-proving-files)).
+
 `.zkey` and `.ptau` files never go into Git, and CI rejects them anywhere in the history. Publish them as release assets.
 
 ## Verifying deployed programs

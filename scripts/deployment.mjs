@@ -8,6 +8,8 @@
  *   node scripts/deployment.mjs check [<manifest.json>]
  *       Validates a manifest (default: the built-in localnet deployment) and
  *       checks it against this checkout's verifying keys and program sources.
+ *       A mainnet-beta manifest is refused, here and when building or
+ *       deploying, while this checkout holds development keys.
  *   node scripts/deployment.mjs ids [<manifest.json>]
  *       Prints "registry census pocket" program IDs.
  *   node scripts/deployment.mjs manifest [<manifest.json>]
@@ -19,6 +21,9 @@
  *       after checking they were built for exactly that manifest.
  *   node scripts/deployment.mjs deploy-check <manifest.json> --keys <dir> --url <rpc> --payer <keypair.json>
  *       Everything scripts/deploy-programs.sh checks before deploying.
+ *   node scripts/deployment.mjs record-development-keys
+ *       Adds this checkout's verifying keys to circuits/keys/development-keys.json,
+ *       the list of keys mainnet-beta refuses. scripts/build-circuits.sh runs it.
  *   node scripts/deployment.mjs initialize <manifest.json> --url <rpc> --payer <keypair.json>
  *       Creates the registry and census trees if they do not exist yet.
  *   node scripts/deployment.mjs fee show <manifest.json> --url <rpc>
@@ -38,6 +43,7 @@ import {
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { developmentKeyRefusal, readDevelopmentKeys, recordDevelopmentKeys } from "./lib/development-keys.mjs";
 import { PROGRAM_SOURCES, disagreements, rewriteProgramSources } from "./program-ids.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -94,6 +100,9 @@ function checkVerifyingKeys(manifest) {
       fail(`the manifest's ${name} verifying key ${manifest.verifyingKeys[name]} is not the one this checkout builds (${local[name]})`);
     }
   }
+  // Mainnet never gets keys that a single person could forge proofs for.
+  const refusal = developmentKeyRefusal(manifest.cluster, manifest.verifyingKeys, readDevelopmentKeys(ROOT));
+  if (refusal) fail(refusal);
 }
 
 function outsideCheckout(path, what) {
@@ -173,6 +182,10 @@ function cmdNew(args) {
   console.log(`${present.length ? "Reused" : "Generated"} program keypairs in ${keys} (keep them private; never commit them).`);
   for (const role of ROLES) console.log(`  ${NAMES[role].padEnd(8)} ${manifest[role]}`);
   console.log(`Manifest: ${out}`);
+  if (developmentKeyRefusal(manifest.cluster, manifest.verifyingKeys, readDevelopmentKeys(ROOT))) {
+    console.error("Note: this manifest cannot be built or deployed. This checkout holds development verifying keys, which mainnet-beta " +
+      "refuses. After installing ceremony keys (docs/CEREMONY.md), make a new manifest with the same --keys directory.");
+  }
 }
 
 function cmdCheck(args) {
@@ -184,6 +197,14 @@ function cmdCheck(args) {
   if (builtin.length) fail(`this checkout's program sources do not carry the built-in IDs:\n${builtin.join("\n")}`);
   console.log(`ok: ${manifest.cluster} deployment ${ROLES.map(r => manifest[r]).join(" ")}` +
     (common.usesBuiltinProgramIds(manifest) ? " (built-in IDs)" : " (built by scripts/build-programs.sh --deployment)"));
+}
+
+/** Run by scripts/build-circuits.sh: marks the keys it has just made as development keys. */
+function cmdRecordDevelopmentKeys(args) {
+  if (args.length) fail("usage: record-development-keys");
+  const added = recordDevelopmentKeys(ROOT, checkoutVerifyingKeys());
+  console.log(added.length ? `Recorded the new ${added.join(" and ")} development key in circuits/keys/development-keys.json.`
+    : "These development keys are already recorded.");
 }
 
 function cmdIds(args) {
@@ -447,7 +468,8 @@ async function cmdFee(args) {
 }
 
 const [command, ...rest] = process.argv.slice(2);
-const commands = { new: cmdNew, check: cmdCheck, ids: cmdIds, manifest: cmdManifest, cluster: cmdCluster, "prepare-build": cmdPrepareBuild,
-  stamp: cmdStamp, artifacts: cmdArtifacts, "deploy-check": cmdDeployCheck, initialize: cmdInitialize, fee: cmdFee };
+const commands = { new: cmdNew, check: cmdCheck, "record-development-keys": cmdRecordDevelopmentKeys, ids: cmdIds,
+  manifest: cmdManifest, cluster: cmdCluster, "prepare-build": cmdPrepareBuild, stamp: cmdStamp,
+  artifacts: cmdArtifacts, "deploy-check": cmdDeployCheck, initialize: cmdInitialize, fee: cmdFee };
 if (!commands[command]) fail(`usage: node scripts/deployment.mjs <${Object.keys(commands).join("|")}> ...`);
 await commands[command](rest);
