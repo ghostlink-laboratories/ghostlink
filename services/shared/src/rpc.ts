@@ -37,6 +37,16 @@ export interface RpcPoolOptions {
   pollIntervalMs?: number;
   maxResponseBytes?: number;
 }
+/** Runs work on one endpoint of a pool at a time, by the connection the pool handed out. */
+const singles = new WeakMap<object, <T>(work: () => Promise<T | undefined>) => Promise<T | undefined>>();
+/**
+ * Runs `work` with every call it makes on `connection` going to the same endpoint, without
+ * failover, and tries the next endpoint when it throws or returns undefined. For conclusions that
+ * only hold if the same provider gave all of the evidence. On a plain connection it just runs.
+ */
+export async function onOneEndpoint<T>(connection: Connection, work: () => Promise<T | undefined>): Promise<T | undefined> {
+  return (singles.get(connection) ?? (run => run()))(work);
+}
 export class RpcPoolError extends Error {
   /** `oversized`: the answer itself is larger than `maxResponseBytes`; the endpoints are healthy. */
   constructor(readonly code: "unavailable" | "aborted" | "closed" | "unsupported" | "capacity" | "confirmation-expired" | "oversized") {
@@ -103,6 +113,8 @@ export function createRpcPool(options: RpcPoolOptions) {
   const maxBytes = bounded(options.maxResponseBytes, 4 * 1024 * 1024, 1024, 16 * 1024 * 1024);
   const shutdown = new AbortController();
   const confirmationScope = new AsyncLocalStorage<AbortSignal>();
+  /** Index of the only endpoint that may answer, inside `onOneEndpoint`. */
+  const single = new AsyncLocalStorage<number>();
   const floors: Record<Level, number> = { processed: 0, confirmed: 0, finalized: 0 };
   const floor = (l: Level) => Math.max(floors[l], floors.finalized, l === "processed" ? floors.confirmed : 0);
   /** The newest slot that elapsed time or another endpoint supports. Unsupported leads never add up. */
@@ -112,6 +124,7 @@ export function createRpcPool(options: RpcPoolOptions) {
   const expected = () => head ? head.slot + (Date.now() - head.at) / MIN_SLOT_MS : 0;
   let preferred = 0, active = 0;
   const usable = (endpoint: typeof endpoints[number]) => !endpoint.quarantined && endpoint.retryAt <= Date.now();
+  const inOrder = () => endpoints.map((_, i) => (preferred + i) % endpoints.length);
 
   async function exchange(endpoint: typeof endpoints[number], request: Request, body: string, signal: AbortSignal): Promise<Reply> {
     let response: Response;
@@ -248,7 +261,7 @@ export function createRpcPool(options: RpcPoolOptions) {
     const signal = AbortSignal.any(signals);
     active++;
     try {
-      const order = endpoints.map((_, i) => (preferred + i) % endpoints.length);
+      const only = single.getStore(), order = only === undefined ? inOrder() : [only];
       const failed = (endpoint: typeof endpoints[number], reason: Reason) => {
         endpoint.failures++;
         endpoint.reason = reason;
@@ -277,7 +290,8 @@ export function createRpcPool(options: RpcPoolOptions) {
             }
           }
           if (oversized) failed(oversized, "oversized"); // This endpoint answered normally, so that one was at fault.
-          preferred = index; endpoint.failures = 0; endpoint.reason = undefined; endpoint.retryAt = 0;
+          if (only === undefined) preferred = index;
+          endpoint.failures = 0; endpoint.reason = undefined; endpoint.retryAt = 0;
           return new Response(JSON.stringify(reply), { status: 200, headers: { "content-type": "application/json" } });
         } catch (e) {
           // A caller cancelling work is not evidence that the endpoint is sick.
@@ -349,6 +363,14 @@ export function createRpcPool(options: RpcPoolOptions) {
       const value = Reflect.get(instance, property);
       return typeof value === "function" ? value.bind(instance) : value;
     },
+  });
+  singles.set(connection, async work => {
+    for (const index of inOrder()) {
+      if (shutdown.signal.aborted) return;
+      const result = await single.run(index, work).catch(() => undefined);
+      if (result !== undefined) return result;
+    }
+    return undefined;
   });
   return {
     connection,

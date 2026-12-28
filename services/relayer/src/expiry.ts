@@ -1,4 +1,5 @@
 import type { Connection } from "@solana/web3.js";
+import { onOneEndpoint } from "@ghostlink/service-kit/rpc";
 import type { RelayerPacket } from "./journal.js";
 
 /**
@@ -7,9 +8,14 @@ import type { RelayerPacket } from "./journal.js";
  * Every block that could hold it has a height up to its last valid block height. Once the
  * finalized chain is past that height those blocks can no longer change, so a signature lookup
  * made after that is final, provided the provider still holds history from before the packet was
- * signed. Returns the slot of that lookup, or undefined when any part of the evidence is missing.
+ * signed. That holds only if one provider gives all of it: how far back one reaches says nothing
+ * about the lookup of another. Returns the slot of that lookup, or undefined when no provider has
+ * the whole evidence.
  */
 export async function neverLanded(chain: Connection, packet: RelayerPacket): Promise<number | undefined> {
+  return onOneEndpoint(chain, () => absentAt(chain, packet));
+}
+async function absentAt(chain: Connection, packet: RelayerPacket): Promise<number | undefined> {
   try {
     const minContextSlot = packet.minContextSlot;
     const height = await chain.getBlockHeight({ commitment: "finalized", minContextSlot });

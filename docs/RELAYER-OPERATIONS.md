@@ -27,8 +27,8 @@ GET `/submissions/:requestIdHex` reconciles the saved operation and returns its 
 A retry can rebroadcast only the original signed bytes while confirmation is unresolved and the saved blockhash remains within its last valid height. Once confirmed, disappearance of a receipt does not trigger a new transaction.
 When a saved packet's blockhash has expired and no signature is found, the receipt stays `unknown` and its `reason` says how much is proven:
 
-- `expired_without_landing`: the packet never landed and cannot land any more. The finalized chain has passed its last valid height, its blockhash is invalid at finalized commitment, the provider's history reaches back to before it was signed, and a signature lookup made after all of that found nothing. The relayer releases the charge and the reservation.
-- `blockhash_expired_outcome_unavailable`: part of that evidence is missing, for example because the provider's history starts too late. Everything stays reserved until it can be proven.
+- `expired_without_landing`: the packet never landed and cannot land any more. The finalized chain has passed its last valid height, its blockhash is invalid at finalized commitment, the provider's history reaches back to before it was signed, and a signature lookup made after all of that found nothing. All four answers come from the same provider; the relayer tries each of its providers in turn. The relayer releases the charge and the reservation.
+- `blockhash_expired_outcome_unavailable`: part of that evidence is missing, for example because no provider's history reaches back far enough. Everything stays reserved until it can be proven.
 
 Neither case is ever resent, and the relayer never chooses a fresh blockhash. After `expired_without_landing`, prepare a new operation under a new ID: the SDK's `register` does that once by itself, and its other calls throw `RelayerOperationExpiredError` and leave it to the caller. Otherwise reconcile independent history and business state before authorizing one. Owner-action nonces still prevent repeated effects on chain.
 

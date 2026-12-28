@@ -1,9 +1,9 @@
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Keypair, SystemProgram, Transaction } from "@solana/web3.js";
+import { Connection, Keypair, SystemProgram, Transaction } from "@solana/web3.js";
 import bs58 from "bs58";
-import { createRpcPool } from "../src/rpc.js";
+import { createRpcPool, onOneEndpoint } from "../src/rpc.js";
 
 const genesisHash = Keypair.generate().publicKey.toBase58();
 const signature = bs58.encode(new Uint8Array(64).fill(1));
@@ -154,6 +154,20 @@ describe("operator HTTP RPC failover", () => {
     expect(p.status()).toMatchObject({ preferred: 0, endpoints: [{ failures: 0 }, {}] });
     expect(other.calls.filter(c => c.method === "getSlot").length).toBeLessThan(30); // Two questions at most each time, never one per request.
   }, 30_000);
+
+  it("runs work that needs one provider on one endpoint at a time", async () => {
+    const named = (slot: number) => provider((r, res) => r.method === "getBlockHeight" && slot === 21 ? res.destroy() : reply(res, r, r.method === "getSlot" ? slot : slot * 10));
+    const p = pool([await named(21), await named(22), await named(23)]);
+    const seen: (number | undefined)[][] = [];
+    const both = async () => { const at = await p.connection.getSlot(); seen.push([at]); const height = await p.connection.getBlockHeight(); seen.push([at, height]); return at === 23 ? height : undefined; };
+    expect(await onOneEndpoint(p.connection, both)).toBe(230); // The first cannot finish, the second has no result.
+    expect(seen).toEqual([[21], [22], [22, 220], [23], [23, 230]]);
+    expect(await onOneEndpoint(p.connection, async () => undefined)).toBeUndefined();
+    expect(p.status().preferred).toBe(0); // Ordinary calls keep their endpoint and their failover.
+    expect(await p.connection.getBlockHeight()).toBe(220);
+    p.close(); let ran = 0; expect(await onOneEndpoint(p.connection, async () => ++ran)).toBeUndefined(); expect(ran).toBe(0);
+    const plain = new Connection("http://127.0.0.1:1"); expect(await onOneEndpoint(plain, async () => 7)).toBe(7);
+  });
 
   it("retries identical signed bytes after an accepted send loses its acknowledgment", async () => {
     const bad = await provider((_r, res) => res.destroy());
