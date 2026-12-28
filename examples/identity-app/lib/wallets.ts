@@ -7,7 +7,7 @@
  * relayer submits. This app never asks a wallet to sign a transaction.
  */
 import { ed25519 } from "@noble/curves/ed25519";
-import { toBase58 } from "@ghostlink/common";
+import { requestJson, toBase58 } from "@ghostlink/common";
 import type { IdentitySigner, SolanaSignInInput, SolanaSignInOutput } from "@ghostlink/sdk";
 
 interface StandardAccount {
@@ -118,9 +118,10 @@ export function developmentWallet(): ConnectedWallet {
 /** Asks a local validator for test SOL. Localnet only; public RPCs refuse or rate-limit this. */
 export async function requestLocalAirdrop(rpc: string, address: string, lamports = 2_000_000_000): Promise<void> {
   const call = async (method: string, params: unknown[]) => {
-    const response = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" },
+    const answer = await requestJson(fetch, rpc, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-    const body = await response.json() as { result?: unknown; error?: { message?: string } };
+    const body = answer.body as { result?: unknown; error?: { message?: string } } | null | undefined;
+    if (!body) throw new Error(`${method}: HTTP ${answer.status}`);
     if (body.error) throw new Error(`${method}: ${body.error.message ?? "RPC error"}`);
     return body.result;
   };

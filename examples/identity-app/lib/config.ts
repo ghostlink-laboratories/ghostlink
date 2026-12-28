@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { LOCALNET_DEPLOYMENT, parseDeployment, type DeploymentManifest } from "@ghostlink/common";
+import { LOCALNET_DEPLOYMENT, assertSecureUrl, parseDeployment, type DeploymentManifest } from "@ghostlink/common";
 import type { ArtifactConfig, PublicConfig } from "./public-config";
 
 /** The circuit files this app can serve itself in local development, by public name. */
@@ -71,6 +71,8 @@ function artifacts(circuit: "login" | "owner", served: string | null): { config:
 }
 
 const SLOTS = /^[1-9][0-9]{0,5}$/;
+/** A host as `window.location.host` has it: no scheme, no path. */
+const HOST = /^(?=.{1,253}(:|$))[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?$/;
 
 export function loadConfig(): PublicConfig {
   const problems: string[] = [];
@@ -93,14 +95,29 @@ export function loadConfig(): PublicConfig {
   const maxSessionSlots = env("HANDOFF_MAX_SESSION_SLOTS") ?? "9000";
   const slotsValid = SLOTS.test(maxSessionSlots) && BigInt(maxSessionSlots) <= 216_000n;
   if (!slotsValid) problems.push("HANDOFF_MAX_SESSION_SLOTS must be a whole number from 1 to 216000; using 9000.");
+  const secure = (name: string, value: string) => {
+    try { assertSecureUrl(value, name); return true; }
+    catch (error) { problems.push(`${(error as Error).message}.`); return false; }
+  };
   const service = (name: string, fallback: string) => {
     const value = env(name) ?? (local ? fallback : "");
     if (!value) problems.push(`${name} is required outside a local validator.`);
-    return value;
+    // An address that would send wallet lookups in the clear is not passed on at all.
+    return value && secure(name, value) ? value : "";
   };
+  for (const name of ["LOGIN_WASM_URL", "LOGIN_ZKEY_URL", "OWNER_WASM_URL", "OWNER_ZKEY_URL"]) {
+    const value = env(name);
+    if (value) secure(name, value);
+  }
+  const identityDomain = env("IDENTITY_DOMAIN") ?? null;
+  if (identityDomain === null && !local) {
+    problems.push("IDENTITY_DOMAIN is required outside a local validator: identities are made for this name, so it must be chosen once and stay the same when the app moves to another address.");
+  } else if (identityDomain !== null && !HOST.test(identityDomain)) {
+    problems.push("IDENTITY_DOMAIN must be a host such as id.example.com, in lower case, without https:// or a path.");
+  }
   return {
     appName: env("IDENTITY_APP_NAME") ?? "Identity",
-    identityDomain: env("IDENTITY_DOMAIN") ?? null,
+    identityDomain,
     deployment,
     indexer: service("GHOSTLINK_INDEXER_URL", "http://127.0.0.1:8787"),
     relayer: service("GHOSTLINK_RELAYER_URL", "http://127.0.0.1:8788"),
@@ -112,4 +129,27 @@ export function loadConfig(): PublicConfig {
     devWallet: devWallet && local,
     problems,
   };
+}
+
+/**
+ * The origins this page's scripts may connect to: the configured services
+ * and, when the proving files are hosted elsewhere, their hosts. Read apart
+ * from `loadConfig`, which also hashes files.
+ */
+export function connectOrigins(): string[] {
+  const local = loadDeployment().deployment.cluster === "localnet";
+  const names: [string, string | undefined][] = [
+    ["GHOSTLINK_INDEXER_URL", "http://127.0.0.1:8787"], ["GHOSTLINK_RELAYER_URL", "http://127.0.0.1:8788"], ["GHOSTLINK_RPC_URL", "http://127.0.0.1:8899"],
+    ["LOGIN_WASM_URL", undefined], ["LOGIN_ZKEY_URL", undefined], ["OWNER_WASM_URL", undefined], ["OWNER_ZKEY_URL", undefined],
+  ];
+  const origins = new Set<string>();
+  for (const [name, fallback] of names) {
+    const value = env(name) ?? (local ? fallback : undefined);
+    if (!value) continue;
+    try {
+      assertSecureUrl(value, name);
+      origins.add(new URL(value).origin);
+    } catch { /* a path on this app's own origin, or an address loadConfig reports */ }
+  }
+  return [...origins];
 }
