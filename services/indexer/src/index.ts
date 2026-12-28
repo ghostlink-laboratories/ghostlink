@@ -1,9 +1,9 @@
 /** Hosted indexer: finalized ordered history, scoped durable state, bounded work and drain. */
 import "./preflight.js"; // First: reports a bad GHOSTLINK_DEPLOYMENT before service-kit loads it.
 import { readFileSync } from "node:fs";
-import { CENSUS, DEFAULT_PACE_MS, DEPLOYMENT, POCKET, REGISTRY, parseLogOverrides, type GhostLinkEvent } from "@ghostlink/service-kit";
+import { CENSUS, DEPLOYMENT, POCKET, REGISTRY, parseLogOverrides, type GhostLinkEvent } from "@ghostlink/service-kit";
 import {
-  HISTORY_READER, StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, portVariable,
+  HISTORY_READER, StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, paceVariable, portVariable,
   probeRpc, readStorageKey, requireGenesis, requirePin, requireVariable,
 } from "@ghostlink/service-kit/startup";
 import { buildServer } from "./server.js";
@@ -35,7 +35,7 @@ async function main() {
     maximumTransactions: integerVariable(env, "INDEXER_TRANSACTIONS_PER_TICK", 1000, 1, 10_000),
     maximumTickMs: integerVariable(env, "INDEXER_TICK_BUDGET_MS", 10_000, 1, 30_000),
     fetchConcurrency: integerVariable(env, "INDEXER_FETCH_CONCURRENCY", 24, 1, 48),
-    paceMs: integerVariable(env, "INDEXER_PACE_MS", DEFAULT_PACE_MS, 0, 1000),
+    ...paceVariable(env, "INDEXER_PACE_MS"),
   };
   const rpc = openRpc(env, genesisHash, HISTORY_READER);
   let database: IndexerDatabase | undefined;

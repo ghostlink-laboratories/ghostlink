@@ -1,5 +1,6 @@
 /** Reads leave `paceMs` between them, slow down for a provider that refuses, and never hold up a drain. */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RequestPace } from "@ghostlink/service-kit";
 import { info, pocket, proposalLogs, stateWorld } from "./state-fixture.js";
 import { confirmed, propose } from "./transaction-fixture.js";
 
@@ -25,6 +26,12 @@ describe("watcher pace", () => {
     await expect(watcher.tick()).rejects.toThrow(/unavailable/); expect(db.snapshot().cursor).toBe("T5"); await expect(watcher.tick()).rejects.toThrow(/unavailable/);
     broken.clear(); at.length = 0; await watcher.tick(); expect(at.map(read => read.name)).toEqual(["T6", "T7", "T8", "T9", "T10", "T11", "T12"]);
     for (const gap of gaps()) expect(gap).toBeGreaterThan(50); // Two refusals: 50, then 100 ms, closing slowly.
+  });
+  it("reads faster while it is behind, if it was given a pace for that", async () => {
+    for (const [catchUpPaceMs, behind] of [[2, 20 * 0.97 ** 4], [undefined, 20]] as const) {
+      const { w } = paced(12), watcher = w.watcher(w.open(), undefined, { paceMs: 20, catchUpPaceMs, maximumTransactions: 4 }), gap = () => (watcher as unknown as { pace: RequestPace }).pace.gapMs;
+      await watcher.tick(); expect(gap()).toBe(20); await watcher.tick(); expect(gap()).toBeCloseTo(behind); await watcher.tick(); expect(watcher.status.catchingUp).toBe(false); expect(gap()).toBe(20);
+    }
   });
   it("ends a tick on time while reads wait for their turns, and goes on in the next", async () => {
     const { w, at } = paced(12), db = w.open(), watcher = w.watcher(db, undefined, { paceMs: 100, maximumTickMs: 450 }), start = performance.now();

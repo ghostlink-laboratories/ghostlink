@@ -53,6 +53,7 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - **The indexer keeps answering while it scans.** Reads return 503 only when no scan has matched the chain yet, when the last one that did is older than five minutes by default, or when the chain contradicts it.
 - The indexer and the watcher read transactions in parallel and go on at once while there is history left to read. `INDEXER_PAGES_PER_TICK` now defaults to 20, `INDEXER_TRANSACTIONS_PER_TICK` and `WATCHER_TRANSACTIONS_PER_TICK` to 1,000 and `WATCHER_DELIVERIES_PER_TICK` to 256.
 - `INDEXER_PACE_MS` still defaults to 120, but is now the least time between two reads however many run at once. That is about 17 requests a second. Lower it, and `WATCHER_PACE_MS`, on a paid provider. Both services slow down when a provider refuses requests, for example with HTTP 429.
+- When `INDEXER_PACE_MS` or `WATCHER_PACE_MS` is not set, that service now reads up to three times as fast while it is behind, about 50 requests a second, until the provider refuses a request. Set the variable, for example to 120, to keep the old limit.
 - **The indexer restarts faster.** It hashes the trees level by level: 4 seconds for 20,000 leaves and 18 for 100,000 on a development PC, instead of over a minute and several minutes.
 - The watcher's `/ready` returns 503 when an alert has waited five minutes. One refused alert no longer makes the whole watcher stop, so monitor this.
 

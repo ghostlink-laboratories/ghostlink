@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createServer } from "node:http";
 import { Keypair, PublicKey } from "@solana/web3.js";
-import { REGISTRY } from "@ghostlink/service-kit";
+import { REGISTRY, type RequestPace } from "@ghostlink/service-kit";
 import { createRpcPool } from "@ghostlink/service-kit/rpc";
 import { Poller } from "../src/poller.js";
 import { chain } from "./chain-fixture.js";
@@ -41,6 +41,13 @@ describe("parallel reads", () => {
     const poller = c.start({ fetchConcurrency: 4 }), tick = poller.tick(); await vi.waitFor(() => expect(release).toHaveLength(4));
     poller.drain(); expect(poller.idle).toBe(false); release.forEach(go => go()); await tick;
     expect(poller.idle).toBe(true); expect(c.connection.getTransaction).toHaveBeenCalledTimes(4); expect(poller.database.snapshot().registryLeaves).toHaveLength(4);
+  });
+  it("reads faster while it is behind, if it was given a pace for that", async () => {
+    for (const [catchUpPaceMs, behind] of [[2, 20 * 0.97 ** 4], [undefined, 20]] as const) {
+      const c = chain(); for (let n = 0; n < 12; n++) c.add(`F${n}`, 1 + n, finalized(`F${n}`, 1 + n));
+      const poller = c.start({ paceMs: 20, catchUpPaceMs, maximumTransactions: 4 }), gap = () => (poller as unknown as { pace: RequestPace }).pace.gapMs;
+      await poller.tick(); expect(gap()).toBe(20); await poller.tick(); expect(gap()).toBeCloseTo(behind); await poller.tick(); expect(poller.status.catchingUp).toBe(false); expect(gap()).toBe(20);
+    }
   });
   it("spaces requests out for a provider with a rate limit, however many it may run at once", async () => {
     const c = chain(); for (let n = 0; n < 12; n++) c.add(`F${n}`, 1 + n, finalized(`F${n}`, 1 + n)); const at: number[] = [], answer = c.connection.getTransaction.getMockImplementation()!;

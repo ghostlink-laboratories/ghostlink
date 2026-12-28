@@ -19,6 +19,8 @@ export interface PollerStatus {
 export interface PollerOptions { database?: IndexerDatabase; maximumPages?: number; maximumTransactions?: number; maximumTickMs?: number; reconcileRoots?: boolean;
   /** Transactions read from the provider at once, and the least time between two reads (none if left out; the service sets one). */
   fetchConcurrency?: number; paceMs?: number;
+  /** Least time between two reads while a scan has more to read than one tick can finish. Left out, it is `paceMs`. */
+  catchUpPaceMs?: number;
   /** Operator-supplied events for transactions no provider returns whole (`parseLogOverrides`). */
   logOverrides?: ReadonlyMap<string, GhostLinkEvent[]>;
 }
@@ -57,7 +59,7 @@ export class Poller {
     if (options.reconcileRoots && (commitment !== "finalized" || programs.length !== 3 ||
       ![REGISTRY, CENSUS, POCKET].every((p, i) => p.equals(programs[i]!)))) throw new Error("tree reconciliation requires the complete finalized protocol scan");
     this.maximumTickMs = options.maximumTickMs ?? 10_000;
-    this.pace = new RequestPace(options.paceMs ?? 0); this.reader = this.pace.reader(connection, () => this.draining);
+    this.pace = new RequestPace(options.paceMs ?? 0, options.catchUpPaceMs); this.reader = this.pace.reader(connection, () => this.draining);
     for (const n of [pageSize, this.maximumPages, this.maximumTransactions, this.maximumTickMs, this.fetchConcurrency]) if (!Number.isSafeInteger(n) || n < 1) throw new Error("invalid indexer work limits");
     if (this.maximumPages > 100 || this.maximumTransactions > 10_000 || this.fetchConcurrency > 48 || this.maximumTickMs > 30_000 || pageSize > 1000 || !programs.length || new Set(programs.map(p => p.toBase58())).size !== programs.length) throw new Error("invalid indexer scan configuration");
     this.pageSize = new PageSize(pageSize); this.failedReads = new FailedReads(connection, commitment);
@@ -125,10 +127,10 @@ export class Poller {
         }
         this.status.lastSuccessAt = new Date().toISOString();
       }
-      this.status.lastError = null; this.backlog = !complete && moved > 0;
+      this.status.lastError = null; this.backlog = !complete && moved > 0; this.pace.catchUp(this.backlog);
       return applied;
     } catch (cause) {
-      if (!isDiagnosis(cause)) this.pace.refused(); // A rate limit looks like any other failure from here.
+      this.pace.catchUp(false); if (!isDiagnosis(cause)) this.pace.refused(); // A rate limit looks like any other failure from here.
       const error = cause instanceof TreeMismatchError && this.rebuilt.size ?
         new TreeMismatchError(`${cause.message}; check the transactions rebuilt from a cut log or supplied by the operator: ${[...this.rebuilt].slice(0, 20).join(", ")}`) : cause;
       this.status.lastError = isDiagnosis(error) ? error.message : "ingestion failed; preserving the durable checkpoint"; this.status.catchingUp = true; throw error;

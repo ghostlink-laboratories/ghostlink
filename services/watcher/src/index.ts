@@ -38,9 +38,9 @@ import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Connection, Keypair, PublicKey, type ConfirmedSignatureInfo } from "@solana/web3.js";
-import { DEFAULT_PACE_MS, DEFAULT_PAGE_SIZE, DEPLOYMENT, FailedReads, POCKET, PageSize, RequestPace, UnreadableTransactionError, parseLogOverrides, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
+import { DEFAULT_PAGE_SIZE, DEPLOYMENT, FailedReads, POCKET, PageSize, RequestPace, UnreadableTransactionError, parseLogOverrides, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
 import {
-  HISTORY_READER, StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, portVariable, probeRpc,
+  HISTORY_READER, StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, paceVariable, portVariable, probeRpc,
   readKeypair, readStorageKey, requireGenesis, requirePin, requireVariable,
 } from "@ghostlink/service-kit/startup";
 import { isOversized } from "@ghostlink/service-kit/rpc";
@@ -191,6 +191,8 @@ interface WatcherLimits {
 export interface WatcherOptions extends WatcherLimits {
   /** Least time between two reads from the provider (none if left out; the service sets one). */
   paceMs?: number;
+  /** The same while a scan has more to read than one tick can finish. Left out, it is `paceMs`. */
+  catchUpPaceMs?: number;
   /** Operator-supplied events for transactions no provider returns whole (`parseLogOverrides`). */
   logOverrides?: ReadonlyMap<string, GhostLinkEvent[]>;
 }
@@ -223,9 +225,9 @@ export class Watcher {
   private readonly limits: Required<WatcherLimits>;
   private readonly logOverrides: ReadonlyMap<string, GhostLinkEvent[]>;
   constructor(private readonly connection: Connection, private readonly notifier: Notifier, private readonly largeFillUsdE6: bigint,
-    cranker?: Keypair, state?: WatcherState, private readonly journal?: CrankJournal, { logOverrides, paceMs, ...options }: WatcherOptions = {}) {
+    cranker?: Keypair, state?: WatcherState, private readonly journal?: CrankJournal, { logOverrides, paceMs, catchUpPaceMs, ...options }: WatcherOptions = {}) {
     this.logOverrides = logOverrides ?? new Map();
-    this.pace = new RequestPace(paceMs ?? 0); this.reader = this.pace.reader(connection, () => this.stopping);
+    this.pace = new RequestPace(paceMs ?? 0, catchUpPaceMs); this.reader = this.pace.reader(connection, () => this.stopping);
     if (largeFillUsdE6 < 0n || largeFillUsdE6 > 0xffffffffffffffffn) throw new Error("invalid watcher alert threshold");
     this.limits = { maximumPages: 4, maximumTransactions: 1000, maximumDeliveries: 256, maximumTickMs: 10_000, pageSize: DEFAULT_PAGE_SIZE, fetchConcurrency: 16, ...options };
     for (const [name, maximum] of Object.entries({ maximumPages: 100, maximumTransactions: 10_000, maximumDeliveries: 1000, maximumTickMs: 30_000, pageSize: 1000, fetchConcurrency: 32 })) {
@@ -295,13 +297,13 @@ export class Watcher {
         const count = await this.process(Math.min(this.limits.fetchConcurrency, this.limits.maximumTransactions - processed), available); if (!count) break;
         processed += count;
       }
-      const complete = this.state.finish();
+      const complete = this.state.finish(); this.pace.catchUp(!complete && !full);
       this.status.catchingUp = !complete; this.status.pendingTransactions = this.state.count(); this.status.appliedThroughSlot = this.state.through();
       if (complete) this.status.lastSuccessAt = new Date().toISOString();
       this.status.lastError = full ? "undelivered alerts reached capacity; reading continues once the receiver accepts one or has refused one for 24 hours" : null;
       return complete;
     } catch (error) {
-      this.status.catchingUp = true;
+      this.status.catchingUp = true; this.pace.catchUp(false);
       if (!(error instanceof UnreadableTransactionError)) this.pace.refused(); // A rate limit looks like any other failure from here.
       this.status.lastError = error instanceof UnreadableTransactionError ? error.message : "watcher progress failed; preserving durable work";
       throw error;
@@ -483,7 +485,7 @@ async function main() {
     const watcher = new Watcher(rpc.connection, notifier, threshold, cranker, state, journal, {
       logOverrides: readLogOverrides(env.WATCHER_LOG_OVERRIDES_PATH),
       maximumPages: Number(env.WATCHER_PAGES_PER_TICK ?? 4), maximumTransactions: Number(env.WATCHER_TRANSACTIONS_PER_TICK ?? 1000),
-      fetchConcurrency: Number(env.WATCHER_FETCH_CONCURRENCY ?? 16), paceMs: integerVariable(env, "WATCHER_PACE_MS", DEFAULT_PACE_MS, 0, 1000),
+      fetchConcurrency: Number(env.WATCHER_FETCH_CONCURRENCY ?? 16), ...paceVariable(env, "WATCHER_PACE_MS"),
       maximumDeliveries: Number(env.WATCHER_DELIVERIES_PER_TICK ?? 256), maximumTickMs: Number(env.WATCHER_TICK_BUDGET_MS ?? 10_000),
     });
     server.requestTimeout = 5000; server.headersTimeout = 5000; server.keepAliveTimeout = 1000; server.maxConnections = 64;

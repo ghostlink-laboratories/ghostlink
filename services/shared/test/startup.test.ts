@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Keypair } from "@solana/web3.js";
 import { DeploymentError } from "@ghostlink/common";
 import {
-  StartupError, describeStartupFailure, distinctPorts, integerVariable, lamportsVariable, openState, readKeypair, readStorageKey,
+  StartupError, describeStartupFailure, distinctPorts, integerVariable, lamportsVariable, openState, paceVariable, readKeypair, readStorageKey,
   requireGenesis, requirePin,
 } from "../src/startup.js";
 
@@ -31,6 +31,8 @@ describe("startup diagnostics", () => {
     expect(() => requirePin({ P: "S3CRET" }, "P", "stateId")).toThrow(/^P must be 64 lowercase hex characters \(the "stateId" value/);
     expect(integerVariable({}, "N", 7, 1, 9)).toBe(7);
     expect(() => integerVariable({ N: "S3CRET" }, "N", 7, 1, 9)).toThrow(new StartupError("N must be an integer from 1 to 9"));
+    expect(paceVariable({}, "P")).toEqual({ paceMs: 120, catchUpPaceMs: 40 });
+    for (const P of ["120", "0", "700"]) expect(paceVariable({ P }, "P")).toEqual({ paceMs: Number(P), catchUpPaceMs: Number(P) }); // Also when it is the default.
     expect(() => lamportsVariable({ L: "-1" }, "L", "0")).toThrow(/^L must be a whole number of lamports$/);
     expect(() => distinctPorts({ A: 1, B: 2, C: 1 })).toThrow(new StartupError("A and C must differ (both are 1)"));
   });

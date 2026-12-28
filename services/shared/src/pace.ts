@@ -3,6 +3,10 @@ import type { Connection } from "@solana/web3.js";
 
 /** Least time between two reads unless the operator sets another: gentle enough for a free or shared provider. */
 export const DEFAULT_PACE_MS = 120;
+/** The same while a service is behind and the provider refuses nothing. */
+export const CATCH_UP_PACE_MS = 40;
+/** After a refusal a service that is behind keeps to its usual pace for this long. */
+const QUIET_MS = 300_000;
 /** After a refusal reads are at least this far apart, then twice as far each time, up to the maximum. */
 const FIRST_SLOWDOWN_MS = 50, MAXIMUM_GAP_MS = 1000;
 
@@ -13,10 +17,17 @@ export class RequestPace {
   private gap: number;
   private nextAt = 0; // By a clock that never steps back.
   private line: Promise<unknown> = Promise.resolve();
-  constructor(private readonly minimumMs: number) {
+  private behind = false;
+  private refusedAt = -Infinity;
+  /** Reads are `minimumMs` apart, or down to `catchUpMs` while the service is behind. */
+  constructor(private readonly minimumMs: number, private readonly catchUpMs = minimumMs) {
     if (!Number.isSafeInteger(minimumMs) || minimumMs < 0 || minimumMs > 1000) throw new Error("request pace must be from 0 to 1000 ms");
+    if (!Number.isSafeInteger(catchUpMs) || catchUpMs < 0 || catchUpMs > minimumMs) throw new Error("request pace for catching up must be from 0 ms to the usual pace");
     this.gap = minimumMs;
   }
+  /** Says whether the service has more to read than it finished in one go. It gets faster little by little and returns to its usual pace at once. */
+  catchUp(behind: boolean): void { this.behind = behind; this.gap = Math.max(this.gap, this.floor()); }
+  private floor(): number { return this.behind && performance.now() - this.refusedAt >= QUIET_MS ? this.catchUpMs : this.minimumMs; }
   /** The present time between two reads. */
   get gapMs(): number { return this.gap; }
 
@@ -47,10 +58,11 @@ export class RequestPace {
   }
 
   /** The provider answered: the gap shrinks a little, back towards the operator's setting. */
-  answered(): void { const gap = this.gap * 0.97; this.gap = Math.max(this.minimumMs, gap < 1 ? 0 : gap); }
+  answered(): void { const gap = this.gap * 0.97; this.gap = Math.max(this.floor(), gap < 1 ? 0 : gap); }
   /** The provider refused or failed. Call it once for a round of reads, not for each that failed with it. */
   refused(): void {
-    this.gap = Math.min(MAXIMUM_GAP_MS, Math.max(FIRST_SLOWDOWN_MS, this.gap * 2));
+    this.refusedAt = performance.now();
+    this.gap = Math.min(MAXIMUM_GAP_MS, Math.max(FIRST_SLOWDOWN_MS, Math.max(this.gap, this.minimumMs) * 2));
     this.nextAt = Math.max(this.nextAt, performance.now() + this.gap);
   }
 }

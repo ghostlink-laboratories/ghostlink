@@ -22,6 +22,7 @@ import bs58 from "bs58";
 import { DeploymentError, assertDeploymentGenesis, type DeploymentManifest } from "@ghostlink/common";
 import { loadDeploymentConfig } from "./deployment-config.js";
 import { decodeBase58 } from "./http.js";
+import { CATCH_UP_PACE_MS, DEFAULT_PACE_MS } from "./pace.js";
 import { createRpcPool, loadRpcEndpoints, type RpcPoolOptions } from "./rpc.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -84,6 +85,15 @@ export function integerVariable(env: Env, name: string, fallback: number, minimu
     throw new StartupError(`${name} must be an integer from ${minimum} to ${maximum}`);
   }
   return value;
+}
+
+/**
+ * The time between two reads. A value the operator set is a hard limit; without one, a service that is
+ * behind may read faster than usual.
+ */
+export function paceVariable(env: Env, name: string): { paceMs: number; catchUpPaceMs: number } {
+  const paceMs = integerVariable(env, name, DEFAULT_PACE_MS, 0, 1000);
+  return { paceMs, catchUpPaceMs: env[name] === undefined ? CATCH_UP_PACE_MS : paceMs };
 }
 
 /** A TCP port variable; unset means `fallback`. */
