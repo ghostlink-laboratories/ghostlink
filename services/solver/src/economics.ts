@@ -103,29 +103,55 @@ export function checkEconomics(
   return { ok: true, inUsdE6, outUsdE6 };
 }
 
+/**
+ * Oldest price the solver quotes against, in seconds. The solver delivers its own inventory at
+ * this price, so an old one is a loss. Sponsored feeds refresh about once a minute or on a 0.5%
+ * move, so a much smaller limit refuses most quotes. The pocket program applies its own limit.
+ */
+export const MAX_PRICE_AGE_SECONDS = 90;
+/** Upper bound on Solana's slot rate, for the check on when the update was posted. */
+const MAX_SLOTS_PER_SECOND = 10;
+
+/** The price account holds a valid price that is too old to trade against. */
+export class StalePriceError extends Error {
+  constructor(account: string) { super(`price account ${account} is stale`); this.name = "StalePriceError"; }
+}
+
 /** Fetches price accounts and mint decimals (cached) for the economics check. */
 export class PriceReader {
   private decimals = new Map<string, number>();
+  private readonly maxAgeSeconds: number;
+  private readonly now: () => number;
 
   constructor(
     private readonly connection: Connection,
     private readonly priceAccounts: Record<string, string>,
-  ) {}
+    options: { maxAgeSeconds?: number; /** Wall clock in milliseconds. */ now?: () => number } = {},
+  ) {
+    this.maxAgeSeconds = options.maxAgeSeconds ?? MAX_PRICE_AGE_SECONDS;
+    if (!Number.isSafeInteger(this.maxAgeSeconds) || this.maxAgeSeconds < 1) throw new Error("maximum price age must be a positive number of seconds");
+    this.now = options.now ?? Date.now;
+  }
 
   async priceFor(mint: PublicKey): Promise<PriceInfo | undefined> {
     const account = this.priceAccounts[mint.toBase58()];
     if (!account) return undefined;
-    const [priceInfo, decimals] = await Promise.all([
-      this.connection.getAccountInfo(new PublicKey(account), "confirmed"),
+    const [{ context, value: priceInfo }, decimals] = await Promise.all([
+      this.connection.getAccountInfoAndContext(new PublicKey(account), "confirmed"),
       this.decimalsOf(mint),
     ]);
     if (!priceInfo) throw new Error(`price account ${account} not found`);
     if (!priceInfo.owner.equals(PYTH_RECEIVER)) throw new Error("price account is not owned by the Pyth receiver");
-    const { feedId, price, exponent } = parsePriceUpdate(new Uint8Array(priceInfo.data));
+    const { feedId, price, exponent, publishTime, postedSlot } = parsePriceUpdate(new Uint8Array(priceInfo.data));
     // The pocket accepts only the sponsored shard-0 push account for a feed.
     if (!new PublicKey(pythPushFeedAddress(feedId).address).equals(new PublicKey(account))) {
       throw new Error(`price account ${account} is not the sponsored push-feed account for its feed`);
     }
+    // The program's two freshness checks: the publisher's clock, and the slot the update was posted
+    // in as a backstop. Like the program, a time or slot ahead of the clock counts as age zero.
+    if (!Number.isSafeInteger(context.slot) || context.slot < 0) throw new Error("invalid price account context");
+    if (publishTime < BigInt(Math.floor(this.now() / 1000) - this.maxAgeSeconds) ||
+      BigInt(context.slot) - postedSlot > BigInt(this.maxAgeSeconds * MAX_SLOTS_PER_SECOND)) throw new StalePriceError(account);
     return { price, exponent, decimals };
   }
 

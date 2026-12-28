@@ -33,7 +33,7 @@ import {
   splTransferIx,
 } from "@ghostlink/service-kit";
 import { validateIntent, type ValidatedIntent } from "./validate.js";
-import { PriceReader, checkEconomics } from "./economics.js";
+import { PriceReader, StalePriceError, checkEconomics } from "./economics.js";
 import { NonceConflictError, SubmissionJournal } from "./journal.js";
 import { IntentAuthorizationError, SubmissionCoordinator } from "./submission.js";
 import { prepareVersionedTransaction, type LookupTableRequest, type TransactionLimits } from "./transactions.js";
@@ -73,8 +73,10 @@ export interface SolverDeps {
   transactionLimits?: TransactionLimits;
   /** mint base58 -> Pyth price update account base58 (user-pinned feeds). */
   priceAccounts: Record<string, string>;
-  /** How much more than the input's value the solver will deliver; default 100 bps. */
+  /** How much more than the input's value the solver will deliver, in bps; default 0, so nothing is given away. */
   maxQuoteSpreadBps?: number;
+  /** Oldest price to quote against, in seconds; default `MAX_PRICE_AGE_SECONDS`. */
+  maxPriceAgeSeconds?: number;
   /** Allow unpriced legs with an intent-funded planner; default false. Owner policy still applies. */
   allowUnpriced?: boolean;
   /**
@@ -93,7 +95,7 @@ export function buildServer(deps: SolverDeps): Server & { operations: SolverOper
   const solver = deps.keypair.publicKey;
   if (deps.journal.scope.solver !== solver.toBase58()) throw new Error("solver identity does not match journal");
   const submissions = new SubmissionCoordinator(deps.connection, deps.journal);
-  const prices = new PriceReader(deps.connection, deps.priceAccounts);
+  const prices = new PriceReader(deps.connection, deps.priceAccounts, { maxAgeSeconds: deps.maxPriceAgeSeconds });
   const ipLimiter = new RateLimiter(30, 60_000);
   const pocketLimiter = new RateLimiter(10, 60_000);
   const minimumBalanceLamports = deps.minimumBalanceLamports ?? 5_000_000;
@@ -149,7 +151,7 @@ export function buildServer(deps: SolverDeps): Server & { operations: SolverOper
             throw new HttpError(400, "unpriced trades require an enabled intent-funded swap planner");
           }
           const economics = checkEconomics(v.intent, { in: inPrice, out: outPrice },
-            deps.maxQuoteSpreadBps ?? 100, deps.allowUnpriced ?? false);
+            deps.maxQuoteSpreadBps ?? 0, deps.allowUnpriced ?? false);
           if (!economics.ok) throw new HttpError(400, economics.reason ?? "quote refused");
           return prepare(v, pocket, inMint, outMint, minimumSlot);
         }, admit);
@@ -159,6 +161,7 @@ export function buildServer(deps: SolverDeps): Server & { operations: SolverOper
         if (error instanceof HttpError) throw error;
         if (error instanceof NonceConflictError) throw new HttpError(409, error.message);
         if (error instanceof IntentAuthorizationError) throw new HttpError(403, "intent is not authorized by the current pocket");
+        if (error instanceof StalePriceError) throw new HttpError(503, "price is too old to quote; retry the identical signed intent");
         throw new HttpError(503, "intent preparation unavailable; retry the identical signed intent");
       }
     } finally { release(); }
