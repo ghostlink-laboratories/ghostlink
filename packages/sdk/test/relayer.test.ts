@@ -46,7 +46,7 @@ describe("recoverable relayer operations", () => {
 describe("relayer errors and settlement", () => {
   const confirmed = { requestIdHex: id, state: "confirmed", signature: "1".repeat(64), slot: 50, confirmationStatus: "confirmed" };
   it("tells a duplicate of an unsettled request from a reused request ID", async () => {
-    for (const code of ["duplicate_request", "request_conflict"]) {
+    for (const code of ["duplicate_request", "already_served", "request_conflict"]) {
       const send = vi.fn(async () => Response.json({ error: "refused", code }, { status: 409 }));
       const refused = await new RelayerClient("https://relayer.test", send).submit(operation()).catch((e: unknown) => e);
       expect(refused).toMatchObject({ status: 409, code });
