@@ -141,6 +141,7 @@ Also changed:
 
 ### Fixed
 
+- The local stack that `GHOSTLINK_KEEP_RUNNING=1` leaves running stopped following the chain after a minute, because the local validator kept too little history. It now keeps about three hours.
 - The relayer could save and charge a transaction without sending it when the confirmed chain lagged behind the processed one, which is normal on a public cluster.
 - A relayed transaction that was finalized as failed stayed charged for rent it never paid. Only its network fee stays charged now.
 - Slow general requests, status reads or sweeps could take every request slot of the relayer. The last slot is now kept for revoke and cancel. With the default `RELAYER_MAX_IN_FLIGHT=8`, at most 5 new general requests run at once (before: 7).
