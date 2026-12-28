@@ -52,6 +52,33 @@ export const Members = () => (
 
 `threshold` is in base units and must be at least 1; `maxAgeSlots` must be at least 9,000 slots, about half an hour. Smaller values could single a user out, so both sides refuse them. Ask for a day (432,000 slots) or more if you can: taking a snapshot is public, and members who need a new one for every visit are easier to recognise. The balance can then be that old. Your server must check the same claim. The button also takes `sessionSlots`, `path` and `timeoutMs`; all are passed to `requestLogin` from `@ghostlink/sdk`, described in [identity handoff](../../docs/IDENTITY-HANDOFF.md).
 
+## Ask for a budget
+
+`<ApprovePocket>` opens the same window and asks the user to let your server's key trade from a **pocket**, an account on chain with spending rules:
+
+```tsx
+import { ApprovePocket } from "@ghostlink/react";
+import { LOCALNET_DEPLOYMENT, type Policy } from "@ghostlink/common";
+import type { HandoffPocketBody } from "@ghostlink/sdk";
+
+declare const policy: Policy;                                                // the rules you propose
+declare const openOnServer: (approval: HandoffPocketBody) => Promise<void>;  // your server verifies it and opens the pocket
+
+/** `sessionKey` is the public half of a key your server made. Fetch it before you show the button. */
+export const Budget = ({ sessionKey }: { sessionKey: Uint8Array }) => (
+  <ApprovePocket
+    identityOrigin="https://id.example.com"
+    deployment={LOCALNET_DEPLOYMENT}
+    sessionKey={sessionKey}
+    sessionSlots={216_000n}
+    policy={policy}
+    onApproved={(pocket) => openOnServer(pocket.toBody())}
+  />
+);
+```
+
+The user chooses where the money can be withdrawn to and may lower the daily limit. Nothing is on chain when `onApproved` runs: your server checks the approval and opens the pocket, as the [budget guide](../../docs/guides/bot-budget.md) shows. Never make the key in the page, and never send its private half there. Trades inside the rules can still lose money.
+
 ## Building an identity app
 
 Only an app that holds the user's identity itself needs the rest of this package: a provider that owns one GhostLink client and session, a hook, and the same button with `onLogin`. **Do not do this on an ordinary site.** Whoever controls the page that holds the identity can sign in as the user on every site, for good.
@@ -102,6 +129,8 @@ function Status() {
 
 `<ContinueWithGhostLink identityOrigin onSignIn claim? sessionSlots? path? timeoutMs? label? busyLabel? className? style? />` asks an identity app for a login, as above. No provider is needed.
 
+`<ApprovePocket identityOrigin deployment sessionKey sessionSlots policy onApproved currentSlot? path? timeoutMs? label? busyLabel? className? style? />` asks an identity app for a pocket, as above. The default label is "Approve a budget". It behaves like the sign-in button: one request at a time, failures below the button, and it cancels when it leaves the page.
+
 `<ContinueWithGhostLink onLogin={flow} label? busyLabel? className? style? />` runs your flow through the provider, shows `busyLabel` (default "Proving…") while it runs, and shows any failure below itself.
 
 `<GhostLinkProvider config={...}>` creates the client from `config` on first use. It reads `config` once: to change it, remount the provider with a new React `key`.
@@ -122,7 +151,7 @@ The session, including its signing key, lives only in React state. Do not persis
 
 ## Next.js App Router and module format
 
-The built entry starts with `"use client"`, so every export is a client component and you can import the package from a server component without a wrapper file. Props that cross from a server component to a client component must be serializable, though: `config` with a `prover`, `onSignIn` and `onLogin` hold functions. Render `<GhostLinkProvider>` and `<ContinueWithGhostLink>` from a client component of your own when you pass them, which is the usual case. Nothing runs at import time, and the client is created on first use in the browser.
+The built entry starts with `"use client"`, so every export is a client component and you can import the package from a server component without a wrapper file. Props that cross from a server component to a client component must be serializable, though: `config` with a `prover`, `onSignIn`, `onApproved` and `onLogin` hold functions. Render `<GhostLinkProvider>`, `<ContinueWithGhostLink>` and `<ApprovePocket>` from a client component of your own when you pass them, which is the usual case. Nothing runs at import time, and the client is created on first use in the browser.
 
 The identity-app example proves with `createWorkerProver` from [`@ghostlink/prover-wasm`](../prover-wasm/README.md), which runs in a Web Worker so the page stays responsive while a proof runs.
 

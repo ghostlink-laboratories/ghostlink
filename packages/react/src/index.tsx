@@ -4,7 +4,8 @@
  * <GhostLinkProvider>, reads state through useGhostLink(), and drops
  * <ContinueWithGhostLink> next to its old connect button. A site that signs
  * users in through a separate identity app (the handoff,
- * docs/IDENTITY-HANDOFF.md) needs only the button, with `identityOrigin`.
+ * docs/IDENTITY-HANDOFF.md) needs only the button, with `identityOrigin`,
+ * and <ApprovePocket> to ask for a pocket the same way.
  */
 import {
   createContext,
@@ -20,10 +21,13 @@ import {
 import {
   GhostLink,
   requestLogin,
+  requestPocket,
   type GhostLinkConfig,
   type GhostLinkSession,
   type HandoffLogin,
+  type HandoffPocket,
   type RequestLoginOptions,
+  type RequestPocketOptions,
 } from "@ghostlink/sdk";
 
 /** The app's login flow: gather witness data, prove, send the proof to its backend. */
@@ -166,49 +170,44 @@ export interface ContinueWithGhostLinkHandoffProps extends ButtonProps, Omit<Req
 
 export type ContinueWithGhostLinkProps = ContinueWithGhostLinkFlowProps | ContinueWithGhostLinkHandoffProps;
 
-export function ContinueWithGhostLink(props: ContinueWithGhostLinkProps) {
-  const { label = "Continue with GhostLink", className, style } = props;
-  const handoff = typeof props.identityOrigin === "string";
-  const busyLabel = props.busyLabel ?? (handoff ? "Waiting for approval…" : "Proving…");
-  // Read unconditionally (hooks keep their order); only the in-page flow needs a provider.
-  const context = useContext(Ctx);
-  if (!handoff && !context) {
-    throw new Error("useGhostLink and <ContinueWithGhostLink> must be rendered inside <GhostLinkProvider>");
-  }
-  const [busy, setBusy] = useState(false);
+/** Runs a handoff that ends when the button leaves the page. */
+type Handoff = <T>(ask: (signal: AbortSignal) => Promise<T>) => Promise<T>;
 
+/** One run of `task` at a time, started inside the click before anything awaits, so that a popup it opens is allowed. */
+function useTask(task: (handoff: Handoff) => Promise<unknown>) {
+  const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   // The handoff in progress. Leaving the page that asked for it cancels it:
   // the identity app is told, and no approval arrives for a button that is gone.
-  const handoffRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => handoffRequest.current?.abort(), []);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
 
-  const click = useCallback(async () => {
+  const click = async () => {
     if (busy) return;
     setBusy(true);
     setFailure(null);
     const request = new AbortController();
     try {
-      if (props.identityOrigin !== undefined) {
-        // Called before anything awaits, so the popup opens inside this click's user gesture.
-        const { onSignIn, label: _l, busyLabel: _b, className: _c, style: _s, onLogin: _o, ...options } = props;
-        handoffRequest.current = request;
-        const approved = await requestLogin({ ...options, signal: request.signal });
-        handoffRequest.current = null;
-        await onSignIn(approved);
-      } else {
-        await context!.login(props.onLogin);
-      }
+      await task(async (ask) => {
+        pending.current = request;
+        const answer = await ask(request.signal);
+        pending.current = null;
+        return answer;
+      });
     } catch (e) {
       if (request.signal.aborted) return;
-      // A refused wallet, a closed sign-in window or a failed proof is the
+      // A refused wallet, a closed window or a failed proof is the
       // user's to see, not an unhandled rejection in the console.
       setFailure(message(e));
     } finally {
       setBusy(false);
     }
-  }, [busy, context, props]);
+  };
+  return { busy, failure, click };
+}
 
+/** The button both components show, with how the last run failed below it. */
+function taskButton({ busy, failure, click }: ReturnType<typeof useTask>, { label, busyLabel, className, style }: ButtonProps) {
   return (
     <>
       {/* aria-disabled, not disabled: a disabled button drops keyboard focus
@@ -230,4 +229,47 @@ export function ContinueWithGhostLink(props: ContinueWithGhostLinkProps) {
       )}
     </>
   );
+}
+
+export function ContinueWithGhostLink(props: ContinueWithGhostLinkProps) {
+  const { label = "Continue with GhostLink", className, style } = props;
+  const handoff = typeof props.identityOrigin === "string";
+  const busyLabel = props.busyLabel ?? (handoff ? "Waiting for approval…" : "Proving…");
+  // Read unconditionally (hooks keep their order); only the in-page flow needs a provider.
+  const context = useContext(Ctx);
+  if (!handoff && !context) {
+    throw new Error("useGhostLink and <ContinueWithGhostLink> must be rendered inside <GhostLinkProvider>");
+  }
+  const run = useTask(async (inWindow) => {
+    if (props.identityOrigin !== undefined) {
+      const { onSignIn, label: _l, busyLabel: _b, className: _c, style: _s, onLogin: _o, ...options } = props;
+      await onSignIn(await inWindow((signal) => requestLogin({ ...options, signal })));
+    } else {
+      await context!.login(props.onLogin);
+    }
+  });
+  return taskButton(run, { label, busyLabel, className, style });
+}
+
+/**
+ * The site asks a separate identity app, in a popup, whether `sessionKey`
+ * may trade from a pocket under `policy` (`requestPocket`). No provider is
+ * needed. Get the public key from your server before you show the button:
+ * the popup has to open inside the click.
+ */
+export interface ApprovePocketProps extends ButtonProps, Omit<RequestPocketOptions, "window" | "signal"> {
+  /**
+   * Called with the approved pocket, which does not exist on chain yet when
+   * it is new. Send `pocket.toBody()` to your backend, which verifies it and
+   * opens the pocket; a rejection is shown below the button.
+   */
+  onApproved: (pocket: HandoffPocket) => void | Promise<void>;
+}
+
+export function ApprovePocket(props: ApprovePocketProps) {
+  const { onApproved, label = "Approve a budget", busyLabel = "Waiting for approval…", className, style, ...options } = props;
+  const run = useTask(async (inWindow) => {
+    await onApproved(await inWindow((signal) => requestPocket({ ...options, signal })));
+  });
+  return taskButton(run, { label, busyLabel, className, style });
 }

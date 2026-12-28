@@ -6,8 +6,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
-import { GhostLink, HandoffError, requestLogin, type GhostLinkSession, type HandoffLogin } from "@ghostlink/sdk";
-import { ContinueWithGhostLink, GhostLinkProvider, useGhostLink, type GhostLinkContextValue } from "../src/index.js";
+import { GhostLink, HandoffError, requestLogin, requestPocket, type GhostLinkSession, type HandoffLogin, type HandoffPocket } from "@ghostlink/sdk";
+import { ApprovePocket, ContinueWithGhostLink, GhostLinkProvider, useGhostLink, type GhostLinkContextValue } from "../src/index.js";
 
 const hooks = vi.hoisted(() => ({ slots: [] as unknown[], index: 0, context: null as unknown, unmount: [] as (() => void)[] }));
 vi.mock("react", async (importOriginal) => {
@@ -40,6 +40,7 @@ vi.mock("react", async (importOriginal) => {
 vi.mock("@ghostlink/sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@ghostlink/sdk")>()),
   requestLogin: vi.fn(),
+  requestPocket: vi.fn(),
 }));
 
 function render<P>(component: (props: P) => unknown, props: P): ReactElement<Record<string, any>> {
@@ -57,6 +58,7 @@ beforeEach(() => {
   hooks.context = null;
   vi.restoreAllMocks();
   vi.mocked(requestLogin).mockReset();
+  vi.mocked(requestPocket).mockReset();
 });
 
 describe("GhostLinkProvider", () => {
@@ -206,6 +208,52 @@ describe("ContinueWithGhostLink with an identity app (handoff)", () => {
     const props = { identityOrigin: "https://id.example", onSignIn: async () => { throw new Error("backend refused: wrong_domain"); } };
     await children(props)[0]!.props.onClick();
     expect(children(props)[1]!.props).toMatchObject({ role: "alert", children: "backend refused: wrong_domain" });
+  });
+});
+
+describe("ApprovePocket", () => {
+  const props = (over: Record<string, unknown> = {}) => ({ identityOrigin: "https://id.example", deployment: { cluster: "localnet" }, sessionKey: new Uint8Array(32).fill(2), sessionSlots: 9_000n,
+    policy: { dailyCapUsdE6: 5n }, onApproved: vi.fn(async () => undefined), ...over });
+  const children = (given: Record<string, unknown>) => render(ApprovePocket, given as never).props.children as ReactElement<Record<string, any>>[];
+
+  it("needs no provider, opens the window inside the click and hands the approved pocket to the site", async () => {
+    const pocket = { pocket: "P" } as unknown as HandoffPocket;
+    let answer!: (p: HandoffPocket) => void;
+    vi.mocked(requestPocket).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const given = props({ label: "Give the bot a budget", className: "wide" }), { onApproved, label: _l, className: _c, ...options } = given as ReturnType<typeof props> & Record<string, unknown>;
+    const [button] = children(given);
+    expect(button!.props).toMatchObject({ children: "Give the bot a budget", className: "wide", "aria-busy": false });
+    const clicked = button!.props.onClick();
+    // Synchronously, before the click handler first awaits: popup blockers allow only that.
+    expect(vi.mocked(requestPocket).mock.calls).toEqual([[{ ...options, signal: expect.any(AbortSignal) }]]);
+    expect(children(given)[0]!.props).toMatchObject({ "aria-busy": true, "aria-disabled": true, children: "Waiting for approval…" });
+    await children(given)[0]!.props.onClick();
+    expect(requestPocket).toHaveBeenCalledTimes(1);
+    answer(pocket);
+    await clicked;
+    expect(onApproved.mock.calls).toEqual([[pocket]]);
+    expect(children(given)[0]!.props).toMatchObject({ "aria-busy": false });
+    expect(children(props())[0]!.props.children).toBe("Approve a budget");
+  });
+
+  it("shows a refusal or the server's own failure, and nothing after the page has gone", async () => {
+    const declined = props();
+    vi.mocked(requestPocket).mockRejectedValueOnce(new HandoffError("refused", "you declined"));
+    await children(declined)[0]!.props.onClick();
+    expect(children(declined)[1]!.props).toMatchObject({ role: "alert", children: "you declined" });
+    expect(declined.onApproved).not.toHaveBeenCalled();
+
+    vi.mocked(requestPocket).mockResolvedValueOnce({} as HandoffPocket);
+    const failing = props({ onApproved: async () => { throw new Error("the pocket was not opened"); } });
+    await children(failing)[0]!.props.onClick();
+    expect(children(failing)[1]!.props).toMatchObject({ role: "alert", children: "the pocket was not opened" });
+
+    vi.mocked(requestPocket).mockImplementationOnce(({ signal }) => new Promise((_resolve, reject) => { signal!.addEventListener("abort", () => reject(new HandoffError("aborted", "cancelled"))); }));
+    const gone = props(), clicked = children(gone)[0]!.props.onClick();
+    for (const cleanup of hooks.unmount) cleanup();
+    await clicked;
+    expect(gone.onApproved).not.toHaveBeenCalled();
+    expect(children(gone)[1]).toBeFalsy();
   });
 });
 
