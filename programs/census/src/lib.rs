@@ -80,9 +80,10 @@ pub mod ghostlink_census {
     ///   the token programs with `owner == wallet`; mint and amount are
     ///   read from its bytes.
     /// - Native SOL: `holding` is the wallet account itself, owned by the
-    ///   system program; the amount is its lamports and the mint is
-    ///   recorded as the wSOL mint. Lamports held by a program's account
-    ///   (a vault, a stake or token account) are not a wallet's balance.
+    ///   system program and without data; the amount is its lamports and
+    ///   the mint is recorded as the wSOL mint. Lamports held by a
+    ///   program's account (a vault, a stake or token account) or by a
+    ///   nonce account are not a wallet's balance.
     pub fn snapshot(ctx: Context<Snapshot>, max_fee_lamports: u64) -> Result<()> {
         // A program calling in could lend the balance and take it back
         // around this instruction; so could another instruction in the
@@ -116,7 +117,7 @@ pub mod ghostlink_census {
         // snapshot is recorded with what it holds afterwards.
         let (mint, amount) = if holding.key() == wallet {
             require!(
-                holding.owner == &system_program::ID,
+                holding.owner == &system_program::ID && holding.data_is_empty(),
                 CensusError::NotASystemWallet
             );
             (NATIVE_MINT, holding.lamports())
@@ -373,7 +374,7 @@ pub enum CensusError {
     NotAuthority,
     #[msg("fee vault holds less than requested above its rent-exempt minimum")]
     InsufficientFees,
-    #[msg("a native SOL snapshot needs a wallet owned by the system program")]
+    #[msg("a native SOL snapshot needs a plain wallet: owned by the system program, without data")]
     NotASystemWallet,
     #[msg("a transaction may hold at most eight snapshots")]
     TooManySnapshots,

@@ -352,6 +352,13 @@ fn a_native_snapshot_needs_a_wallet_the_system_program_owns() {
     assert_custom(&snapshot_native(&mut h, &vault).unwrap_err(), 6009, "NotASystemWallet");
     let census_vault = census_fee_vault_pda();
     assert_custom(&snapshot_native(&mut h, &census_vault).unwrap_err(), 6009, "NotASystemWallet");
+
+    // A nonce account belongs to the system program too, but its lamports
+    // are its authority's to withdraw. It is told apart by its data.
+    let nonce_account = Pubkey::new_unique();
+    h.svm.set_account(nonce_account, solana_account::Account { lamports: 5_000_000, data: vec![1; 80],
+        owner: pk(SYSTEM_ID), executable: false, rent_epoch: 0 }).unwrap();
+    assert_custom(&snapshot_native(&mut h, &nonce_account).unwrap_err(), 6009, "NotASystemWallet");
     assert_eq!(Ring::read(&h, &tree).next_index, 0, "nothing was recorded");
 
     let wallet = funded_keypair(&mut h);
