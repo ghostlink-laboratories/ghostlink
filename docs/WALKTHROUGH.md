@@ -30,7 +30,7 @@ A new identity has no funded pocket or active session. Adding an application ori
 
 <img src="media/screenshots/03-pocket-controls.jpg" alt="Devnet pocket controls with recovery home, Create pocket button, test-token pair, amount and disabled quote button before creation" width="900">
 
-1. **Create a pocket.** Review the app, recovery home, session and limits. The owner produces the required proof locally and the service submits the opening operation.
+1. **Create a pocket.** Review the app, recovery home, session and limits. A pocket is public: its record shows your ID at that app next to the home address, so anyone can connect the two. Use a fresh home address that you use for nothing else, and keep its key. The owner produces the required proof locally and the service submits the opening operation.
 2. **Fund it with test assets.** The demonstration offers test-token funding subject to its faucet limits. A normal integration needs an independently checked, wallet-approved deposit.
 3. **Choose a supported pair and amount.** The demo uses `tUSDC` and `tSOL`, which have no monetary value. `tSOL` is a test token, not native SOL.
 4. **Review the quote.** The service must have usable price data and sufficient inventory. The operation has exact amounts and limits.

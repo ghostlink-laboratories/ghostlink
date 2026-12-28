@@ -30,10 +30,10 @@ Every message is a structured-clone object with `protocol: "ghostlink-handoff"`,
 | Type | Direction | Fields besides protocol, version, type | `targetOrigin` | Receiver acts on it only if |
 | --- | --- | --- | --- | --- |
 | `ready` | identity app → opener | none | `"*"` (carries nothing; the opener already knows it opened the window) | `event.source` is the popup this request opened and `event.origin === identityOrigin`. Another `version` ends the request as `unsupported_version`. Resent up to 5 times (popup reloads), always the same request. |
-| `login-request` | site → popup | `id`: 64 hex (32 random bytes). `request.sessionKeyHex`: 64 hex, an Ed25519 public key that is not small-order. `request.sessionSlots`: decimal, 1 to 216000. `request.claim?`: `{ mint: base58 32-byte address, threshold: decimal u64, maxAgeSlots: decimal u64 }` | `identityOrigin` | `event.source === window.opener`; `event.origin` passes the origin rules and differs from the identity app's own; every field is well-formed; it is the first such request this page received. Anything else is ignored. |
+| `login-request` | site → popup | `id`: 64 hex (32 random bytes). `request.sessionKeyHex`: 64 hex, an Ed25519 public key that is not small-order. `request.sessionSlots`: decimal, 1 to 216000. `request.claim?`: `{ mint: base58 32-byte address, threshold: decimal u64, at least 1, maxAgeSlots: decimal u64, at least 9000 }` | `identityOrigin` | `event.source === window.opener`; `event.origin` passes the origin rules and differs from the identity app's own; every field is well-formed; it is the first such request this page received. Anything else is ignored, except that a well-formed request whose claim is below those minimums is answered with `request_refused` and shown to the user as refused. |
 | `login-result` | identity app → opener | `id`; `result.proof`: Groth16 proof JSON (`pi_a`, `pi_b`, `pi_c` decimal strings, `protocol: "groth16"`, `curve: "bn128"`); `result.publicSignals`: 12 canonical decimal field elements; `result.expirySlot`: decimal u64 | the requesting origin | `event.source` is the popup, `event.origin === identityOrigin`, `id` matches, the request was sent. Then the binding checks below: a correlated answer that fails them ends the request as `invalid_response`. |
 | `login-refused` | identity app → opener | `id` | the requesting origin | as for `login-result`; ends the request as `refused` |
-| `login-error` | identity app → opener | `id`; `code`: 1–40 of `[a-z_]` (`not_registered`, `pending`, `claim_unmet`, `unavailable`, `internal` from the reference app); `message`: at most 300 characters for the user | the requesting origin | as for `login-result`; ends the request as `failed` with `identityCode` |
+| `login-error` | identity app → opener | `id`; `code`: 1–40 of `[a-z_]`; the SDK sends only `not_completed`, `unavailable` or `request_refused`. `message`: at most 300 characters; the SDK sends one fixed sentence per code | the requesting origin | as for `login-result`; ends the request as `failed` with `identityCode` |
 
 The site's binding checks on a result, before it reports success: `domain_hash` equals `domainHash(location.origin)`; `session_commitment` equals `Poseidon(sessionKey, expirySlot)` for the key this request sent; `home_hash` is the hash of the zero home (a login must not bind the wallet); `authorization_context` is 0 (a login, not a pocket authorization); and the holdings claim is present with the requested mint and at least the requested threshold when one was asked for, and absent otherwise. The identity app runs the same checks before it posts (`request.approve` throws instead of sending). The Groth16 proof itself is verified only by the backend, which has the verifying key and trusted roots.
 
@@ -56,14 +56,36 @@ plus whatever the site adds, such as the `challengeId` naming its nonce.
 | `popup_blocked` | `window.open` returned null. Call `requestLogin` directly in a click handler. |
 | `closed` | The popup was closed before an answer arrived (checked every 400 ms, with a 300 ms grace for an answer already in flight). |
 | `refused` | The user declined. |
-| `failed` | The identity app could not complete the login; `identityCode` and `message` say why. |
+| `failed` | The identity app did not complete the login. `identityCode` is one of the [three codes below](#what-a-site-learns-from-a-failure); `message` is its fixed sentence. |
 | `timeout` | No answer within `timeoutMs` (default five minutes). The popup is closed. |
 | `aborted` | The caller's `AbortSignal` fired. The popup is closed. |
 | `unsupported_version` | The identity app announced another protocol version. |
 | `invalid_response` | A correlated answer was not a login for this origin, this key and this claim. |
-| `invalid_request` | The options were refused before anything was opened. |
+| `invalid_request` | The options were refused before anything was opened, for example a claim with `threshold` 0 or `maxAgeSlots` below 9,000. |
 
 After any outcome the listener is removed, so duplicate and late messages are never processed.
+
+### What a site learns from a failure
+
+The user reads the real reason in the identity app. The site gets one of three codes, each with one fixed sentence (`HANDOFF_FAILURE_TEXT`):
+
+| `identityCode` | Sentence | Covers |
+| --- | --- | --- |
+| `not_completed` | "The sign-in was not completed. The sign-in window told you why." | Everything about the user: no registration, a snapshot that is missing or too low, a wrong wallet, an unexpected error. The site cannot tell them apart. |
+| `unavailable` | "The sign-in service is not available right now. Please try again later." | A service that did not answer. It says nothing about the user. |
+| `request_refused` | "The sign-in service does not accept this request: a token gate needs a threshold above zero and a snapshot age of at least 9000 slots." | The request itself, before anyone was asked. |
+
+`request.fail(code)` takes one of these codes and nothing else, so an error text, which can contain the wallet's address or a service address, has no way to the site. The reference app sends a code only when the user gives up, and says on screen what the site was told.
+
+## What a balance check tells the site
+
+With a `claim`, the site learns that the user held at least the threshold in a snapshot no older than the window it asked for. It does not receive the wallet, the balance or which snapshot. But snapshots are public: who took one, of which token, how much and when. The user is hidden only among the wallets that took a recent enough snapshot above the threshold, not among everyone registered. If that is a handful of wallets, the site may be able to tell which one it is.
+
+Two rules on both sides stop a request from making that crowd arbitrarily small or meaningless: `threshold` is at least 1, and `maxAgeSlots` is at least `HANDOFF_MIN_CLAIM_AGE_SLOTS`, 9,000 slots or about half an hour. They do not make a small crowd large. The consent screen must say this for every request with a claim, in plain words, and show the amount in whole tokens when the mint's decimals are known.
+
+## What a pocket tells everyone
+
+If the user later opens a pocket at the site, its on-chain record shows the user's ID at that site next to the home address its funds return to. Anyone can read it, the site included, and pockets with the same home can be grouped. The consent screen says so, and recommends a home address used for nothing else.
 
 ## Origin rules
 
@@ -87,9 +109,13 @@ The site generates the Ed25519 session key pair in its own page (`softwareSessio
 Identity app:
 
 - Serve it on a dedicated origin that hosts nothing else, over https.
-- Send `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY` on every response (the reference app does, in `next.config.mjs`). The consent screen must never render inside another page.
+- Send `Content-Security-Policy` with `frame-ancestors 'none'`, and `X-Frame-Options: DENY`, on every response (the reference app does). The consent screen must never render inside another page.
 - Do not send `Cross-Origin-Opener-Policy: same-origin` or `same-origin-allow-popups`; the reference app sends `unsafe-none`. Either of the others severs `window.opener`: the app could not learn who is asking, and the site would see the window as closed at once.
-- Pin the proving artifacts (`LOGIN_*_SHA256`); add a full Content Security Policy (script nonces, `connect-src` for the indexer, relayer and RPC, `worker-src 'self' blob:`) for production. The reference app sets only `frame-ancestors`.
+- Pin the proving artifacts (`LOGIN_*_SHA256`).
+- Send a full Content Security Policy, so that injected markup can neither run code nor send the identity anywhere. The reference app does, for every request (`proxy.ts`): scripts only with that response's nonce, `connect-src` limited to the configured indexer, relayer, RPC and artifact hosts, `worker-src 'self' blob:` for the prover, and nothing else.
+- Set `IDENTITY_DOMAIN` once and keep it. The wallet signs a text naming that host, so another host derives another identity, and a wallet registers only once. The reference app refuses to run without it on a public cluster.
+- Offer a passkey before the user registers, and say what losing it means: it becomes part of the identity for good, and it belongs to the host the app is served from. It cannot be added to an identity that is already registered.
+- Use https for every service address. The SDK and the reference app accept `http://` on this machine only.
 
 Site:
 
@@ -110,13 +136,19 @@ The site, in a click handler:
 import { requestLogin, HandoffError } from "@ghostlink/sdk";
 import { hexToBytes } from "@ghostlink/common";
 
+/** Posts to your server. A refusal throws, so nobody looks signed in when the server said no. */
+async function post(path: string, body: unknown): Promise<Record<string, string>> {
+  const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!response.ok) throw new Error(`sign-in refused (${response.status})`);
+  return response.json();
+}
+
 async function continueWithGhostLink(): Promise<void> {
   try {
     // Opens the popup synchronously; resolves once the user approves.
     const login = await requestLogin({ identityOrigin: "https://id.example.com" });
-    const { challengeId, nonce } = await (await fetch("/api/nonce", { method: "POST" })).json() as { challengeId: string; nonce: string };
-    const body = { challengeId, ...await login.signChallenge(hexToBytes(nonce)) };
-    await fetch("/api/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const { challengeId, nonce } = await post("/api/nonce", {});
+    await post("/api/verify", { challengeId, ...await login.signChallenge(hexToBytes(nonce!)) });
   } catch (error) {
     if (error instanceof HandoffError && error.code === "popup_blocked") { /* ask the user to allow pop-ups */ }
     throw error;
@@ -160,18 +192,24 @@ declare const identityClient: GhostLink;        // GhostLink.init({ ..., chain, 
 declare const unlockedIdentity: DerivedIdentity; // deriveIdentity(...) after the user connected their wallet
 declare const walletKey: Uint8Array;
 declare function showConsent(origin: string, request: HandoffLoginRequest): Promise<boolean>;
+declare function showProblem(error: unknown): Promise<void>; // the user reads the reason here; resolves when they give up
 
 listenForHandoffRequest({
   async onRequest(request) {
     // request.origin is MessageEvent.origin of a message from window.opener: show it, prove for it.
     if (!await showConsent(request.origin, request)) return request.refuse();
-    const witness = await identityClient.witness({ identity: unlockedIdentity, wallet: walletKey, mint: request.claim?.mint });
-    const currentSlot = await identityClient.currentSlot();
-    const authorization = await identityClient.forOrigin(request.origin).authorizeLogin({
-      identity: unlockedIdentity, witness, claim: request.claim, currentSlot,
-      session: request.session, expirySlot: currentSlot + (request.sessionSlots < 9_000n ? request.sessionSlots : 9_000n),
-    });
-    request.approve({ proof: authorization.proof, expirySlot: authorization.expirySlot }); // posts to request.origin only
+    try {
+      const witness = await identityClient.witness({ identity: unlockedIdentity, wallet: walletKey, mint: request.claim?.mint });
+      const currentSlot = await identityClient.currentSlot();
+      const authorization = await identityClient.forOrigin(request.origin).authorizeLogin({
+        identity: unlockedIdentity, witness, claim: request.claim, currentSlot,
+        session: request.session, expirySlot: currentSlot + (request.sessionSlots < 9_000n ? request.sessionSlots : 9_000n),
+      });
+      request.approve({ proof: authorization.proof, expirySlot: authorization.expirySlot }); // posts to request.origin only
+    } catch (error) {
+      await showProblem(error);
+      request.fail("not_completed"); // one fixed sentence; the error itself stays in this window
+    }
   },
 });
 ```
@@ -182,7 +220,7 @@ The claims, and why each holds given the browser's guarantees (`MessageEvent.ori
 
 1. **A page cannot obtain a proof for another site's origin.** The identity app proves only for `event.origin` of an accepted request, which the browser sets to the sending page's real origin; no request field is consulted. A page at `evil.example` that opens the identity app gets a consent screen and, at most, a proof bound to `domainHash("https://evil.example")`, which every other site's `verifyLogin` refuses (`wrong_domain`).
 2. **A third party cannot inject a request or read an answer.** Requests count only from `window.opener`, so another tab, a frame or a window that found the popup's name cannot inject one; the popup's name contains 64 random bits and only the opener holds its reference. Answers go to the opener with `targetOrigin` = the requesting origin, so if the opener navigated elsewhere the answer is dropped. The site accepts answers only from the popup object it opened at `identityOrigin`, matching its random request ID, so another window cannot forge a refusal or a result.
-3. **Nothing secret leaves the identity origin.** The only data sent to the site is a Groth16 proof, its 12 public signals (which never include the wallet address: the home is the zero home and the identity commitment is not a signal) and an expiry slot. The SDK test suite and the local end-to-end check search every message the site receives for the secret, the commitment and the wallet address.
+3. **Nothing secret leaves the identity origin.** On success the only data sent to the site is a Groth16 proof, its 12 public signals (which never include the wallet address: the home is the zero home and the identity commitment is not a signal) and an expiry slot. On failure it is one of three codes with its fixed sentence. The SDK test suite and the local end-to-end check search every message the site receives for the secret, the commitment and the wallet address.
 4. **A captured answer is not a login.** The proof binds the site's session public key and expiry. The backend accepts it only together with a fresh signature by that key over a nonce it issued and consumes once. The private key never leaves the site's page.
 5. **Consent cannot be clicked through blindly.** The identity app refuses to be framed (`frame-ancestors 'none'`, `X-Frame-Options: DENY`), and its Approve button arms only after the request has been visible for a second in a focused window, so a page that opens the popup under the user's pointer cannot turn a click meant for itself into an approval.
 6. **Replays and duplicates are inert.** The identity app accepts one request per page load and answers it once. The site removes its listener after the first outcome; the backend consumes nonces atomically.
@@ -191,11 +229,13 @@ The claims, and why each holds given the browser's guarantees (`MessageEvent.ori
 
 - **A malicious or compromised identity app.** It holds the secret: it can sign the user in anywhere, link every site's ID and show any consent text. Users trust the identity origin's operator and its hosting completely. Pinned proving artifacts protect the witness generator, not the app's own code.
 - **A lookalike identity app.** A site can open a page on another origin that looks like the identity app and ask the wallet to sign the identity message, phishing the secret. The popup's address bar, and wallets that display the Sign-In-With-Solana domain, are the defences; wallet warnings vary and are not a hard block, and a device-held second factor ([factor.ts](../packages/sdk/src/factor.ts)) makes a phished signature alone insufficient. The opener can also navigate the popup it opened to such a page mid-flow; the same defences apply.
+- **A small crowd.** A balance check hides the user only among wallets with a recent public snapshot above the threshold: see [what a balance check tells the site](#what-a-balance-check-tells-the-site).
+- **A pocket's public record.** It joins the user's ID at a site to a home address: see [what a pocket tells everyone](#what-a-pocket-tells-everyone).
 - **A compromised site.** Script running on the site (for example through XSS) can run the handoff and sign the user in to that site, and only that site. Proofs for other sites remain unobtainable.
 - **Login CSRF.** Anyone with an identity can obtain a valid proof for a site and try to sign a victim's browser in to the attacker's account. The starter checks the `Origin` header of its nonce and verify routes and uses `SameSite=Lax` cookies; every site should.
 - **Clickjacking of the site's own button** is the site's concern; the starter refuses framing too.
-- **Correlation by the infrastructure.** The identity app's server sees page loads, and the request for `/handoff` usually carries the site's origin in `Referer` (the site's referrer policy decides; `window.open` cannot drop it without also dropping the opener). The indexer learns the wallet and mint when the witness is fetched (`client.witness`; `localWitness` avoids it for the registry path). The relayer sees registrations and snapshots. None of them see which site a proof was for unless they also see the request.
-- **Session length.** The identity app caps the session (`HANDOFF_MAX_SESSION_SLOTS`, default 9000 slots, about an hour), and the backend caps it again (`maxSessionSlots`); the site's own cookie should not outlive it (the starter's does not).
+- **Correlation by the infrastructure.** The identity app's server sees page loads, and the request for `/handoff` usually carries the site's origin in `Referer` (the site's referrer policy decides; `window.open` cannot drop it without also dropping the opener). The indexer learns the wallet and mint when the witness is fetched (`client.witness`; passing it paths from `localWitness` avoids that). The relayer sees registrations and snapshots. None of them see which site a proof was for unless they also see the request.
+- **Session length.** The identity app caps the session (`HANDOFF_MAX_SESSION_SLOTS`, default 9000 slots, about half an hour), and the backend caps it again (`maxSessionSlots`); the site's own cookie should not outlive it (the starter's does not).
 
 ## Versioning
 
