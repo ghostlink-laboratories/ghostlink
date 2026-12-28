@@ -10,17 +10,6 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - `scripts/deploy-programs.sh --priority-fee`. When a deployment stops halfway, the script now names the buffer account that holds the SOL, resumes from it on the next run, and prints the command that refunds it.
 - `scripts/selfhost.sh run` runs one service in the foreground for systemd, and `rotate-logs` limits the size of the logs. The self-hosting guide has a systemd unit that restarts services and starts them at boot.
 - What a deployment costs in SOL, and what running one costs, in the [deployment guide](docs/DEPLOYMENTS.md#what-it-costs).
-
-### Changed
-
-- **`mainnet-beta` is refused while the checkout holds development verifying keys.** `scripts/deployment.mjs` and the build and deploy scripts stop with a pointer to the [ceremony](docs/CEREMONY.md). Devnet and local deployments are not affected.
-- The example self-hosting configuration sets `SOLVER_MAX_SPREAD_BPS=0`: the solver never gives more value than it receives. Existing configurations are not changed; check yours.
-- Packages are published by a separate job that only sees the archives the build job recorded, and only from `main`. npm trusted publishing is supported ([releasing](RELEASING.md)).
-- The dependency audit runs every day and on lockfile changes, apart from the pull request checks.
-
-### Security
-
-- `scripts/selfhost.sh` no longer puts RPC URLs, webhook secrets or other settings on command lines, where other users of the machine could read them. If other people use your server, stop and start the services with this version and replace the RPC key and webhook secrets.
 - **The relayer keeps part of its budget for emergencies.** By default one tenth of the daily budget and 1,000 journal records can only be used by revoke, cancel and sweep, so new pockets can no longer use up what an owner needs. Set it with `RELAYER_OWNER_RESERVE_LAMPORTS`. `/ready` reports `ownerActionsOnly` when only those still fit. With the defaults, creating pockets now needs a payer balance of 0.25 SOL plus the cost, up from 0.05 SOL.
 - Rent for home token accounts that sweeps create has its own daily limit, `RELAYER_SWEEP_RENT_BUDGET_LAMPORTS` (default 0.1 SOL).
 - The solver settles and removes finished journal records after 24 hours, once they can no longer lead to a trade.
@@ -28,6 +17,10 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 
 ### Changed
 
+- **`mainnet-beta` is refused while the checkout holds development verifying keys.** `scripts/deployment.mjs` and the build and deploy scripts stop with a pointer to the [ceremony](docs/CEREMONY.md). Devnet and local deployments are not affected.
+- The example self-hosting configuration sets `SOLVER_MAX_SPREAD_BPS=0`: the solver never gives more value than it receives. Existing configurations are not changed; check yours.
+- Packages are published by a separate job that only sees the archives the build job recorded, and only from `main`. npm trusted publishing is supported ([releasing](RELEASING.md)).
+- The dependency audit runs every day and on lockfile changes, apart from the pull request checks.
 - **Sweeps** no longer pay to create a home account for an empty token account: such a source is refused, by name. The most token pairs in one sweep is 15, and a request that does not fit in one transaction is refused with the number that does.
 - **The solver no longer pays more than the input is worth by default.** The default spread in the taker's favour is now 0, and prices older than 90 seconds are refused.
 - Relayer packets that are proven never to have landed release their charge and reservation. Before, they stayed reserved for good.
@@ -43,6 +36,10 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - One very large account, or one false slot number from a provider, could make every RPC provider look faulty.
 - Requests that would never land could use up another wallet's relayer quota.
 - The relayer decrypted its whole journal on every probe and request.
+
+### Security
+
+- `scripts/selfhost.sh` no longer puts RPC URLs, webhook secrets or other settings on command lines, where other users of the machine could read them. If other people use your server, stop and start the services with this version and replace the RPC key and webhook secrets.
 
 ## 0.1.0 — 2026-11-10
 
