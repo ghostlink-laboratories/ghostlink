@@ -70,7 +70,7 @@ function account(state: OnChain): Uint8Array {
   return out;
 }
 
-let dir: string, slot: bigint, chain: OnChain | null, rpcUp: boolean;
+let dir: string, slot: bigint, slotSeconds: number, chain: OnChain | null, rpcUp: boolean;
 let relayed: Record<string, string>[], answer: (request: Record<string, string>) => Response;
 const receipt = (request: Record<string, string>, over: object = {}) => Response.json({ requestIdHex: request.requestIdHex, state: "confirmed",
   signature: "1".repeat(64), slot: 50, confirmationStatus: "confirmed", ...over });
@@ -83,6 +83,7 @@ const land = (request: Record<string, string>) => {
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "ghostlink-budget-"));
   slot = expirySlot - 100_000n;
+  slotSeconds = 0.2;
   chain = null;
   rpcUp = true;
   relayed = [];
@@ -99,7 +100,7 @@ beforeEach(() => {
     if (url === "https://rpc.test") {
       if (!rpcUp) return new Response("down", { status: 503 });
       const result: Record<string, unknown> = { getGenesisHash: toBase58(new Uint8Array(32).fill(7)), getSlot: Number(slot),
-        getRecentPerformanceSamples: [{ numSlots: 300, samplePeriodSecs: 60 }],
+        getRecentPerformanceSamples: [{ numSlots: 60 / slotSeconds, samplePeriodSecs: 60 }],
         getAccountInfo: { context: { slot: Number(slot) }, value: chain && { owner: LOCALNET_DEPLOYMENT.pocketProgram, lamports: 1, executable: false,
           rentEpoch: 0, data: [Buffer.from(account(chain)).toString("base64"), "base64"] } } };
       return Response.json({ jsonrpc: "2.0", id: body.id, result: result[body.method] });
@@ -351,6 +352,13 @@ describe("stopping and the page", () => {
     expect(await render(cookie)).toContain("this site does not hold its key");
   });
 
+  it("does not name a limit for one trade that the daily limit already rules out", async () => {
+    writeFileSync(join(dir, "policy.json"), JSON.stringify(policyToDto({ ...policy, dailyCapUsdE6: 20_000_000n })));
+    const page = await render(signIn());
+    expect(page).toContain("$20.00 in any 24 hours. One trade may use all of it.");
+    expect(page).not.toContain("$50.00");
+  });
+
   it("shows the proposal first, then what the chain says, with both ways to stop", async () => {
     const cookie = await askedFor();
     const before = await render(cookie);
@@ -358,6 +366,9 @@ describe("stopping and the page", () => {
     expect(before).toContain("$200.00 in any 24 hours, and at most $50.00 in one trade");
     expect(before).toContain("about 12 hours");
     expect(before).not.toContain("Forget the key");
+    slotSeconds = 0.4; // a slower chain makes the same session longer
+    expect(await render(cookie)).toContain("about 24 hours");
+    slotSeconds = 0.2;
     await post(openRoute, cookie, approval());
     const after = await render(cookie);
     expect(after).toContain("This site can trade from your pocket</strong> for about 6 hours");

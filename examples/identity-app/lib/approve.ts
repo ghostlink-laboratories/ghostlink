@@ -71,7 +71,7 @@ export function explainFailure(error: unknown): Failure {
   if (error instanceof IndexerRequestError && error.status === 404) {
     return error.path.startsWith("/census")
       ? userSide("There is no snapshot of this token for your wallet yet.", true)
-      : userSide("This wallet has no identity registered yet. Register one on this app's home page first.");
+      : userSide("No registration was found for this wallet. If you registered a moment ago, try again in a minute. If not, register on this app's home page first.");
   }
   if (/does not satisfy the holdings claim/.test(text)) {
     return userSide("Your latest snapshot of this token is too old or below what the site asks for.", true);

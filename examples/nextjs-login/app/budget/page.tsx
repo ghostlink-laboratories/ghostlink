@@ -31,7 +31,7 @@ export default async function BudgetPage() {
         <p>This site can trade for you from a separate account, called a pocket. You decide how much is in it. The rules below are enforced
           on chain, not by this site.</p>
         <Rules policy={budget.policy} />
-        <p>This site asks for a session of {about(slotsToDuration(budget.sessionSlots))}. After that it can do nothing until you approve again.</p>
+        <p>This site asks for a session of {about(slotsToDuration(budget.sessionSlots, now.slotMs))}. After that it can do nothing until you approve again.</p>
       </>}
       {now?.state === "ended" && <p>This site&apos;s session with your pocket is over. It cannot trade. Approve again to go on under the pocket&apos;s own rules.</p>}
       {now?.state === "lost" && <p>Your pocket has a session, but this site does not hold its key, so it cannot trade. End the session in your
@@ -69,7 +69,8 @@ function Rules({ policy }: { policy: NonNullable<Budget["pocket"]>["policy"] }) 
   const tokens = policy.allowedOutMints.length > 0 ? policy.allowedOutMints : policy.speculative ? null : policy.oracleFeeds.map((f) => f.mint);
   return (
     <ul>
-      <li>It can spend at most {dollars(policy.dailyCapUsdE6)} in any 24 hours, and at most {dollars(policy.bigActionThresholdUsdE6)} in one trade.</li>
+      <li>It can spend at most {dollars(policy.dailyCapUsdE6)} in any 24 hours{policy.bigActionThresholdUsdE6 < policy.dailyCapUsdE6
+        ? `, and at most ${dollars(policy.bigActionThresholdUsdE6)} in one trade.` : ". One trade may use all of it."}</li>
       <li>Where both tokens have a published price, a trade may give up to {policy.maxSlippageBps / 100}% less than that price.</li>
       {policy.speculative && <li>It may also buy tokens nobody publishes a price for, up to {dollars(policy.speculative.dailyBuyCapUsdE6)} a day
         and {dollars(policy.speculative.maxCostExposureUsdE6)} in all. Such tokens can become worth nothing.</li>}

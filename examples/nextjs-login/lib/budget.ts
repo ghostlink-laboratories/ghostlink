@@ -28,6 +28,8 @@ const OPEN_TIMEOUT_MS = 45_000;
 export interface Budget {
   /** `none`: no pocket yet. `ended`: its session was ended or ran out. `lost`: a session runs, with a key this server does not hold. */
   state: "none" | "ended" | "lost" | "open";
+  /** How long a slot takes on this chain right now, in milliseconds, to say session lengths in hours. */
+  slotMs: number;
   /** The pocket's address. The rest is what the chain says about it, once it exists. */
   address: string;
   pocket?: { home: string; policy: Policy; sessionKey: Uint8Array; sessionExpirySlot: bigint; endsInMs: number };
@@ -64,12 +66,12 @@ const pocketAddress = (client: GhostLink, appId: string): Uint8Array =>
 const liveKey = (state: PocketState): Uint8Array => state.sessionKey.slice(0, 32);
 
 async function describe(client: GhostLink, keys: BudgetKeys, appId: string, state: PocketState | null): Promise<Budget> {
-  const address = toBase58(pocketAddress(client, appId));
-  if (!state) return { state: "none", address };
+  const address = toBase58(pocketAddress(client, appId)), slotMs = await client.slotLengthMs();
+  if (!state) return { state: "none", slotMs, address };
   const slot = await client.currentSlot(), left = state.sessionExpirySlot > slot ? state.sessionExpirySlot - slot : 0n;
   const pocket = { home: toBase58(state.home), policy: state.policy, sessionKey: liveKey(state), sessionExpirySlot: state.sessionExpirySlot,
-    endsInMs: slotsToDuration(left, await client.slotLengthMs()) };
-  return { state: left === 0n ? "ended" : state.sessionKind === 0 && keys.has(appId, pocket.sessionKey) ? "open" : "lost", address, pocket };
+    endsInMs: slotsToDuration(left, slotMs) };
+  return { state: left === 0n ? "ended" : state.sessionKind === 0 && keys.has(appId, pocket.sessionKey) ? "open" : "lost", slotMs, address, pocket };
 }
 
 /** What the chain says about this user's pocket at this site. Throws when the RPC does not answer. */

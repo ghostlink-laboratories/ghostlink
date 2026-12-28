@@ -198,7 +198,9 @@ describe("the pocket screen", () => {
     const site = { origin: () => SITE, pocketState: vi.fn(async () => acted ? reread() : state(900n)),
       proveOwnerAction: vi.fn(async ({ action }: { action: string }) => ({ action, pocket: pocketAddress })),
       submitOwnerAction: vi.fn(async (_a: unknown, _o?: { tokenPairs: { mint: Uint8Array }[] }) => { acted = true; return result(); }) };
-    const client = { deployment: config.deployment, witness: vi.fn(async () => "witness"), forOrigin: vi.fn(() => site) };
+    const clock = { slot: async () => 600n };
+    const client = { deployment: config.deployment, witness: vi.fn(async () => "witness"), forOrigin: vi.fn(() => site),
+      currentSlot: () => clock.slot(), slotLengthMs: async () => 400 };
     const page = pageContext({ identity, client: vi.fn(async () => client as never) });
     const confirm = vi.fn((_text: string) => true);
     vi.stubGlobal("window", { confirm });
@@ -211,18 +213,31 @@ describe("the pocket screen", () => {
     const look = button(show(), "Look up");
     look.props.onClick!();
     await settle();
-    return { show, type, site, client, confirm, page };
+    return { show, type, site, client, clock, confirm, page };
   }
 
   it("shows the confirmation and the pocket's new state together after a revoke", async () => {
     const t = await pockets(async () => ({ signature: "SIG-1" }));
-    expect(flat(t.show())).toContain("expires at slot 900");
+    expect(flat(t.show())).toContain("running, ends in about 2 minutes"); // 300 slots of 400 ms
     button(t.show(), "Revoke session").props.onClick!();
     await settle();
     expect(t.confirm.mock.calls[0]![0]).toContain(SITE);
     expect(t.site.proveOwnerAction.mock.calls[0]![0]).toMatchObject({ action: "revoke", witness: "witness" });
     expect(flat(t.show())).toContain("Session ended. Confirmed: SIG-1");
-    expect(flat(t.show())).toContain("none (revoked or never opened)");
+    expect(flat(t.show())).toContain("none (ended, or never opened)");
+  });
+
+  it("says when a session's time ran out, and names the slot when the clock cannot be read", async () => {
+    const t = await pockets(async () => ({ signature: "unused" }));
+    t.clock.slot = async () => 900n;
+    button(t.show(), "Look up").props.onClick!();
+    await settle();
+    expect(flat(t.show())).toContain("over (its time ran out)");
+    t.clock.slot = async () => { throw new Error("RPC down"); };
+    button(t.show(), "Look up").props.onClick!();
+    await settle();
+    expect(flat(t.show())).toContain("runs until slot 900");
+    expect(t.page.errors).toEqual([]);
   });
 
   it("keeps the confirmation when the pocket cannot be read again", async () => {

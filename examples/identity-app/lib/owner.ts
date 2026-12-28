@@ -8,6 +8,7 @@ import {
   SweepIncompleteError, appIdToBase58, associatedTokenAddress, recoverPockets,
   type DerivedIdentity, type GhostLink, type PendingChange, type PocketState,
 } from "@ghostlink/sdk";
+import { slotsToText } from "./consent";
 
 export interface PocketView {
   origin: string;
@@ -26,6 +27,17 @@ export async function lookupPocket(client: GhostLink, identity: DerivedIdentity,
     address: toBase58(pocket!.pocketAddress),
     state: await forSite.pocketState(pocket!.pocketAddress),
   };
+}
+
+/** Whether a pocket's session is still running, and for how long, in the user's words. */
+export async function sessionText(client: Pick<GhostLink, "currentSlot" | "slotLengthMs">, { sessionExpirySlot }: Pick<PocketState, "sessionExpirySlot">): Promise<string> {
+  if (sessionExpirySlot === 0n) return "none (ended, or never opened)";
+  try {
+    const left = sessionExpirySlot - await client.currentSlot();
+    return left > 0n ? `running, ends in ${slotsToText(left, await client.slotLengthMs())}` : "over (its time ran out)";
+  } catch {
+    return `runs until slot ${sessionExpirySlot}`; // the clock could not be read
+  }
 }
 
 export interface OwnerActionParams {

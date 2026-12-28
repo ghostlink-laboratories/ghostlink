@@ -50,7 +50,7 @@ describe("approving a sign-in", () => {
 describe("explaining a failure", () => {
   const cases: [string, unknown, string, RegExp, boolean][] = [
     ["a new registration", new WitnessPendingError(`/registry/binding/${wallet.address}`, 9n), "not_completed", /cannot be proved yet/, false],
-    ["no registration", new IndexerRequestError(`/registry/binding/${wallet.address}`, 404, "not found"), "not_completed", /no identity registered yet/, false],
+    ["no registration", new IndexerRequestError(`/registry/binding/${wallet.address}`, 404, "not found"), "not_completed", /No registration was found for this wallet\. If you registered a moment ago/, false],
     ["no snapshot", new IndexerRequestError(`/census/${wallet.address}/x`, 404, "not found"), "not_completed", /no snapshot of this token/, true],
     ["too small a balance", new Error("the snapshot does not satisfy the holdings claim"), "not_completed", /too old or below/, true],
     ["another identity", new Error("this wallet is registered with a different identity (another domain)"), "not_completed", /different identity/, false],

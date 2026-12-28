@@ -10,7 +10,7 @@ import {
 } from "@ghostlink/sdk";
 import { pk, toBase58 } from "@ghostlink/common";
 import { ASKED_MINTS, NATIVE_MINT, snapshotFor } from "../lib/approve";
-import { lookupPocket, ownerActionThenLook, pendingText, type PocketView } from "../lib/owner";
+import { lookupPocket, ownerActionThenLook, pendingText, sessionText, type PocketView } from "../lib/owner";
 import { s } from "../lib/styles";
 import { useIdentity } from "./identity";
 import { Button, Frame, PASSKEY_WARNING, WalletPanel } from "./ui";
@@ -150,13 +150,18 @@ export function Pockets() {
   const [origins, setOrigins] = useState<string[]>([]);
   const [origin, setOrigin] = useState("");
   const [view, setView] = useState<PocketView | null>(null);
+  const [session, setSession] = useState("");
   const [mints, setMints] = useState("");
   const [result, setResult] = useState<string | null>(null);
   useEffect(() => { setOrigins(webDomainStore(VISITED).load()); }, []);
 
+  const show = async (next: PocketView) => {
+    setSession(next.state ? await sessionText(await client(), next.state) : "");
+    setView(next);
+  };
   const look = () => run("Looking up the pocket…", async () => {
     setResult(null);
-    setView(await lookupPocket(await client(), identity!, origin.trim()));
+    await show(await lookupPocket(await client(), identity!, origin.trim()));
   });
   const act = (kind: "revoke" | "sweep") => {
     if (!view) return;
@@ -168,8 +173,8 @@ export function Pockets() {
     void run(kind === "revoke" ? "Proving the revoke on this device…" : "Proving the sweep on this device…", async () => {
       const done = await ownerActionThenLook(kind, { client: await client(), identity: identity!, wallet: wallet!.publicKey,
         origin: view.origin, mints: mints.split(/[\s,]+/).filter(Boolean) });
-      if (done.view) setView(done.view);
       setResult(done.message);
+      if (done.view) await show(done.view);
     });
   };
 
@@ -193,7 +198,7 @@ export function Pockets() {
             <dt>Pocket</dt><dd style={s.code}>{view.address}</dd>
             {view.state ? <>
               <dt>Recovery home</dt><dd style={s.code}>{toBase58(view.state.home)}</dd>
-              <dt>Session</dt><dd>{view.state.sessionExpirySlot === 0n ? "none (revoked or never opened)" : `expires at slot ${view.state.sessionExpirySlot}`}</dd>
+              <dt>Session</dt><dd>{session}</dd>
               <dt>Daily limit</dt><dd>{(Number(view.state.policy.dailyCapUsdE6) / 1e6).toFixed(2)} USD</dd>
               <dt>Pending change</dt><dd>{view.state.pending ? pendingText(view.state.pending) : "none"}</dd>
             </> : <><dt>State</dt><dd>No pocket exists for this site.</dd></>}
