@@ -71,6 +71,8 @@ Open http://localhost:3001 and set up an identity:
 
 A registration (or snapshot) can be proved within a minute after it confirms, once its root-history bucket ends.
 
+Real users should do both ahead of time, as here, and not in the middle of a sign-in. Both are public and name the wallet, so a site could look up which wallets registered or took a snapshot while it was waiting for an answer.
+
 ## 5. Start the site
 
 In a third terminal:
@@ -81,7 +83,9 @@ cp example.env .env.local
 pnpm dev                    # http://localhost:3000
 ```
 
-To make it members-only, uncomment the three `GATE_*` lines in `.env.local` (at least 1 SOL, snapshot no older than about half an hour) and restart `pnpm dev`.
+To make it members-only, uncomment the three `GATE_*` lines in `.env.local` (at least 1 SOL, in a snapshot from about the last day) and restart `pnpm dev`.
+
+`GATE_MAX_AGE_SLOTS` is a trade-off. With a short window, members must take a new public snapshot before almost every visit, and the site could compare who took one each time. With a day (432,000 slots, the default here) or longer they rarely need to, but the balance can be that old: a member may have sold since. The least both sides accept is 9,000 slots, about half an hour.
 
 ## 6. Sign in
 
@@ -94,7 +98,9 @@ Open http://localhost:3000 and press **Continue with GhostLink**.
 
 Sign out and in again: the ID is the same. A site on any other origin gets a different ID for the same identity, and nothing in the two IDs shows that they belong together (the check in [Check it without a browser](#check-it-without-a-browser) signs in at a second origin to show it).
 
-Things to try: **Decline** in the popup, or close it, and the site shows that you did not go ahead; block pop-ups for localhost:3000 and the button tells you to allow them. Connect a wallet that never registered: the popup tells you, and the site does not learn it. Whatever goes wrong in the popup, the site hears only that the sign-in was not completed, or that a service is not available.
+Things to try: **Decline** in the popup, or close it, and the site shows that you did not go ahead; block pop-ups for localhost:3000 and the button tells you to allow them. Connect a wallet that never registered: the popup tells you, and the site is not told. Whatever goes wrong in the popup, the site hears only that the sign-in was not completed, or that a service is not available.
+
+That is all the popup sends. It does not hide what you then do in public. If you register that wallet, or take a snapshot, and approve the same request straight away, the site can look up which wallets did so in between. The popup says this next to both. Register or take the snapshot, and sign in at another time.
 
 ## How the site does it
 

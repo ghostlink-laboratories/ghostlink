@@ -47,7 +47,9 @@ export const HANDOFF_DEFAULT_SESSION_SLOTS = 9_000n;
  * The freshest snapshot a site may insist on, in slots (about half an hour).
  * Snapshots are public and a login proof publishes the oldest slot it
  * accepts, so the people a gated sign-in could be are those who took a
- * snapshot since then. A shorter window could leave only one of them.
+ * snapshot since then. A shorter window could leave only one of them. This
+ * is the least, not the advice: with a day (432,000 slots) or more, members
+ * rarely need a new public snapshot around the time they sign in.
  */
 export const HANDOFF_MIN_CLAIM_AGE_SLOTS = 9_000n;
 /** How long a site waits for the user by default: five minutes. */

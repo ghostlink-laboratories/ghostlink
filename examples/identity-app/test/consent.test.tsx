@@ -25,6 +25,7 @@ describe("what the user is told before approving", () => {
   it("warns that a small group is recognisable, for requests about a balance only", () => {
     const claim = { mint, threshold: 1n, maxAgeSlots: 9_000n }, facts = { decimals: 6, slotMs: 200 };
     expect(text({ claim, sessionSlots: 9_000n, facts })).toMatch(/Snapshots are public.*If only a few wallets.*may be able to tell which one is yours/);
+    expect(text({ claim, sessionSlots: 9_000n, facts })).toMatch(/easier if you take a snapshot just before you sign in, or a new one for every visit\. Take snapshots ahead of time/);
     expect(text({ claim: undefined, sessionSlots: 9_000n, facts })).not.toContain("Snapshots");
     for (const c of [claim, undefined]) {
       expect(text({ claim: c, sessionSlots: 9_000n, facts })).toMatch(/spending pocket at this site, its public record will show this ID next to the pocket's home address/);

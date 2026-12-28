@@ -7,8 +7,8 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { listenForHandoffRequest, rememberDomain, webDomainStore, type HandoffFailureCode, type HandoffLoginRequest } from "@ghostlink/sdk";
-import { SLOT_MS_ESTIMATE } from "@ghostlink/common";
-import { approveLogin, explainFailure, snapshotFor, type Failure } from "../lib/approve";
+import { SLOT_MS_ESTIMATE, toBase58 } from "@ghostlink/common";
+import { ASKED_MINTS, approveLogin, explainFailure, snapshotFor, type Failure } from "../lib/approve";
 import { armWhenSeen } from "../lib/arming";
 import { requestFacts, type RequestFacts } from "../lib/consent";
 import { dimmed, s } from "../lib/styles";
@@ -78,6 +78,7 @@ export function Handoff() {
     if (!request || !wallet || !identity || !request.open || answering.current) return;
     answering.current = true;
     setProving(true);
+    if (request.claim) remember(ASKED_MINTS, toBase58(request.claim.mint));
     // Inside `run`, so that the wallet's buttons rest too: locking the identity now would spoil the proof.
     await run("Keep this window open until it is done.", async () => {
       const gl = await client();
@@ -177,6 +178,10 @@ export function Handoff() {
             {phase.canSnapshot && claim && <Button secondary onClick={() => void snapshot()}>Take a new, public snapshot</Button>}
             <Button secondary onClick={() => { request.fail(phase.code); setPhase({ kind: "gave-up", code: phase.code }); }}>Give up</Button>
           </div>
+          {phase.canSnapshot && claim && (
+            <p style={s.note}>A snapshot is public and shows your wallet address and balance. If you take one and sign in right
+              after, this site may be able to tell which wallet is yours. It is safer to take it now, give up, and sign in later.</p>
+          )}
         </div>
       )}
 

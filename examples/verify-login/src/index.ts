@@ -24,10 +24,11 @@ const signals = vectors.circuits.login.public;
 const trustedRoots = async () => ({ registry: [signals.registry_root], census: [signals.census_root] });
 
 // The census only grows, so an old snapshot (a past peak, a briefly borrowed balance) stays
-// provable forever. The site decides how old a snapshot it accepts. Production code reads
-// currentSlot from its own RPC; here the chain is pretended to be half an hour past the proof's bound.
-const maxAgeSlots = 9_000n; // about half an hour of Solana slots
-const currentSlot = BigInt(signals.min_slot) + maxAgeSlots;
+// provable forever. The site decides how old a snapshot it accepts. A day or more is kinder to members:
+// a snapshot is public, and one just before every sign-in makes them easier to recognise. Production code
+// reads currentSlot from its own RPC; here the chain is pretended to be half an hour past the proof's bound.
+const maxAgeSlots = 432_000n; // a day of Solana slots, or a little more
+const currentSlot = BigInt(signals.min_slot) + 9_000n;
 // The token gate: at least 100 tokens (6 decimals) of the fixture mint.
 const holdsAtLeast = holdingsClaim(Buffer.from(vectors.census.mint, "hex"), 100_000_000n);
 // The session key and expiry the browser announced. The proof is bound to both.
@@ -59,8 +60,8 @@ const cases: { label: string; request: VerifyLoginParams; reject?: VerifyLoginEr
     reject: "threshold_too_low",
   },
   {
-    label: "same proof an hour later: snapshot too old",
-    request: { ...login, expect: { ...login.expect, minSlot: currentSlot + 18_000n - maxAgeSlots, session: { ...session, currentSlot: currentSlot + 18_000n } } },
+    label: "same proof two days later: snapshot too old",
+    request: { ...login, expect: { ...login.expect, minSlot: currentSlot + 864_000n - maxAgeSlots, session: { ...session, currentSlot: currentSlot + 864_000n } } },
     reject: "snapshot_too_old",
   },
   {

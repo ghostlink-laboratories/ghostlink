@@ -255,6 +255,15 @@ describe("witnesses", () => {
     expect((await client.witness({ identity, wallet })).census).toBeUndefined();
   });
 
+  it("proves a snapshot of the last day when the site's window allows it", async () => {
+    const client = await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin, fetchFn: indexer() });
+    const witness = await client.witness({ identity, wallet, mint }), taken = BigInt(vectors.census.slot), currentSlot = taken + 400_000n;
+    const within = (maxAgeSlots: bigint) => buildLoginInput({ identity, origin, witness, claim: { mint, threshold: BigInt(login.public.threshold), maxAgeSlots },
+      currentSlot, session: sessionPublicKey(0, softwareSession(hexToBytes(vectors.identity.sessionSeed)).key32), expirySlot: currentSlot + 9_000n, home });
+    expect(within(432_000n).input).toMatchObject({ slot: taken.toString(), min_slot: (currentSlot - 432_000n).toString() });
+    expect(() => within(9_000n)).toThrow(/does not satisfy the holdings claim/);
+  });
+
   /** Tree accounts of the deployment's programs holding exactly these roots. */
   function trees(registryRoot: string | bigint, censusRoot: string | bigint) {
     const account = (root: string | bigint, owner: string): ChainAccount => {

@@ -9,7 +9,7 @@ import {
   IndexerRequestError, RelayerOperationExpiredError, RelayerOperationPendingError, WitnessPendingError, webDomainStore,
 } from "@ghostlink/sdk";
 import { pk, toBase58 } from "@ghostlink/common";
-import { NATIVE_MINT, snapshotFor } from "../lib/approve";
+import { ASKED_MINTS, NATIVE_MINT, snapshotFor } from "../lib/approve";
 import { lookupPocket, ownerActionThenLook, type PocketView } from "../lib/owner";
 import { s } from "../lib/styles";
 import { useIdentity } from "./identity";
@@ -83,7 +83,9 @@ export function Registration() {
       <p>{status}</p>
       <p style={s.muted}>The relayer pays the fee, but registers only wallets that hold a little SOL.
         A wallet can register exactly one identity, once. Registration publishes a commitment to your
-        identity next to your wallet address; it reveals nothing about which sites you use.</p>
+        identity next to your wallet address; it does not name any site you use.</p>
+      <p style={s.note}>Register ahead of time, not in the middle of a sign-in. Anyone can see when your wallet registered, so a
+        site you sign in to right after may be able to tell which wallet is yours.</p>
       {registered === null && (identity!.withFactor
         ? <p style={s.note}>{PASSKEY_WARNING}</p>
         : <p style={s.note}>No passkey protects this identity: whoever gets your wallet to sign the identity message can use it.
@@ -100,6 +102,11 @@ export function Snapshot() {
   const { client, wallet, run } = useIdentity();
   const [mint, setMint] = useState(NATIVE_MINT);
   const [done, setDone] = useState<string | null>(null);
+  const [asked, setAsked] = useState<string[]>([]);
+  useEffect(() => {
+    const stored: unknown = webDomainStore(ASKED_MINTS).load();
+    setAsked(Array.isArray(stored) ? stored.filter((m) => typeof m === "string").slice(-5) : []);
+  }, []);
   const take = () => run("Taking a snapshot; the relayer pays the fee…", async () => {
     const gl = await client();
     const mintBytes = pk(mint.trim());
@@ -113,6 +120,16 @@ export function Snapshot() {
       <p style={s.muted}>Some sites ask you to prove you hold a token. A snapshot records your wallet&apos;s balance of
         one token now; proofs then show &quot;at least this much&quot; without your address or exact balance. The snapshot
         itself is public: anyone can see that this wallet took one and the balance in it.</p>
+      <p style={s.note}>Take snapshots ahead of time, not in the middle of a sign-in. A site can see when each wallet took one and
+        compare that with your visits. One snapshot works for as long as the site accepts it, often a day or more.</p>
+      {asked.length > 0 && (
+        <>
+          <p style={s.muted}>Tokens that sites asked you about:</p>
+          <div style={s.row}>
+            {asked.map((m) => <Button key={m} secondary onClick={() => setMint(m)}>{m === NATIVE_MINT ? "SOL" : `${m.slice(0, 4)}…${m.slice(-4)}`}</Button>)}
+          </div>
+        </>
+      )}
       <label style={s.label} htmlFor="mint">Token mint</label>
       <input id="mint" style={s.input} value={mint} onChange={(e) => setMint(e.target.value)} spellCheck={false} autoComplete="off" />
       <p style={s.muted}>{NATIVE_MINT} means native SOL.</p>

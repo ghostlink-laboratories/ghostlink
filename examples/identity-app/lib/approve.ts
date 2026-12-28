@@ -17,6 +17,9 @@ import { RequestTimeoutError, bytesToHex, pk } from "@ghostlink/common";
 /** The mint ID census snapshots of native SOL use. */
 export const NATIVE_MINT = "So11111111111111111111111111111111111111112";
 
+/** Where this browser keeps the tokens sites asked the user to prove, so the home page can suggest them. */
+export const ASKED_MINTS = "identity-app:asked-mints";
+
 export interface ApproveParams {
   client: GhostLink;
   identity: DerivedIdentity;

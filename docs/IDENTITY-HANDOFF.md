@@ -81,7 +81,17 @@ The user reads the real reason in the identity app. The site gets one of three c
 
 With a `claim`, the site learns that the user held at least the threshold in a snapshot no older than the window it asked for. It does not receive the wallet, the balance or which snapshot. But snapshots are public: who took one, of which token, how much and when. The user is hidden only among the wallets that took a recent enough snapshot above the threshold, not among everyone registered. If that is a handful of wallets, the site may be able to tell which one it is.
 
-Two rules on both sides stop a request from making that crowd arbitrarily small or meaningless: `threshold` is at least 1, and `maxAgeSlots` is at least `HANDOFF_MIN_CLAIM_AGE_SLOTS`, 9,000 slots or about half an hour. They do not make a small crowd large. The consent screen must say this for every request with a claim, in plain words, and show the amount in whole tokens when the mint's decimals are known.
+Two rules on both sides stop a request from making that crowd arbitrarily small or meaningless: `threshold` is at least 1, and `maxAgeSlots` is at least `HANDOFF_MIN_CLAIM_AGE_SLOTS`, 9,000 slots or about half an hour. They do not make a small crowd large.
+
+Time narrows the crowd too. Registering and taking a snapshot are public events that name the wallet. If the user does either between the site's request and the answer, the site can look up which wallets did so in those minutes. And if members need a new snapshot for nearly every visit, the site can compare who took one each time, and may recognise a member that way. So:
+
+- **Sites: ask for a day (432,000 slots) or longer.** The login proof and `verifyLogin` accept any window. Members then need fewer new snapshots, and there are fewer to compare. The trade-off is that the balance can be that old: the member may have sold since, or borrowed it for the snapshot. Do not use one sign-in to allow anything that cannot be undone. Opening a pocket with a claim is different: the program accepts a window of at most 9,000 slots.
+- **Users: register and take snapshots ahead of time,** not in the middle of a sign-in.
+- **Identity apps: say so** on the consent screen of a balance check and wherever the user can register or take a snapshot. The reference app does, and its home page suggests the tokens sites have asked about.
+
+This makes matching harder. It does not make it impossible: a snapshot is still public, and a small crowd is still small.
+
+For every request with a claim, the consent screen must say in plain words that a small crowd may give the user away, and show the amount in whole tokens when the mint's decimals are known.
 
 ## What a pocket tells everyone
 
@@ -230,6 +240,7 @@ The claims, and why each holds given the browser's guarantees (`MessageEvent.ori
 - **A malicious or compromised identity app.** It holds the secret: it can sign the user in anywhere, link every site's ID and show any consent text. Users trust the identity origin's operator and its hosting completely. Pinned proving artifacts protect the witness generator, not the app's own code.
 - **A lookalike identity app.** A site can open a page on another origin that looks like the identity app and ask the wallet to sign the identity message, phishing the secret. The popup's address bar, and wallets that display the Sign-In-With-Solana domain, are the defences; wallet warnings vary and are not a hard block, and a device-held second factor ([factor.ts](../packages/sdk/src/factor.ts)) makes a phished signature alone insufficient. The opener can also navigate the popup it opened to such a page mid-flow; the same defences apply.
 - **A small crowd.** A balance check hides the user only among wallets with a recent public snapshot above the threshold: see [what a balance check tells the site](#what-a-balance-check-tells-the-site).
+- **Timing and repeat visits.** A registration or snapshot made during a sign-in is public and names the wallet, and a site can compare who took a snapshot before each visit: see the same section. This also holds for a first sign-in without a balance check, if the user registers in the middle of it.
 - **A pocket's public record.** It joins the user's ID at a site to a home address: see [what a pocket tells everyone](#what-a-pocket-tells-everyone).
 - **A compromised site.** Script running on the site (for example through XSS) can run the handoff and sign the user in to that site, and only that site. Proofs for other sites remain unobtainable.
 - **Login CSRF.** Anyone with an identity can obtain a valid proof for a site and try to sign a victim's browser in to the attacker's account. The starter checks the `Origin` header of its nonce and verify routes and uses `SameSite=Lax` cookies; every site should.

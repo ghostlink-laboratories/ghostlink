@@ -74,7 +74,8 @@ export function siteConfig(): SiteConfig {
   if (mint) {
     const threshold = env("GATE_THRESHOLD") ?? "1";
     if (!/^[1-9][0-9]{0,19}$/.test(threshold)) throw new Error("GATE_THRESHOLD must be a whole number of base units, 1 or more");
-    const maxAgeSlots = slots("GATE_MAX_AGE_SLOTS", "9000");
+    // A day or a little more, so that members rarely need a new public snapshot just before they sign in.
+    const maxAgeSlots = slots("GATE_MAX_AGE_SLOTS", "432000");
     // The identity app refuses these too: a narrow window or an empty claim tells you who is asking, not whether they hold enough.
     if (maxAgeSlots < HANDOFF_MIN_CLAIM_AGE_SLOTS) throw new Error(`GATE_MAX_AGE_SLOTS must be at least ${HANDOFF_MIN_CLAIM_AGE_SLOTS}`);
     gate = { mint, threshold: BigInt(threshold), maxAgeSlots, windowSlots: maxAgeSlots + 1_000n };

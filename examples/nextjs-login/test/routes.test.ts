@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LOCALNET_DEPLOYMENT, bytesToHex, hexToBytes, joinBytes32, loginChallengeDigest, toBase58 } from "@ghostlink/common";
+import { LOCALNET_DEPLOYMENT, bytesToHex, hexToBytes, joinBytes32, loginChallengeDigest, slotsToDuration, toBase58 } from "@ghostlink/common";
 import { appIdToBase58, softwareSession } from "@ghostlink/sdk";
 import { POST as nonceRoute } from "../app/api/ghostlink/nonce/route";
 import { POST as verifyRoute } from "../app/api/ghostlink/verify/route";
@@ -197,7 +197,9 @@ describe("starter routes", () => {
   });
 
   it("enforces a token gate from the configuration", async () => {
-    Object.assign(process.env, { GATE_MINT: mint, GATE_THRESHOLD: signals[6], GATE_MAX_AGE_SLOTS: "99000" });
+    // Without a window of its own it takes a snapshot up to a day old, so members need no new one for every visit.
+    Object.assign(process.env, { GATE_MINT: mint, GATE_THRESHOLD: signals[6] });
+    expect(slotsToDuration(siteConfig().gate!.maxAgeSlots)).toBeGreaterThanOrEqual(24 * 3_600_000);
     expect((await post(verifyRoute, await signInBody())).status).toBe(200);
     process.env.GATE_THRESHOLD = (BigInt(signals[6]!) + 1n).toString();
     expect(await (await post(verifyRoute, await signInBody())).json()).toEqual({ code: "threshold_too_low" });

@@ -20,7 +20,8 @@ export function SiteReceives({ claim, sessionSlots, facts }: { claim: HandoffLog
       <p style={s.muted}>It will not receive your wallet address or your IDs on other sites.</p>
       {claim && (
         <p style={s.note}>Snapshots are public and show each wallet&apos;s balance. If only a few wallets have a recent
-          snapshot that fits, this site may be able to tell which one is yours.</p>
+          snapshot that fits, this site may be able to tell which one is yours. It gets easier if you take a snapshot
+          just before you sign in, or a new one for every visit. Take snapshots ahead of time.</p>
       )}
       <p style={s.muted}>If you later open a spending pocket at this site, its public record will show this ID next to the
         pocket&apos;s home address. Use a home address you use for nothing else.</p>

@@ -147,8 +147,8 @@ async function main() {
 
   // ---- 2. the handoff -----------------------------------------------------------
   Object.assign(process.env, { SITE_ORIGIN: SITE, IDENTITY_ORIGIN: ID, GHOSTLINK_INDEXER_URL: INDEXER, GHOSTLINK_RPC_URL: RPC,
-    LOGIN_SESSION_SLOTS: "9000", GATE_MINT: NATIVE_MINT, GATE_THRESHOLD: SOL.toString(), GATE_MAX_AGE_SLOTS: "9000" });
-  const claim = { mint: NATIVE_MINT, threshold: SOL, maxAgeSlots: 9_000n };
+    LOGIN_SESSION_SLOTS: "9000", GATE_MINT: NATIVE_MINT, GATE_THRESHOLD: SOL.toString(), GATE_MAX_AGE_SLOTS: "432000" });
+  const claim = { mint: NATIVE_MINT, threshold: SOL, maxAgeSlots: 432_000n };
   const sent: unknown[] = [];
   async function signInAt(siteOrigin: string, answer: (r: HandoffLoginRequest) => Promise<void>) {
     const site = new Win(siteOrigin);

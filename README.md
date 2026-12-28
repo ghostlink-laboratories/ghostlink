@@ -60,7 +60,7 @@ GhostLink login verification: a real Groth16 proof with no wallet address inside
 ok    valid proof for this site                   accepted, app user ID 128256...5697
 ok    replayed on another site                    rejected: proof bound to a different domain
 ok    site demands 200 tokens, proof shows 100    rejected: threshold below requirement
-ok    same proof an hour later: snapshot too old  rejected: snapshot window too old
+ok    same proof two days later: snapshot too old rejected: snapshot window too old
 ok    someone else's session key                  rejected: proof bound to a different session key or expiry
 ok    built against an unknown tree               rejected: unknown registry root
 ok    tampered public signal                      rejected: proof failed verification
@@ -104,7 +104,7 @@ These are the two halves of a sign-in. The package check compiles every example 
 import { requestLogin } from "@ghostlink/sdk";
 import { hexToBytes } from "@ghostlink/common";
 
-const gate = { mint: "So11111111111111111111111111111111111111112", threshold: 1_000_000_000n, maxAgeSlots: 9_000n }; // at least 1 SOL
+const gate = { mint: "So11111111111111111111111111111111111111112", threshold: 1_000_000_000n, maxAgeSlots: 432_000n }; // at least 1 SOL, a day or so ago at most
 
 async function post(path: string, body: unknown): Promise<Record<string, string>> {
   const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -141,7 +141,7 @@ async function signIn(body: { challengeId: string }): Promise<string | null> {
     expect: {
       session: { key32, expirySlot, currentSlot },     // ties the proof to the browser's session key
       holdsAtLeast: holdingsClaim(gate.mint, gate.threshold),
-      minSlot: slotsAgo(currentSlot, 10_000n),         // how old a snapshot you accept: a little wider than maxAgeSlots
+      minSlot: slotsAgo(currentSlot, 433_000n),        // how old a snapshot you accept: a little wider than maxAgeSlots
     },
   });
   if (!result.ok) return null;                         // result.code says why: "wrong_domain", "snapshot_too_old", ...
@@ -155,6 +155,8 @@ async function signIn(body: { challengeId: string }): Promise<string | null> {
 ### What this does not hide
 
 - **A balance check narrows things down.** Snapshots are public. The site learns that you hold at least a certain amount as of a recent snapshot, so your crowd is the wallets that took a recent snapshot of that token above that amount. If they are few, you may be recognisable. That is why both sides refuse a threshold of zero and a window shorter than 9,000 slots, about half an hour.
+- **Timing can point to your wallet.** Registering and taking a snapshot are public and name your wallet. If you do either in the middle of a sign-in, the site can look up which wallets did so between its request and your answer. If you need a new snapshot for every visit, it can also compare who took one each time. Register and take snapshots ahead of time, not when you sign in.
+- **How sites can help.** Ask for a snapshot from the last day (432,000 slots) or longer, as the examples do, so that members rarely need a new one. The price is that the balance can be that old: a member may have sold since. This makes matching harder. It does not make it impossible.
 - **Opening a pocket is public.** The pocket's on-chain record shows your ID at that site next to the home address. Anyone, the site included, can then connect the two, and can group pockets that share a home. Use a fresh home address that you use for nothing else.
 - **The identity app is trusted completely.** It holds the identity. Run your own, or use one you trust.
 

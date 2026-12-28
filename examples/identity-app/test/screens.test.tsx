@@ -21,7 +21,7 @@ const {
 const { bytesToHex } = await import("@ghostlink/common");
 const { ed25519 } = await import("@noble/curves/ed25519");
 const { Handoff } = await import("../components/handoff");
-const { Pockets, Registration } = await import("../components/home");
+const { Pockets, Registration, Snapshot } = await import("../components/home");
 const { Unlock } = await import("../components/ui");
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); prove = undefined; });
@@ -129,6 +129,24 @@ describe("the sign-in window", () => {
     button(show(), "Try again").props.onClick!();
     button(show(), "Decline").props.onClick!();
     expect(flat(show())).toContain("was told that you declined");
+  });
+
+  it("says beside a new snapshot that taking it now can point to the wallet, and keeps the token for the home page", async () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => { stored.set(k, v); } });
+    const mint = wallet.address;
+    const { show } = await open(new IndexerRequestError(`/census/${wallet.address}`, 404, ""), { mint, threshold: "1", maxAgeSlots: "432000" });
+    button(show(), "Approve and sign in").props.onClick!();
+    await settle();
+    expect(() => button(show(), "Take a new, public snapshot")).not.toThrow();
+    expect(flat(show())).toMatch(/If you take one and sign in right after, this site may be able to tell which wallet is yours\. It is safer to take it now, give up, and sign in later/);
+    mount(pageContext({ identity: await derive() }));
+    expect(flat(render(Registration))).toMatch(/Register ahead of time, not in the middle of a sign-in\. Anyone can see when your wallet registered/);
+    mount(pageContext({ identity: await derive() }));
+    render(Snapshot);
+    expect(flat(render(Snapshot))).toMatch(/Take snapshots ahead of time, not in the middle of a sign-in/);
+    button(render(Snapshot), `${mint.slice(0, 4)}…`).props.onClick!();
+    expect(find(render(Snapshot), (p) => p.id === "mint")!.props.value).toBe(mint);
   });
 
   const failures: [string, unknown, "not_completed" | "unavailable"][] = [
@@ -290,6 +308,7 @@ describe("choosing a passkey", () => {
     withPasskeys();
     const popup = unlock({ registered: null }, false).tree;
     expect(flat(popup)).toMatch(/has no identity yet\. Open Identity, register one there/);
+    expect(flat(popup)).toMatch(/Registering is public.*this site may be able to tell which wallet is yours\. It is safer to register now and sign in at another time/);
     expect(() => button(popup, "Continue without")).toThrow(/no button/);
   });
 

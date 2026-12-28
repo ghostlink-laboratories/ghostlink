@@ -18,7 +18,7 @@ export default async function Home() {
       {gate && <p style={muted}>Members only: you will be asked to prove you hold at least {gateAmount(gate)}.</p>}
       <SignIn config={buttonConfig(config)} />
       <p style={muted}>This site learns an ID that is yours on this site only. Your wallet address is not sent to it.
-        {gate && " The balance check uses a public snapshot, so among a small number of holders you may still be recognisable."}</p>
+        {gate && " The balance check uses a public snapshot, so among a small number of holders you may still be recognisable. If you need a new snapshot, take it well before you sign in."}</p>
     </main>
   );
 }

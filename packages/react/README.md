@@ -44,13 +44,13 @@ declare const sendToServer: (login: HandoffLogin) => Promise<void>; // as above
 export const Members = () => (
   <ContinueWithGhostLink
     identityOrigin="https://id.example.com"
-    claim={{ mint: "So11111111111111111111111111111111111111112", threshold: 1_000_000_000n, maxAgeSlots: 9_000n }} // at least 1 SOL
+    claim={{ mint: "So11111111111111111111111111111111111111112", threshold: 1_000_000_000n, maxAgeSlots: 432_000n }} // at least 1 SOL, a day or so ago at most
     onSignIn={sendToServer}
   />
 );
 ```
 
-`threshold` is in base units and must be at least 1; `maxAgeSlots` must be at least 9,000 slots, about half an hour. Smaller values could single a user out, so both sides refuse them. Your server must check the same claim. The button also takes `sessionSlots`, `path` and `timeoutMs`; all are passed to `requestLogin` from `@ghostlink/sdk`, described in [identity handoff](../../docs/IDENTITY-HANDOFF.md).
+`threshold` is in base units and must be at least 1; `maxAgeSlots` must be at least 9,000 slots, about half an hour. Smaller values could single a user out, so both sides refuse them. Ask for a day (432,000 slots) or more if you can: taking a snapshot is public, and members who need a new one for every visit are easier to recognise. The balance can then be that old. Your server must check the same claim. The button also takes `sessionSlots`, `path` and `timeoutMs`; all are passed to `requestLogin` from `@ghostlink/sdk`, described in [identity handoff](../../docs/IDENTITY-HANDOFF.md).
 
 ## Building an identity app
 

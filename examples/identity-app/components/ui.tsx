@@ -119,6 +119,8 @@ export function Unlock({ register }: { register: boolean }) {
     return (
       <>
         <p>This wallet has no identity yet. <a href="/" target="_blank" rel="noopener">Open {config.appName}</a>, register one there, then come back to this window.</p>
+        <p style={s.note}>Registering is public and shows your wallet address. If you sign in right after, this site may be able to
+          tell which wallet is yours. It is safer to register now and sign in at another time.</p>
         {again}
       </>
     );

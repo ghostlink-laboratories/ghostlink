@@ -58,7 +58,7 @@ async function continueWithGhostLink(): Promise<void> {
   try {
     const login = await requestLogin({
       identityOrigin: "https://id.example.com", // the identity app's exact origin, never this site's
-      claim: { mint: "So11111111111111111111111111111111111111112", threshold: 1_000_000_000n, maxAgeSlots: 9_000n }, // optional: at least 1 SOL
+      claim: { mint: "So11111111111111111111111111111111111111112", threshold: 1_000_000_000n, maxAgeSlots: 432_000n }, // optional: at least 1 SOL, a day or so ago at most
     });
     const { challengeId, nonce } = await post("/api/nonce", {}); // a single-use nonce from your server
     await post("/api/verify", { challengeId, ...await login.signChallenge(hexToBytes(nonce!)) });
@@ -92,7 +92,7 @@ async function verifySignIn(body: { challengeId: string }): Promise<string | nul
     expect: {
       session: { key32, expirySlot, currentSlot },
       holdsAtLeast: holdingsClaim("So11111111111111111111111111111111111111112", 1_000_000_000n),
-      minSlot: slotsAgo(currentSlot, 10_000n), // a little wider than the maxAgeSlots you asked for
+      minSlot: slotsAgo(currentSlot, 433_000n), // a little wider than the maxAgeSlots you asked for
     },
   });
   if (!result.ok) return null; // result.code says why, e.g. "snapshot_too_old" or "unknown_root"
@@ -101,6 +101,7 @@ async function verifySignIn(body: { challengeId: string }): Promise<string | nul
 ```
 
 - **What the site learns.** An ID that is the same on every visit and different on every other site and, with a `claim`, that the user held at least that much of the token as of a recent snapshot. Snapshots are public, so if few wallets hold that much, the user may be recognisable. `requestLogin` and the identity app both refuse a claim with `threshold` 0 or `maxAgeSlots` below `HANDOFF_MIN_CLAIM_AGE_SLOTS` (9,000 slots, about half an hour), because such a claim could point at one wallet.
+- **Ask for a day or more.** Taking a snapshot is a public event that names the wallet. With a short window, members need a new one for almost every visit, and you, or anyone with your logs, could compare who took one each time. 432,000 slots are a day or a little more. The trade-off is that the balance can be that old. Tell users to register and take snapshots ahead of time, not during a sign-in ([what a balance check tells the site](../../docs/IDENTITY-HANDOFF.md#what-a-balance-check-tells-the-site)).
 - **When it fails.** `requestLogin` rejects with a `HandoffError` whose `code` is `popup_blocked`, `closed`, `refused`, `failed`, `timeout`, `aborted`, `unsupported_version`, `invalid_response` or `invalid_request`. After `failed`, `identityCode` is `not_completed`, `unavailable` or `request_refused`, and the message is one fixed sentence for each: the user has read the reason in the identity app, and your site is not told it. Pass `signal` to cancel, which also closes the window.
 - **How it is bound.** It accepts messages only from the window it opened, at `identityOrigin`, about its own random request ID, and checks that the answer is a login for this page's origin and session key making exactly the requested claim. The session key is a fresh in-memory Ed25519 `softwareSession()` unless you pass `session`; only its public key is sent.
 - [`@ghostlink/react`](../react/README.md) wraps this in a button. [`examples/nextjs-login`](../../examples/nextjs-login) is a complete site, the [Next.js guide](../../docs/guides/nextjs-login.md) runs it from a fresh clone, and [IDENTITY-HANDOFF.md](../../docs/IDENTITY-HANDOFF.md) has the protocol, its origin rules and its limits.
@@ -196,7 +197,7 @@ declare const gatedMint: Uint8Array;
 await client.snapshot({ wallet: walletPublicKey, mint: gatedMint });
 ```
 
-The relayer pays the census fee and allows one snapshot per holding per minute (code `snapshot_cooldown`). Every snapshot is a new operation with a fresh request ID. A snapshot is public: anyone can see which wallet took it and the balance in it.
+The relayer pays the census fee and allows one snapshot per holding per minute (code `snapshot_cooldown`). Every snapshot is a new operation with a fresh request ID. A snapshot is public: anyone can see which wallet took it, when, and the balance in it. Offer it ahead of time: one taken in the middle of a sign-in can point the site to the wallet.
 
 ### 4. Gather the witness
 
@@ -232,8 +233,8 @@ declare const issuedNonce: Uint8Array;
 
 const login = await client.prove({
   identity, witness,
-  claim: { mint: gatedMint, threshold: 100_000_000n, maxAgeSlots: 9_000n }, // "held at least 100 tokens (6 decimals) within about half an hour"
-  expirySlot: (await client.currentSlot()) + 9_000n,                         // this login session's key expires in about half an hour
+  claim: { mint: gatedMint, threshold: 100_000_000n, maxAgeSlots: 432_000n }, // "held at least 100 tokens (6 decimals) within about a day"
+  expirySlot: (await client.currentSlot()) + 9_000n,                           // this login session's key expires in about half an hour
 });
 const signInBody = {
   proof: login.proof.snarkjsProof,
@@ -290,6 +291,7 @@ const signed = await signIntent(pocket, bot, {
 
 - **A pocket is public.** Its record shows the user's ID at that site next to the home address, so anyone, the site included, can connect the two, and can group pockets that share a home. Say so before the owner approves, and recommend a fresh home address used for nothing else. The owner must keep the key of that address: funds come back only there.
 - **A policy must be able to trade.** `conservativePolicy` requires `oracleFeeds` and sets low limits for everything you leave out. A trade needs a priced mint on both sides, or one priced side plus `speculative` limits. The SDK refuses a policy that can never trade (`assertPolicyCanTrade` in `@ghostlink/common`), because the program would take the deposit and refuse every trade. This package ships no feed IDs: take them from Pyth's own list, and check that each belongs to the mint you bind it to.
+- A `claim` in a pocket authorization is checked on chain, and the program accepts a window of at most 9,000 slots, about half an hour, counted when the pocket opens (`SnapshotTooOld` otherwise). Use a `maxAgeSlots` a little below that. Longer windows are for sign-ins, which your own server checks.
 - `authorizeSession` requires an explicit `home` and `policy`, and accepts only Ed25519 bot keys: a remote P-256 public key is not evidence of a hardware passkey.
 - The proof binds the pocket's revocation epoch. With a `chain` reader, `authorizeSession` and `prove` read it themselves (zero before the pocket exists), and refuse a renewal whose home, policy or expiry the program would refuse. Without one, pass `authorizationEpoch` (`pocketAuthorizationEpoch` in `@ghostlink/common` reads it from account data); omitted, it is zero, which only creates a pocket. Every revoke raises the epoch, so a proof made before a revoke can never open a session afterwards ([ADR 0006](../../docs/adr/0006-pocket-hardening.md)).
 - Existing pockets keep their policy: passing a new policy to `pocketFor` does not change on-chain permissions. Use a policy change (step 7).
