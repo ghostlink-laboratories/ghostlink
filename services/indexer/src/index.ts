@@ -8,7 +8,7 @@ import {
 } from "@ghostlink/service-kit/startup";
 import { buildServer } from "./server.js";
 import { IndexerStore } from "./store.js";
-import { Poller, reportPollFailure } from "./poller.js";
+import { Poller } from "./poller.js";
 import { IndexerDatabase } from "./database.js";
 
 function readLogOverrides(path: string | undefined): Map<string, GhostLinkEvent[]> {
@@ -30,6 +30,13 @@ async function main() {
   if (env.INGEST_COMMITMENT && env.INGEST_COMMITMENT !== "finalized") throw new StartupError("INGEST_COMMITMENT must be finalized (or unset) for the hosted indexer");
   const port = portVariable(env, "PORT", 8787), interval = integerVariable(env, "POLL_MS", 5000, 50, 30_000);
   const maximumSnapshotAgeMs = integerVariable(env, "INDEXER_MAX_SNAPSHOT_AGE_MS", 300_000, 30_000, 1_800_000);
+  const limits = {
+    maximumPages: integerVariable(env, "INDEXER_PAGES_PER_TICK", 20, 1, 100),
+    maximumTransactions: integerVariable(env, "INDEXER_TRANSACTIONS_PER_TICK", 1000, 1, 10_000),
+    maximumTickMs: integerVariable(env, "INDEXER_TICK_BUDGET_MS", 10_000, 1, 30_000),
+    fetchConcurrency: integerVariable(env, "INDEXER_FETCH_CONCURRENCY", 24, 1, 48),
+    paceMs: integerVariable(env, "INDEXER_PACE_MS", 0, 0, 1000),
+  };
   const rpc = openRpc(env, genesisHash);
   let database: IndexerDatabase | undefined;
   try {
@@ -41,20 +48,18 @@ async function main() {
     } finally { key.fill(0); }
     const store = new IndexerStore();
     const poller = new Poller(rpc.connection, store, undefined, undefined, "finalized", { database, reconcileRoots: true, logOverrides: readLogOverrides(env.INDEXER_LOG_OVERRIDES_PATH),
-      maximumPages: Number(env.INDEXER_PAGES_PER_TICK ?? 4),
-      maximumTransactions: Number(env.INDEXER_TRANSACTIONS_PER_TICK ?? 32),
-      maximumTickMs: Number(env.INDEXER_TICK_BUDGET_MS ?? 10_000),
-      paceMs: Number(env.INDEXER_PACE_MS ?? 120) });
-    const poll = () => { void poller.tick().catch(reportPollFailure); };
-    const server = buildServer(store, { poller: poller.status, database, maximumSnapshotAgeMs, webhookSecret: env.WEBHOOK_SECRET, onIngestionHint: poll });
+      ...limits });
+    let polling: ReturnType<Poller["start"]> | undefined;
+    const server = buildServer(store, { poller: poller.status, database, maximumSnapshotAgeMs, webhookSecret: env.WEBHOOK_SECRET, onIngestionHint: () => polling?.wake() });
     await listen(server, port, "PORT");
-    const timer = poller.start(interval), lease = setInterval(() => {
+    polling = poller.start(interval);
+    const lease = setInterval(() => {
       try { database!.renew(); } catch { shutdown(true); }
     }, 15_000);
     let stopping = false;
     const shutdown = (failed = false) => {
       if (stopping) return;
-      stopping = true; clearInterval(timer); clearInterval(lease); server.drain(); poller.drain(); server.close();
+      stopping = true; polling?.stop(); clearInterval(lease); server.drain(); poller.drain(); server.close();
       const deadline = setTimeout(() => { server.closeAllConnections(); rpc.close(); database?.close(); process.exit(1); }, 30_000);
       deadline.unref();
       const wait = setInterval(() => {
@@ -64,7 +69,7 @@ async function main() {
       }, 50);
     };
     process.once("SIGTERM", () => shutdown()); process.once("SIGINT", () => shutdown());
-    poll(); console.log(`ghostlink indexer on :${port}`);
+    console.log(`ghostlink indexer on :${port}`);
   } catch (error) { rpc.close(); database?.close(); throw error; }
 }
 void main().catch(error => {
