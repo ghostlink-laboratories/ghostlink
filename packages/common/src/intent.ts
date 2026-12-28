@@ -82,7 +82,8 @@ export interface Policy {
   maxPriceAgeSecs: number;
   /**
    * Which Pyth feed prices which mint, fixed by the user at pocket
-   * creation and changed only through the 24-hour timelock. A mint
+   * creation and changed only through the timelock (24 hours and
+   * 216,000 slots, whichever ends later). A mint
    * without a feed binding requires explicit speculative consent. Up to 8.
    */
   oracleFeeds: OracleFeedBinding[];

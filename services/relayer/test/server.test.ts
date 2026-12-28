@@ -95,7 +95,7 @@ function sweepable(connection: ReturnType<typeof rpc>) {
     getMultipleAccountsInfoAndContext: async (addresses: PublicKey[]) => ({ context: await context(), value: addresses.map(read) }) });
   connection.getMinimumBalanceForRentExemption.mockResolvedValue(2_039_280);
   let validUntil = 1_800_001_800; // Every sweep below has its own owner proof.
-  return { home, sweep: (tokenPairs: object[]) => ownerAction("sweep", { pocket: pocket.toBase58(), home: home.toBase58(), tokenPairs, validUntil: String(validUntil++) }),
+  return { home, close: ({ source }: { source: string }) => accounts.delete(source), sweep: (tokenPairs: object[]) => ownerAction("sweep", { pocket: pocket.toBase58(), home: home.toBase58(), tokenPairs, validUntil: String(validUntil++) }),
     source: (amount = 1n, mint = Keypair.generate().publicKey, homeAccount = false) => {
       const address = Keypair.generate().publicKey; accounts.set(address.toBase58(), token(pocket, mint, amount));
       if (homeAccount) accounts.set(ataAddress(home, mint).toBase58(), token(home, mint, 0n));
@@ -267,7 +267,7 @@ describe("relayer fee and creation boundary", () => {
     const connection = rpc(), w = sweepable(connection);
     await withServer({ connection: connection as unknown as Connection }, async base => {
       const mint = Keypair.generate().publicKey, good = w.source(5n, mint), gone = { source: Keypair.generate().publicKey.toBase58() }, empty = w.source(0n);
-      const response = await post(base, "owner-action", w.sweep([gone, good, empty])), receipt = await response.json();
+      const body = w.sweep([gone, good, empty]), response = await post(base, "owner-action", body), receipt = await response.json();
       expect(response.status, JSON.stringify(receipt)).toBe(200);
       expect(receipt.tokenPairs).toEqual([{ ...gone, skipped: "closed" }, { ...good, mint: mint.toBase58(), destination: ataAddress(w.home, mint).toBase58() },
         { ...empty, mint: expect.any(String), skipped: "empty" }]);
@@ -277,6 +277,11 @@ describe("relayer fee and creation boundary", () => {
       // An owner proof is only good until a time, and the instruction carries it.
       expect(instructions[2]!.data.readBigInt64LE(8 + 1 + 288)).toBe(1_800_001_800n);
       expect((await (await fetch(`${base}/submissions/${receipt.requestIdHex}`)).json()).tokenPairs).toEqual(receipt.tokenPairs);
+      // After a lost reply the swept account is gone. The same request still says where its tokens went,
+      // which is how a client tells it from an address that never held anything.
+      w.close(good);
+      expect((await (await post(base, "owner-action", body)).json()).tokenPairs).toEqual(receipt.tokenPairs);
+      expect(connection.sendRawTransaction).toHaveBeenCalledTimes(1);
       for (const validUntil of [undefined, 1_800_001_800, "-1", "1.5", String(1n << 63n)]) {
         expect((await post(base, "owner-action", { ...w.sweep([good]), validUntil })).status, String(validUntil)).toBe(400);
       }
