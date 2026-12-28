@@ -12,8 +12,9 @@
  * happened at propose time).
  *
  * Every alert is saved with the progress that produced it and is retried
- * until the receiver accepts it. An outage means retrying, never forgetting,
- * and an alert that is refused holds back only later alerts for its own pocket.
+ * until the receiver accepts it. Each has its own retries: one that is refused
+ * holds back no other, not even for its own pocket. Only a full outbox gives an
+ * alert up, after a day of refusals, and writes it to the log.
  *
  * Environment:
  *   RPC_URL (default http://127.0.0.1:8899)
