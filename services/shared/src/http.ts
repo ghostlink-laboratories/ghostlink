@@ -3,10 +3,12 @@
  *
  * Hardening that every service inherits: bounded request bodies, generic
  * CORS preflight (browser apps call the relayer and solver directly),
- * 4xx for client mistakes, opaque 5xx for everything else, and server
- * timeouts so slow clients cannot pin connections.
+ * 4xx for client mistakes, opaque 5xx for everything else, per-client
+ * limits on connections and unfinished bodies, a deadline for each body,
+ * and `/health` and `/ready` answers that no other request can hold up.
  */
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import { isIPv6 } from "node:net";
 import bs58 from "bs58";
 
 export type Handler = (req: {
@@ -21,6 +23,7 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly headers: Readonly<Record<string, string>> = {},
   ) {
     super(message);
     this.name = "HttpError";
@@ -28,6 +31,9 @@ export class HttpError extends Error {
 }
 
 export const badRequest = (message: string) => new HttpError(400, message);
+const busy = () => new HttpError(503, "service busy; retry the same request", { "retry-after": "1" });
+/** Cheap, body-free answers that monitors and proxies rely on: never refused for lack of capacity. */
+const HEALTH_PATHS: readonly string[] = ["/health", "/ready"];
 
 /**
  * Decodes base58 text from a request into exactly `size` bytes. Decoding time grows with the
@@ -53,10 +59,21 @@ export interface RouterOptions {
   errorProperty?: "error" | "message";
   /** Largest accepted request body; default 64 KiB. */
   maxBodyBytes?: number;
-  /** Includes requests still reading a body and handlers whose client disconnected. */
+  /**
+   * Handlers running at once, including those whose client disconnected; default 64. As many
+   * request bodies may be arriving at once, counted separately. `/health` and `/ready` are exempt.
+   */
   maxInFlight?: number;
-  /** Bound idle/slow connections as well as dispatched requests. */
+  /** Bound idle/slow connections as well as dispatched requests; default 512. */
   maxConnections?: number;
+  /** Open connections from one client address; default 64. Not applied with `trustProxy`, where every connection is the proxy's. */
+  maxConnectionsPerClient?: number;
+  /** Unfinished request bodies from one client (`clientIp`); default 8. */
+  maxBodiesPerClient?: number;
+  /** Time a whole request body may take to arrive; default 10 seconds. */
+  bodyTimeoutMs?: number;
+  /** Take client addresses from X-Forwarded-For (only behind a proxy you control). */
+  trustProxy?: boolean;
   /** `access-control-allow-origin`; default "*" (public read APIs). */
   allowOrigin?: string;
   /** Explicit local-debug opt-in only; provider errors can contain secrets. Default false in every environment. */
@@ -64,6 +81,27 @@ export interface RouterOptions {
   /** Called for every unexpected (non-HttpError) failure. */
   onError?: (error: unknown, req: IncomingMessage) => void;
 }
+
+/** Open things per client, with an overall limit. */
+class ClientSlots {
+  private total = 0;
+  private readonly open = new Map<string, number>();
+
+  constructor(private readonly perClient: number, private readonly overall: number) {}
+
+  /** Takes a slot and returns its release, or says which limit is reached. */
+  take(client: string): (() => void) | "client" | "overall" {
+    const held = this.open.get(client) ?? 0;
+    if (held >= this.perClient) return "client";
+    if (this.total >= this.overall) return "overall";
+    this.total++; this.open.set(client, held + 1);
+    return () => {
+      const left = this.open.get(client)! - 1;
+      this.total--; if (left) this.open.set(client, left); else this.open.delete(client);
+    };
+  }
+}
+interface Load { handling: number; bodies: ClientSlots }
 
 export class Router {
   private readonly errorProperty: "error" | "message";
@@ -74,13 +112,21 @@ export class Router {
   private readonly onError: (error: unknown, req: IncomingMessage) => void;
   private readonly maxInFlight: number;
   private readonly maxConnections: number;
+  private readonly maxConnectionsPerClient: number;
+  private readonly maxBodiesPerClient: number;
+  private readonly bodyTimeoutMs: number;
+  private readonly trustProxy: boolean;
 
   constructor(options: RouterOptions = {}) {
     this.errorProperty = options.errorProperty ?? "error";
     this.maxBodyBytes = options.maxBodyBytes ?? 64 * 1024;
     this.maxInFlight = options.maxInFlight ?? 64;
     this.maxConnections = options.maxConnections ?? 512;
-    for (const n of [this.maxBodyBytes, this.maxInFlight, this.maxConnections]) {
+    this.maxConnectionsPerClient = options.maxConnectionsPerClient ?? 64;
+    this.maxBodiesPerClient = options.maxBodiesPerClient ?? 8;
+    this.bodyTimeoutMs = options.bodyTimeoutMs ?? 10_000;
+    this.trustProxy = options.trustProxy ?? false;
+    for (const n of [this.maxBodyBytes, this.maxInFlight, this.maxConnections, this.maxConnectionsPerClient, this.maxBodiesPerClient, this.bodyTimeoutMs]) {
       if (!Number.isSafeInteger(n) || n < 1) throw new RangeError("HTTP limits must be positive integers");
     }
     this.allowOrigin = options.allowOrigin ?? "*";
@@ -118,23 +164,17 @@ export class Router {
   }
 
   server(): Server {
-    let active = 0;
+    const load: Load = { handling: 0, bodies: new ClientSlots(this.maxBodiesPerClient, this.maxInFlight) };
     const server = createServer((req, res) => {
-      if (active >= this.maxInFlight) {
-        res.once("finish", () => req.destroy());
-        send(res, 503, { [this.errorProperty]: "service busy; retry the same request" },
-          { ...this.corsHeaders(), connection: "close", "retry-after": "1" }, req.method === "HEAD");
-        return;
-      }
-      active++;
-      this.dispatch(req, res).catch((e) => {
+      this.dispatch(req, res, load).catch((e) => {
         if (res.destroyed || res.writableEnded) return;
+        if (!req.complete) {
+          // The rest of a refused body is never read.
+          res.setHeader("connection", "close");
+          res.once("finish", () => req.destroy());
+        }
         if (e instanceof HttpError) {
-          if (e.status === 413) {
-            res.setHeader("connection", "close");
-            res.once("finish", () => req.destroy());
-          }
-          send(res, e.status, { [this.errorProperty]: e.message }, this.corsHeaders());
+          send(res, e.status, { [this.errorProperty]: e.message }, { ...this.corsHeaders(), ...e.headers }, req.method === "HEAD");
           return;
         }
         this.onError(e, req);
@@ -144,8 +184,15 @@ export class Router {
           { [this.errorProperty]: this.exposeErrors ? (e instanceof Error ? e.message : String(e)) : "internal error" },
           this.corsHeaders(),
         );
-      }).finally(() => { active--; });
+      });
     });
+    if (!this.trustProxy) {
+      const connections = new ClientSlots(this.maxConnectionsPerClient, this.maxConnections);
+      server.on("connection", (socket) => {
+        const release = connections.take(clientKey(socket.remoteAddress ?? "unknown"));
+        if (typeof release === "string") socket.destroy(); else socket.once("close", release);
+      });
+    }
     // Slow-client protection; JSON APIs never need long-lived requests.
     server.requestTimeout = 30_000;
     server.headersTimeout = 15_000;
@@ -154,7 +201,7 @@ export class Router {
     return server;
   }
 
-  private async dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async dispatch(req: IncomingMessage, res: ServerResponse, load: Load): Promise<void> {
     const url = new URL(req.url ?? "/", "http://localhost");
     const parts = url.pathname.split("/").filter(Boolean);
     const method = req.method === "HEAD" ? "GET" : (req.method ?? "GET");
@@ -183,8 +230,21 @@ export class Router {
         if (method === "OPTIONS") preflightMatch = true;
         continue;
       }
-      const body = method === "POST" ? await this.readJson(req) : undefined;
-      const out = await route.handler({ params, query: url.searchParams, body, raw: req });
+      const metered = method !== "GET" || !HEALTH_PATHS.includes(url.pathname);
+      const checkCapacity = () => { if (metered && load.handling >= this.maxInFlight) throw busy(); };
+      checkCapacity();
+      let body: unknown;
+      if (method === "POST") {
+        const release = load.bodies.take(clientIp(req, this.trustProxy));
+        if (release === "client") throw new HttpError(429, "too many unfinished requests from this address", { "retry-after": "1" });
+        if (release === "overall") throw busy();
+        try { body = await this.readJson(req); } finally { release(); }
+        checkCapacity();
+      }
+      let out: Awaited<ReturnType<Handler>>;
+      if (metered) load.handling++;
+      try { out = await route.handler({ params, query: url.searchParams, body, raw: req }); }
+      finally { if (metered) load.handling--; }
       const headers = { ...cors, ...out.headers };
       if (out.text !== undefined) {
         res.writeHead(out.status ?? 200, { "content-type": "text/plain", ...headers });
@@ -208,7 +268,9 @@ export class Router {
     const text = await new Promise<string>((resolve, reject) => {
       const chunks: Buffer[] = [];
       let total = 0;
+      const timer = setTimeout(() => { req.pause(); fail(new HttpError(408, "request body did not arrive in time")); }, this.bodyTimeoutMs);
       const cleanup = () => {
+        clearTimeout(timer);
         req.off("data", data);
         req.off("end", end);
         req.off("error", fail);
@@ -285,7 +347,24 @@ export class RateLimiter {
 }
 
 /**
- * The caller's address for rate limiting. Only honours X-Forwarded-For
+ * One client per IPv4 address or IPv6 /64: a /64 is the smallest block a
+ * network hands out, so its holder can use any address inside it. A port
+ * some proxies append is dropped, and an IPv4 address mapped into IPv6 is
+ * the same client as the plain address. Other text is its own client.
+ */
+function clientKey(address: string): string {
+  const ip = (/^\[([^\]]+)\](?::\d+)?$/.exec(address)?.[1] ?? address).split("%")[0]!;
+  if (!isIPv6(ip)) return address.replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, "$1");
+  // The URL parser writes every spelling of an address the same way, without embedded IPv4.
+  const [head = "", tail = ""] = new URL(`http://[${ip}]`).hostname.slice(1, -1).split("::");
+  const left = head.split(":").filter(Boolean), right = tail.split(":").filter(Boolean);
+  const groups = [...left, ...Array<string>(8 - left.length - right.length).fill("0"), ...right].map(g => parseInt(g, 16));
+  if (groups[5] === 0xffff && groups.slice(0, 5).every(g => g === 0)) return [groups[6]!, groups[7]!].flatMap(g => [g >> 8, g & 255]).join(".");
+  return groups.slice(0, 4).map(g => g.toString(16)).join(":") + "::/64";
+}
+
+/**
+ * The caller, for rate limiting (`clientKey`). Only honours X-Forwarded-For
  * when the deployment says a trusted proxy sets it; otherwise anyone
  * could pick their own bucket. Uses the rightmost entry: the one the
  * trusted proxy wrote. Earlier entries are client-supplied whenever the
@@ -296,9 +375,9 @@ export function clientIp(req: IncomingMessage, trustProxy = false): string {
     const xff = req.headers["x-forwarded-for"];
     const header = Array.isArray(xff) ? xff.join(",") : xff;
     const last = header?.split(",").at(-1)?.trim();
-    if (last) return last;
+    if (last) return clientKey(last);
   }
-  return req.socket.remoteAddress ?? "unknown";
+  return clientKey(req.socket.remoteAddress ?? "unknown");
 }
 
 /** Limits how many of something run at once (e.g. transactions in flight). */

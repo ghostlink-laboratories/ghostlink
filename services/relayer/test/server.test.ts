@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, randomBytes, sign } from "node:crypto";
+import { request, type ClientRequest } from "node:http";
 import { RelayerJournal, type RelayerLimits } from "../src/journal.js";
 import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
@@ -98,6 +99,50 @@ function sweepable(connection: ReturnType<typeof rpc>) {
 }
 
 describe("relayer fee and creation boundary", () => {
+  it("stays reachable while one client holds unfinished requests open", async () => {
+    await withServer({ trustProxy: true }, async (base, server) => {
+      const open: ClientRequest[] = [];
+      for (let i = 0; i < 70; i++) {
+        const req = request(`${base}/open-session`, { method: "POST", agent: false, headers: { "content-length": "100", "x-forwarded-for": "203.0.113.1" } });
+        req.on("error", () => {}).on("response", response => response.resume()); req.write("{"); open.push(req);
+      }
+      try {
+        await new Promise(resolve => setTimeout(resolve, 200)); await server.operations.refresh();
+        for (const path of ["health", "ready"]) expect((await fetch(`${base}/${path}`)).status, path).toBe(200);
+        const other = await fetch(`${base}/snapshot`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.2" }, body: JSON.stringify(snapshot()) });
+        expect(other.status).toBe(200);
+      } finally { for (const req of open) req.destroy(); }
+    });
+  });
+  it("charges a wallet's or holding's quota only for requests that go ahead, and one address per IPv6 /64", async () => {
+    const connection = Object.assign(rpc(), { getBalance: vi.fn(async () => 1_000_000_000) });
+    await withServer({ connection: connection as unknown as Connection, trustProxy: true }, async base => {
+      let client = 0; // Each request from its own address, so only the wallet and holding quotas can refuse it.
+      const attempt = async (path: string, body: object, from = `198.51.100.${++client}`) => {
+        const r = await fetch(`${base}/${path}`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": from }, body: JSON.stringify(body) });
+        return [r.status, (await r.json()).code];
+      };
+      const wallet = Keypair.generate(), key = createPrivateKey({ format: "der", type: "pkcs8", key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), wallet.secretKey.subarray(0, 32)]) });
+      const registration = (message = randomBytes(80), signature = sign(null, message, key)) => ({ walletPubkey: wallet.publicKey.toBase58(),
+        messageHex: message.toString("hex"), signatureHex: signature.toString("hex"), commitmentHex: "01".repeat(32) });
+      for (let i = 0; i < 5; i++) expect(await attempt("register", registration(undefined, randomBytes(64)))).toEqual([400, "bad_request"]);
+      expect(connection.getBalance).not.toHaveBeenCalled(); // A bad signature costs no provider request either.
+      const held = snapshot(), again = () => ({ ...held, requestIdHex: randomBytes(32).toString("hex") });
+      connection.failSimulation({ InstructionError: [1, "Custom"] });
+      for (let i = 0; i < 5; i++) { // Real signatures can be replayed by anyone who has seen them; they fail simulation.
+        expect(await attempt("register", registration())).toEqual([422, "simulation_failed"]);
+        expect(await attempt("snapshot", again())).toEqual([422, "simulation_failed"]);
+      }
+      connection.failSimulation(null);
+      for (let i = 0; i < 3; i++) expect(await attempt("register", registration())).toEqual([200, undefined]);
+      expect(await attempt("register", registration())).toEqual([429, "rate_limited"]);
+      expect(await attempt("snapshot", held)).toEqual([200, undefined]);
+      expect(await attempt("snapshot", again())).toEqual([429, "snapshot_cooldown"]);
+      const answers = await Promise.all(Array.from({ length: 31 }, (_, i) => attempt("snapshot", {}, `2001:db8:1:2::${(i + 1).toString(16)}`)));
+      expect(answers.filter(([status]) => status === 429)).toHaveLength(1);
+      expect(await attempt("snapshot", {}, "2001:db8:1:3::1")).toEqual([400, "bad_request"]);
+    });
+  });
   it("reserves money once for several openings of one new pocket", async () => {
     const connection = rpc();
     connection.sendRawTransaction.mockRejectedValue(new Error("reply lost"));

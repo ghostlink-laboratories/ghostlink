@@ -89,7 +89,8 @@ export class RelayerSubmission {
       return absentAt === undefined ? observed : this.journal.expire(id, absentAt);
     } catch { return { ...base, state: "unknown", reason: "rpc_or_journal_evidence_unavailable" }; }
   }
-  async submit(id: string, digest: string, prepare: () => Promise<RelayerPacket>, work: RelayerWork = "general"): Promise<RelayerReceipt> {
+  /** `admit` may still refuse a new packet that simulated cleanly, just before money is reserved for it. */
+  async submit(id: string, digest: string, prepare: () => Promise<RelayerPacket>, work: RelayerWork = "general", admit: () => void = () => {}): Promise<RelayerReceipt> {
     this.journal.assertSubmissionAllowed();
     await this.#genesis(); this.journal.checkWritable();
     const claim = this.journal.claim(id, digest, work); let record: RelayerRecord = claim.record;
@@ -100,7 +101,7 @@ export class RelayerSubmission {
         const balance = await this.chain.getBalanceAndContext(new PublicKey(this.journal.scope.payer), { commitment: "confirmed", minContextSlot: packet.minContextSlot });
         context(balance.context.slot, packet.minContextSlot);
         if (!Number.isSafeInteger(balance.value) || balance.value < 0) throw new Error("invalid relayer payer balance");
-        this.preparationGuard(work);
+        this.preparationGuard(work); admit();
         record = this.journal.prepare(id, claim.token, packet, { balanceLamports: BigInt(balance.value), slot: balance.context.slot, minimumReserveLamports: this.minimumReserveLamports });
       }
       catch (e) { this.journal.release(id, claim.token); throw e; }

@@ -91,7 +91,7 @@ export interface SolverDeps {
 }
 
 export function buildServer(deps: SolverDeps): Server & { operations: SolverOperations } {
-  const router = new Router({ exposeErrors: false, onError: () => console.error("solver request failed") });
+  const router = new Router({ exposeErrors: false, trustProxy: deps.trustProxy, onError: () => console.error("solver request failed") });
   const solver = deps.keypair.publicKey;
   if (deps.journal.scope.solver !== solver.toBase58()) throw new Error("solver identity does not match journal");
   const submissions = new SubmissionCoordinator(deps.connection, deps.journal);

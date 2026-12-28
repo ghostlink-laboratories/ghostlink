@@ -1,7 +1,8 @@
 /** The HTTP kit's hardening: bounded bodies, preflight, status mapping. */
 import { describe, expect, it, vi } from "vitest";
 import { once } from "node:events";
-import { request } from "node:http";
+import { request, type ClientRequest } from "node:http";
+import { connect } from "node:net";
 import bs58 from "bs58";
 import { HttpError, RateLimiter, Router, Semaphore, badRequest, clientIp, decodeBase58 } from "../src/index.js";
 import type { IncomingMessage } from "node:http";
@@ -52,7 +53,7 @@ describe("router", () => {
     slow.on("error", () => {}); slow.flushHeaders();
     const [raw] = await incoming;
     try {
-      expect((await fetch(`${url}/ok`)).status).toBe(503);
+      expect((await fetch(`${url}/ok`)).status).toBe(200); // An unfinished body never holds a handler's slot.
       const closed = new Promise<void>(resolve => raw.once("close", resolve)); slow.destroy(); await closed;
       await new Promise(resolve => setImmediate(resolve));
       const controller = new AbortController();
@@ -62,6 +63,61 @@ describe("router", () => {
       release(); await new Promise(resolve => setImmediate(resolve));
       expect((await fetch(`${url}/ok`)).status).toBe(200);
     } finally { slow.destroy(); release?.(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
+
+  /** A POST whose body never finishes, from the client a trusted proxy names. */
+  async function unfinished(url: string, client: string, open: ClientRequest[]): Promise<number | undefined> {
+    const req = request(`${url}/body`, { method: "POST", headers: { "content-length": "100", "x-forwarded-for": client }, agent: false });
+    req.on("error", () => {}); open.push(req); req.write("{");
+    return Promise.race([once(req, "response").then(([response]) => { response.resume(); return response.statusCode as number; }),
+      new Promise<undefined>(resolve => setTimeout(resolve, 150))]);
+  }
+  it("limits unfinished bodies per client and always answers health routes", async () => {
+    const router = new Router({ maxInFlight: 4, maxBodiesPerClient: 2, trustProxy: true });
+    let hold!: () => void; const held = new Promise<void>(resolve => { hold = resolve; });
+    router.post("/body", async () => ({ json: {} })).post("/hold", async () => { await held; return { json: {} }; });
+    router.get("/health", async () => ({ json: {} })).get("/ready", async () => ({ json: {} })).get("/other", async () => ({ json: {} }));
+    const open: ClientRequest[] = [];
+    await withRouter(router, async url => {
+      const post = async (client: string, path = "/body") => (await fetch(url + path, { method: "POST", body: "{}", headers: { "x-forwarded-for": client } })).status;
+      try {
+        expect(await Promise.all([1, 2, 3].map(() => unfinished(url, "203.0.113.1", open)))).toEqual([undefined, undefined, 429]);
+        expect(await post("203.0.113.1")).toBe(429); expect(await post("203.0.113.2")).toBe(200);
+        // Four handlers busy: other work waits its turn, health does not.
+        const busy = Array.from({ length: 4 }, () => post("203.0.113.3", "/hold"));
+        await new Promise(resolve => setTimeout(resolve, 100));
+        expect([await post("203.0.113.2"), (await fetch(`${url}/other`)).status]).toEqual([503, 503]);
+        for (const path of ["/health", "/ready"]) expect((await fetch(url + path)).status, path).toBe(200);
+        hold(); expect(await Promise.all(busy)).toEqual([200, 200, 200, 200]);
+        for (const req of open) req.destroy();
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(await post("203.0.113.1")).toBe(200); // Closing them frees the slots.
+      } finally { hold(); for (const req of open) req.destroy(); }
+    });
+  });
+  it("gives up on a body that does not arrive in time", async () => {
+    const router = new Router({ bodyTimeoutMs: 60 }); router.post("/body", async () => ({ json: {} }));
+    const open: ClientRequest[] = [];
+    await withRouter(router, async url => {
+      const started = performance.now();
+      expect(await unfinished(url, "ignored", open)).toBe(408); expect(performance.now() - started).toBeLessThan(150);
+      if (!open[0]!.destroyed) await once(open[0]!, "close");
+      expect((await fetch(`${url}/body`, { method: "POST", body: "{}" })).status).toBe(200);
+    });
+  });
+  it.each([false, true])("caps open connections per address only where the address is the client's own (trusted proxy: %s)", async trustProxy => {
+    const router = new Router({ maxConnectionsPerClient: 3, trustProxy }); router.get("/health", async () => ({ json: {} }));
+    const server = router.server(); server.listen(0, "127.0.0.1"); await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    const sockets = Array.from({ length: 5 }, () => connect(port, "127.0.0.1").on("error", () => {}));
+    try {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      const count = () => new Promise<number>(resolve => server.getConnections((_, n) => resolve(n)));
+      expect(await count()).toBe(trustProxy ? 5 : 3);
+      for (const socket of sockets) socket.destroy();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
+    } finally { for (const socket of sockets) socket.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
   });
 
   const router = new Router({ maxBodyBytes: 1024, exposeErrors: false, onError: () => undefined });
@@ -233,6 +289,17 @@ describe("clientIp", () => {
     // A proxy that appends keeps whatever the client sent in front of the real address.
     expect(clientIp(req("1.1.1.1, 2.2.2.2, 203.0.113.7"), true)).toBe("203.0.113.7");
     expect(clientIp(req(["1.1.1.1", "203.0.113.7"]), true)).toBe("203.0.113.7");
+  });
+
+  it("treats one IPv6 /64 as one client, and an IPv4 client the same however it is written", () => {
+    const same = (...addresses: string[]) => new Set(addresses.map(a => clientIp(req(undefined, a)))).size;
+    expect(same("2001:db8:1:2::1", "2001:db8:1:2:ffff:eeee:dddd:cccc", "2001:0DB8:0001:0002::9", "2001:db8:1:2::1%eth0")).toBe(1);
+    expect(same("2001:db8:1:2::1", "2001:db8:1:3::1", "2001:db8::1", "::1", "fe80::1")).toBe(5);
+    expect(same("198.51.100.4", "::ffff:198.51.100.4", "::ffff:c633:6404")).toBe(1);
+    expect(same("198.51.100.4", "::ffff:198.51.100.5")).toBe(2);
+    for (const forwarded of ["[2001:db8:1:2::7]:4711", "2001:db8:1:2::8"]) expect(clientIp(req(forwarded), true)).toBe(clientIp(req(undefined, "2001:db8:1:2::1")));
+    expect(clientIp(req("203.0.113.7:4711"), true)).toBe("203.0.113.7");
+    for (const odd of ["unknown", "_hidden", "1:2:3", "[bad]:1"]) expect(clientIp(req(odd), true)).toBe(odd);
   });
 
   it("falls back to the socket address when the header is empty", () => {

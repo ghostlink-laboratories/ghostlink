@@ -23,6 +23,7 @@
  * propose/cancel change, revoke_session. Nothing else is ever built or
  * signed.
  */
+import { createPublicKey, verify } from "node:crypto";
 import type { Server } from "node:http";
 import {
   Connection,
@@ -160,7 +161,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
   const snapshotLimiter = new RateLimiter(1, 60_000);
   const maxSnapshotFee = deps.maxSnapshotFeeLamports ?? 1_000_000n;
   if (typeof maxSnapshotFee !== "bigint" || maxSnapshotFee < 0n) throw new Error("invalid census snapshot fee limit");
-  const router = new Router();
+  const router = new Router({ trustProxy: deps.trustProxy });
 
   function throttle(raw: Parameters<typeof clientIp>[0]): void {
     if (!ipLimiter.allow(clientIp(raw, deps.trustProxy))) throw new HttpError(429, "rate limited");
@@ -176,7 +177,12 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
   interface Preparation { instructions: TransactionInstruction[]; rent: bigint; signers?: Keypair[];
     tokenPairs?: RelayerReceipt["tokenPairs"];
     /** The account this creates, when only one request at a time may be paid to create it. */
-    creates?: PublicKey }
+    creates?: PublicKey;
+    /**
+     * Charges the wallet's or holding's own quota. It runs only once the transaction has simulated
+     * cleanly, so nobody can use up another person's quota with requests that would never land.
+     */
+    admit?: () => void }
   function paid(path: string, prepare: (request: Parameters<Handler>[0]) => Promise<Preparation>): void {
     router.post(path, coded(async request => {
       throttle(request.raw);
@@ -194,8 +200,10 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
           const { ownerActionsOnly } = operations.snapshot();
           throw new HttpError(503, (ownerActionsOnly && operations.generalLimit) || "relayer not ready or busy; retain the original request");
         }
+        let admit: (() => void) | undefined;
         const receipt = await submissions.submit(identity.id, identity.digest, async () => {
             const plan = await prepare(request);
+            admit = plan.admit;
             const latest = await connection.getLatestBlockhashAndContext({ commitment: "confirmed", minContextSlot: operations.minimumSlot });
             if (!Number.isSafeInteger(latest.context.slot) || latest.context.slot < operations.minimumSlot) throw new HttpError(503, "transaction context unavailable");
             const tx = new Transaction({ feePayer: payer.publicKey, ...latest.value }).add(...plan.instructions);
@@ -209,7 +217,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
               // One proof lands once, and one account is created once: reserve money for one attempt at a time.
               // A snapshot is a new observation under each ID, bounded by its own quota.
               ...(path === "/snapshot" ? {} : { exclusive: plan.creates?.toBase58() ?? identity.digest }) };
-        }, work);
+        }, work, () => admit?.());
         return { status: receipt.state === "failed" ? 502 : ["confirmed", "finalized"].includes(receipt.state) ? 200 : 202, json: receipt };
       } finally { release?.(); }
     }));
@@ -243,27 +251,23 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
   paid("/register", async ({ body, raw }) => {
     const req = objectBody(body) as Partial<RegisterRequest>;
     const wallet = pubkey(req.walletPubkey, "walletPubkey");
-    if (!walletLimiter.allow(wallet.toBase58())) throw new HttpError(429, "rate limited");
     const signature = hex(req.signatureHex, 64, "signatureHex");
     const message = hex(req.messageHex, undefined, "messageHex");
     const commitment = hex(req.commitmentHex, 32, "commitmentHex");
+    if (!signedBy(wallet, message, signature)) throw badRequest("signatureHex must be the wallet's signature of messageHex");
     const balance = await connection.getBalance(wallet);
     if (BigInt(balance) < minLamports) throw badRequest("wallet below the minimum balance");
     const pre = ed25519Ix(wallet.toBytes(), signature, message);
     const reg = registerIx(payer.publicKey, wallet, commitment);
     // Registry Binding: discriminator + leaf index + commitment + slot.
-    return { instructions: [pre, reg], rent: await rentFor(8 + 8 + 32 + 8), creates: bindingPda(wallet) };
+    return { instructions: [pre, reg], rent: await rentFor(8 + 8 + 32 + 8), creates: bindingPda(wallet),
+      admit: () => { if (!walletLimiter.allow(wallet.toBase58())) throw new HttpError(429, "rate limited"); } };
   });
 
   paid("/snapshot", async ({ body, raw }) => {
     const req = objectBody(body) as Partial<SnapshotRequest>;
     const wallet = pubkey(req.wallet, "wallet");
     const holding = pubkey(req.holding, "holding");
-    // One snapshot per (wallet, holding) per minute: each one costs the
-    // census fee as well as the network fee.
-    if (!snapshotLimiter.allow(`${wallet.toBase58()}:${holding.toBase58()}`)) {
-      throw new HttpError(429, "that holding was snapshotted less than a minute ago");
-    }
     // The census charges its configured fee into its vault. Pay at most the
     // fee read here, so a fee raised before landing fails instead of costing more.
     let fee: bigint;
@@ -272,7 +276,11 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
     if (fee > maxSnapshotFee) throw new HttpError(503, "census snapshot fee exceeds this relayer's limit");
     // A snapshot transaction may hold only compute-budget and snapshot instructions.
     const ix = snapshotIx(payer.publicKey, wallet, holding, fee);
-    return { instructions: [ix], rent: fee };
+    // One snapshot per (wallet, holding) per minute: each one costs the
+    // census fee as well as the network fee.
+    return { instructions: [ix], rent: fee, admit: () => {
+      if (!snapshotLimiter.allow(`${wallet.toBase58()}:${holding.toBase58()}`)) throw new HttpError(429, "that holding was snapshotted less than a minute ago");
+    } };
   });
 
   paid("/open-session", async ({ body, raw }) => {
@@ -408,6 +416,13 @@ function hex(value: unknown, length: number | undefined, field: string): Uint8Ar
   }
   if (length !== undefined && bytes.length !== length) throw badRequest(`${field} must be ${length} bytes`);
   return bytes;
+}
+
+function signedBy(wallet: PublicKey, message: Uint8Array, signature: Uint8Array): boolean {
+  try {
+    const key = createPublicKey({ format: "der", type: "spki", key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), wallet.toBytes()]) });
+    return verify(null, message, key, signature);
+  } catch { return false; }
 }
 
 function pubkey(value: unknown, field: string): PublicKey {

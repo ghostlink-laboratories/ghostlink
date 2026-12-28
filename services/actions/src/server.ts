@@ -52,7 +52,7 @@ export function buildServer(deps: ActionsDeps): Server & { operations: ActionsOp
     throw new Error("Actions BASE_URL must be an HTTPS origin or loopback HTTP origin");
   }
   const baseUrl = origin.origin;
-  const router = new Router({ errorProperty: "message" }), limiter = new RateLimiter(30, 60_000);
+  const router = new Router({ errorProperty: "message", trustProxy: deps.trustProxy }), limiter = new RateLimiter(30, 60_000);
   const spec = {
     "x-action-version": "2.4",
     "x-blockchain-ids": `solana:${deps.genesisHash.slice(0, 32)}`,
