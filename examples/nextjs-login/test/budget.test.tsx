@@ -308,6 +308,17 @@ describe("opening", () => {
     expect(relayed).toHaveLength(sent);
   }, 30_000);
 
+  it("keeps a key whose opening was sent when the user starts again before the chain shows it", async () => {
+    const cookie = await askedFor();
+    let late: Record<string, string> | undefined;
+    answer = (request) => { late = request; return Response.json({ error: "gone" }, { status: 504 }); };
+    expect(await code(await post(openRoute, cookie, approval()))).toEqual({ status: 503, code: "not_confirmed" });
+    expect((await post(keyRoute, cookie)).status).toBe(200);
+    land(late!);
+    expect((await readBudget(context())).state).toBe("open");
+    expect(keys().signer(user, key.key32)?.key32).toEqual(key.key32);
+  }, 30_000);
+
   it("sends the request once more under a new ID when the first one provably never landed", async () => {
     const cookie = await askedFor();
     answer = (request) => {
