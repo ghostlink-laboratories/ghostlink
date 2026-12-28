@@ -9,16 +9,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { Keypair } from "@solana/web3.js";
+import { Keypair, Transaction } from "@solana/web3.js";
 import bs58 from "bs58";
-import { POCKET, eventDisc, frameAsProgramLogs } from "@ghostlink/service-kit";
+import { POCKET, eventDisc, executeChangeIx, frameAsProgramLogs } from "@ghostlink/service-kit";
 import { WatcherState } from "../dist/state.js";
 if (process.platform === "win32") throw new Error("This drill requires real Unix signal delivery");
 const dir = mkdtempSync(join(tmpdir(), "watcher-drain-")), key = randomBytes(32), genesisHash = Keypair.generate().publicKey.toBase58();
 const keyPath = join(dir, "state.key"), path = join(dir, "watcher.db"), signature = bs58.encode(new Uint8Array(64).fill(7));
 writeFileSync(keyPath, key);
-const after = Buffer.alloc(8); after.writeBigUInt64LE(100n);
-const logs = frameAsProgramLogs(POCKET.toBase58(), ["Program data: " + Buffer.concat([eventDisc("ChangeProposed"), Keypair.generate().publicKey.toBuffer(), after]).toString("base64")]);
+const pocket = Keypair.generate().publicKey, payer = Keypair.generate().publicKey;
+const logs = frameAsProgramLogs(POCKET.toBase58(), ["Program data: " + Buffer.concat([eventDisc("ChangeExecuted"), pocket.toBuffer()]).toString("base64")]);
+const message = new Transaction({ feePayer: payer, recentBlockhash: genesisHash }).add(executeChangeIx(payer, pocket)).compileMessage();
 const children = []; let held, transactionReads = 0, deliveries = 0;
 const receiver = createServer(async (req, res) => { for await (const _ of req) { /* Drain the bounded fixture request. */ } deliveries++; held = () => { res.writeHead(200); res.end(); }; });
 const provider = createServer(async (req, res) => {
@@ -30,7 +31,7 @@ const provider = createServer(async (req, res) => {
   if (call.method === "getTransaction") {
     transactionReads++;
     return reply({ slot: 10, blockTime: null, version: "legacy", meta: { err: null, fee: 0, preBalances: [], postBalances: [], logMessages: logs },
-      transaction: { signatures: [signature], message: { header: { numRequiredSignatures: 1, numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 0 }, accountKeys: [POCKET.toBase58()], recentBlockhash: genesisHash, instructions: [] } } });
+      transaction: { signatures: [signature], message: { header: message.header, accountKeys: message.accountKeys.map(k => k.toBase58()), recentBlockhash: genesisHash, instructions: message.instructions } } });
   }
   res.writeHead(500); res.end("unexpected synthetic method");
 });

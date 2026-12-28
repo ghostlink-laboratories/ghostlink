@@ -7,6 +7,7 @@ import { POCKET, eventDisc, frameAsProgramLogs } from "@ghostlink/service-kit";
 import { vi } from "vitest";
 import { WatcherState, type WatchScope } from "../src/state.js";
 import { Watcher, type WatcherOptions, type Notifier } from "../src/index.js";
+import { confirmed, propose } from "./transaction-fixture.js";
 export const info = (signature: string, slot = 1, err: unknown = null) => ({ signature, slot, err, memo: null, blockTime: 0 });
 export const pocket = Keypair.generate().publicKey;
 const after = Buffer.alloc(8); after.writeBigUInt64LE(100n);
@@ -17,7 +18,8 @@ export function stateWorld() {
   const states: WatcherState[] = []; let now = Date.now();
   const open = (s = scope, target = path, maximum = 1_000_000) => { const db = new WatcherState(target, key, s, () => now, maximum); states.push(db); return db; };
   const chain = { getSlot: vi.fn(async () => 1), getSignaturesForAddress: vi.fn(async (_p?: any, _config?: any) => [info("A")]),
-    getTransaction: vi.fn(async (signature: string): Promise<any> => ({ slot: 1, transaction: { signatures: [signature] }, meta: { err: null, logMessages: proposalLogs } })) };
+    getTransaction: vi.fn(async (signature: string): Promise<any> => confirmed(signature, 1, [propose(pocket)], proposalLogs)),
+    getAccountInfoAndContext: vi.fn(async (_address?: any, _config?: any): Promise<any> => ({ context: { slot: 1 }, value: null })) };
   return { directory, path, key, scope, open, chain, advance: (ms: number) => { now += ms; },
     watcher: (db = open(), notifier: Notifier = { notify: async () => {} }, options: WatcherOptions = {}) => new Watcher(chain as unknown as Connection, notifier, 1n, undefined, db, undefined, options),
     cleanup: () => { for (const db of states) db.close(); key.fill(0); rmSync(directory, { recursive: true, force: true }); } };

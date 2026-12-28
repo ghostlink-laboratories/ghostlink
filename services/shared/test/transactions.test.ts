@@ -7,7 +7,7 @@ import { conservativePolicy } from "@ghostlink/common";
 import {
   CENSUS, LOG_TRUNCATED, POCKET, REGISTRY, bindingPda, cancelChangeIx, censusFeeVaultPda, decodeLogs, eventDisc, executeChangeIx, fillBeginIx, fillEndIx,
   frameAsProgramLogs, ghostLinkInstructions, initializeIx, instructionFacts, openSessionIx, parseLogOverrides, pocketPda, proposeChangeIx, readBindingAccount,
-  readTransaction, registerIx, revokeSessionIx, setSnapshotFeeIx, snapshotIx, sweepHomeIx, withdrawSnapshotFeesIx,
+  UnreadableTransactionError, readListedTransaction, readTransaction, registerIx, revokeSessionIx, setSnapshotFeeIx, snapshotIx, sweepHomeIx, withdrawSnapshotFeesIx,
 } from "../src/index.js";
 
 const key = () => Keypair.generate().publicKey, payer = key(), blockhash = key().toBase58();
@@ -62,6 +62,16 @@ describe("GhostLink instructions of a transaction", () => {
       expect(() => readTransaction(legacy([revoke(pocket)], logs as string[] | null))).toThrow(reason);
     }
   });
+});
+
+it("names the transaction when a reply is absent, another one, failed or unreadable", () => {
+  const pocket = key(), good = { ...legacy([revoke(pocket)], revoked(pocket)), slot: 7 } as any; good.transaction.signatures = ["S"];
+  expect(readListedTransaction("S", 7, good)).toHaveLength(1);
+  for (const [tx, reason] of [[null, /metadata/], [{ ...good, meta: null }, /metadata/], [{ ...good, slot: 8 }, /identity or slot/], [{ ...good, transaction: { ...good.transaction, signatures: ["T"] } }, /identity or slot/],
+    [{ ...good, meta: { ...good.meta, err: "failed" } }, /status contradicts/], [{ ...good, meta: { ...good.meta, err: undefined } }, /status contradicts/], [{ ...good, meta: { ...good.meta, logMessages: null } }, /logs unavailable/]] as const) {
+    const read = () => readListedTransaction("S", 7, tx as any);
+    expect(read).toThrow(UnreadableTransactionError); expect(read).toThrow(/^transaction S cannot be read: /); expect(read).toThrow(reason);
+  }
 });
 
 describe("facts read from an instruction", () => {

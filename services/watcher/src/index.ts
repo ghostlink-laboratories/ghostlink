@@ -28,14 +28,16 @@
  *   WATCHER_JOURNAL_ID — independently pinned encrypted crank-journal identity (funded mode)
  *   WATCHER_TOTAL_BUDGET_LAMPORTS — explicit cumulative fee cap, never reset by restart
  *   WATCHER_MAX_FEE_LAMPORTS — per-packet cap (default 20000)
+ *   WATCHER_LOG_OVERRIDES_PATH — optional JSON file of complete logs for transactions no provider returns whole
  */
 import "./preflight.js"; // First: reports a bad GHOSTLINK_DEPLOYMENT before service-kit loads it.
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
-import { DEPLOYMENT, POCKET, type GhostLinkEvent } from "@ghostlink/service-kit";
+import { DEPLOYMENT, POCKET, UnreadableTransactionError, parseLogOverrides, type GhostLinkEvent } from "@ghostlink/service-kit";
 import {
   StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, portVariable, probeRpc,
   readKeypair, readStorageKey, requireGenesis, requirePin, requireVariable,
@@ -43,7 +45,7 @@ import {
 import { CrankJournal } from "./journal.js";
 import { DurableCranker } from "./crank.js";
 import { WatcherState } from "./state.js";
-import { completeEvents } from "./logs.js";
+import { observeTransaction, type PocketObservation } from "./logs.js";
 export { CrankJournal, DurableCranker, WatcherState };
 
 export interface Notifier {
@@ -84,8 +86,9 @@ export class WebhookNotifier implements Notifier {
   }
 }
 
+/** Alerts for one transaction. Facts read from an instruction stand in for an event whose log line is missing. */
 export function eventsToNotifications(
-  events: GhostLinkEvent[],
+  events: PocketObservation[],
   largeFillUsdE6: bigint,
 ): { subject: string; body: Record<string, unknown> }[] {
   const out: { subject: string; body: Record<string, unknown> }[] = [];
@@ -98,12 +101,15 @@ export function eventsToNotifications(
         subject: "Pocket change proposed — executable after the 24h timelock",
         body: {
           pocket: event.pocket,
-          executableAfterSlot: event.executableAfterSlot.toString(),
+          ...(event.executableAfterSlot === undefined ? {} : { executableAfterSlot: event.executableAfterSlot.toString() }),
           hint: "If this was not you, cancel it or sweep home now.",
         },
       });
     }
-    if (event.kind === "Filled" && event.inValueUsdE6 >= largeFillUsdE6) {
+    if (event.kind === "Filled" && !("inValueUsdE6" in event)) {
+      out.push({ subject: "Fill of unknown value on your pocket", body: { pocket: event.pocket, inMint: event.inMint, inMax: event.inMax.toString(),
+        outMint: event.outMint, hint: "The transaction's log was cut short, so the value of this fill could not be read. Check it." } });
+    } else if (event.kind === "Filled" && event.inValueUsdE6 >= largeFillUsdE6) {
       out.push({
         subject: "Large fill on your pocket",
         body: {
@@ -124,9 +130,9 @@ export class PendingChanges {
   private readonly after = new Map<string, bigint>();
 
   /** Tracks proposals; forgets on execution or cancellation. */
-  observe(events: GhostLinkEvent[]): void {
+  observe(events: PocketObservation[]): void {
     for (const event of events) {
-      if (event.kind === "ChangeProposed") this.after.set(event.pocket, event.executableAfterSlot);
+      if (event.kind === "ChangeProposed" && event.executableAfterSlot !== undefined) this.after.set(event.pocket, event.executableAfterSlot);
       if (event.kind === "ChangeExecuted" || event.kind === "ChangeCanceled") this.after.delete(event.pocket);
     }
   }
@@ -164,7 +170,11 @@ export class PendingChanges {
   }
 }
 
-export interface WatcherOptions { maximumPages?: number; maximumTransactions?: number; maximumDeliveries?: number; maximumTickMs?: number; pageSize?: number }
+interface WatcherLimits { maximumPages?: number; maximumTransactions?: number; maximumDeliveries?: number; maximumTickMs?: number; pageSize?: number }
+export interface WatcherOptions extends WatcherLimits {
+  /** Operator-supplied events for transactions no provider returns whole (`parseLogOverrides`). */
+  logOverrides?: ReadonlyMap<string, GhostLinkEvent[]>;
+}
 export class Watcher {
   private busy = false;
   private stopping = false;
@@ -174,13 +184,15 @@ export class Watcher {
   readonly state: WatcherState;
   readonly status = { lastSuccessAt: null as string | null, lastHeadAdvancedAt: null as string | null,
     lastError: null as string | null, catchingUp: true, pendingTransactions: 0, appliedThroughSlot: 0 };
-  private readonly limits: Required<WatcherOptions>;
+  private readonly limits: Required<WatcherLimits>;
+  private readonly logOverrides: ReadonlyMap<string, GhostLinkEvent[]>;
   constructor(private readonly connection: Connection, private readonly notifier: Notifier, private readonly largeFillUsdE6: bigint,
-    cranker?: Keypair, state?: WatcherState, private readonly journal?: CrankJournal, options: WatcherOptions = {}) {
+    cranker?: Keypair, state?: WatcherState, private readonly journal?: CrankJournal, { logOverrides, ...options }: WatcherOptions = {}) {
+    this.logOverrides = logOverrides ?? new Map();
     if (largeFillUsdE6 < 0n || largeFillUsdE6 > 0xffffffffffffffffn) throw new Error("invalid watcher alert threshold");
     this.limits = { maximumPages: 4, maximumTransactions: 32, maximumDeliveries: 32, maximumTickMs: 10_000, pageSize: 1000, ...options };
     for (const [name, maximum] of Object.entries({ maximumPages: 100, maximumTransactions: 1000, maximumDeliveries: 256, maximumTickMs: 30_000, pageSize: 1000 })) {
-      const value = this.limits[name as keyof WatcherOptions];
+      const value = this.limits[name as keyof WatcherLimits];
       if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new Error("invalid watcher work limits");
     }
     if (cranker && (!state || !journal || state.scope.genesisHash !== journal.scope.genesisHash || state.scope.payer !== cranker.publicKey.toBase58())) throw new Error("funded watcher requires scoped durable state and crank journal");
@@ -223,13 +235,7 @@ export class Watcher {
         const observation = this.state.oldest(); if (!observation) break;
         let delivery = this.state.delivery();
         if (!delivery) {
-          let events: GhostLinkEvent[] = [];
-          if (!observation.failed) {
-            const tx = await this.connection.getTransaction(observation.signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
-            if (!tx?.meta || tx.slot !== observation.slot || tx.transaction.signatures[0] !== observation.signature) throw new Error("watcher transaction identity or metadata unavailable");
-            if (tx.meta.err !== null) throw new Error("watcher transaction status contradicts history");
-            events = completeEvents(tx.meta.logMessages);
-          }
+          const events = observation.failed ? [] : await this.read(observation);
           const candidate = new PendingChanges(); candidate.restore(this.state.snapshot().pending); candidate.observe(events);
           delivery = this.state.prepare(observation, candidate.snapshot(), eventsToNotifications(events, this.largeFillUsdE6));
         }
@@ -250,8 +256,17 @@ export class Watcher {
         if (this.durableCranker && available()) await this.crank(available);
       }
       this.status.lastError = null;
-    } catch (error) { this.status.catchingUp = true; this.status.lastError = "watcher progress failed; preserving durable work"; throw error; }
-    finally { this.busy = false; }
+    } catch (error) {
+      this.status.catchingUp = true;
+      this.status.lastError = error instanceof UnreadableTransactionError ? error.message : "watcher progress failed; preserving durable work";
+      throw error;
+    } finally { this.busy = false; }
+  }
+  private async read(listed: { signature: string; slot: number }): Promise<PocketObservation[]> {
+    const supplied = this.logOverrides.get(listed.signature);
+    if (!supplied) return observeTransaction(this.connection, listed);
+    console.warn(`watcher used the operator-supplied log for transaction ${listed.signature}`);
+    return supplied;
   }
   private async crank(available: () => boolean): Promise<void> {
     this.state.renew(); this.pending.restore(this.state.snapshot().pending);
@@ -267,8 +282,21 @@ export class Watcher {
   }
   start(intervalMs = 5000): NodeJS.Timeout {
     if (!Number.isSafeInteger(intervalMs) || intervalMs < 100 || intervalMs > 30_000) throw new Error("invalid watcher polling interval");
-    return setInterval(() => { void this.tick().catch(() => console.error("watcher poll failed; preserving saved progress")); }, intervalMs);
+    return setInterval(() => { void this.tick().catch(reportPollFailure); }, intervalMs);
   }
+}
+
+/** Provider and receiver errors can carry credentials; only our own diagnosis of a transaction is printed. */
+function reportPollFailure(error: unknown): void {
+  console.error(error instanceof UnreadableTransactionError ? `watcher stopped at an unreadable transaction: ${error.message}; see "Unreadable transactions" in docs/WATCHER-OPERATIONS.md` :
+    "watcher poll failed; preserving saved progress");
+}
+
+function readLogOverrides(path: string | undefined): Map<string, GhostLinkEvent[]> {
+  if (!path) return new Map();
+  let text: string;
+  try { text = readFileSync(path, "utf8"); } catch { throw new StartupError(`WATCHER_LOG_OVERRIDES_PATH: cannot read ${path}`); }
+  try { return parseLogOverrides(text); } catch (error) { throw new StartupError(`WATCHER_LOG_OVERRIDES_PATH: ${(error as Error).message}`); }
 }
 
 // Entry point when run directly.
@@ -318,6 +346,7 @@ async function main() {
           receiver: createHash("sha256").update(env.NOTIFY_WEBHOOK ?? "console").digest("hex"), threshold: threshold.toString() }, stateId));
     } finally { key.fill(0); }
     const watcher = new Watcher(rpc.connection, notifier, threshold, cranker, state, journal, {
+      logOverrides: readLogOverrides(env.WATCHER_LOG_OVERRIDES_PATH),
       maximumPages: Number(env.WATCHER_PAGES_PER_TICK ?? 4), maximumTransactions: Number(env.WATCHER_TRANSACTIONS_PER_TICK ?? 32),
       maximumDeliveries: Number(env.WATCHER_DELIVERIES_PER_TICK ?? 32), maximumTickMs: Number(env.WATCHER_TICK_BUDGET_MS ?? 10_000),
     });
@@ -342,7 +371,7 @@ async function main() {
     };
     const lease = setInterval(() => { try { state!.renew(); } catch { shutdown(true); } }, 15_000);
     process.once("SIGTERM", () => shutdown()); process.once("SIGINT", () => shutdown());
-    void watcher.tick().catch(() => console.error("watcher poll failed; preserving saved progress"));
+    void watcher.tick().catch(reportPollFailure);
     console.log(`ghostlink watcher running on :${port}`);
   } catch (error) { server.close(); rpc.close(); state?.close(); journal?.close(); throw error; }
 }

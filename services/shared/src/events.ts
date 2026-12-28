@@ -321,6 +321,28 @@ export const LOG_TRUNCATED = "Log truncated";
 const MAX_LOG_LINES = 2048, MAX_LOG_BYTES = 64 * 1024;
 const PROGRAMS: ReadonlySet<string> = new Set([DEPLOYMENT.registryProgram, DEPLOYMENT.censusProgram, DEPLOYMENT.pocketProgram]);
 
+/** A transaction a service must read but cannot. The message holds the signature and a fixed reason, never provider text. */
+export class UnreadableTransactionError extends Error {
+  constructor(readonly signature: string, readonly reason: string) {
+    super(`transaction ${signature} cannot be read: ${reason}`); this.name = "UnreadableTransactionError";
+  }
+}
+
+/**
+ * Checks that a `getTransaction` reply is the successful transaction the
+ * history listed, then reads it. Every refusal names the transaction.
+ */
+export function readListedTransaction(signature: string, slot: number, tx: VersionedTransactionResponse | null): InstructionRecord[] {
+  const refuse = (reason: string) => new UnreadableTransactionError(signature, reason);
+  if (!tx?.meta) throw refuse("the RPC did not return its metadata");
+  if (tx.slot !== slot || tx.transaction?.signatures?.[0] !== signature) throw refuse("the RPC returned another identity or slot");
+  if (tx.meta.err !== null) throw refuse("its status contradicts the signature list");
+  try { return readTransaction(tx); } catch (error) { throw refuse((error as Error).message); }
+}
+
+/** The RPC's own refusal for a transaction version newer than the one requested. */
+export function isUnsupportedVersion(error: unknown): boolean { return (error as { code?: unknown } | null)?.code === -32015; }
+
 /** One top-level instruction to a GhostLink program, with its accounts resolved. */
 export interface GhostLinkInstruction { program: string; accounts: string[]; data: Uint8Array }
 /** `events` is null when the transaction's log ended before this instruction's lines were complete. */

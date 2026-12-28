@@ -1,14 +1,16 @@
 import { describe, expect, it, afterEach, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { info, stateWorld } from "./state-fixture.js";
+import { info, pocket, stateWorld } from "./state-fixture.js";
+import { confirmed, propose } from "./transaction-fixture.js";
 const worlds: ReturnType<typeof stateWorld>[] = [];
 const setup = () => { const w = stateWorld(); worlds.push(w); return w; };
 afterEach(() => { for (const w of worlds) w.cleanup(); worlds.length = 0; });
 describe("watcher durable progress regressions", () => {
-  it.each([null, ["Log truncated"], ["Program 11111111111111111111111111111111 invoke [1]"]])("refuses missing or truncated logs: %j", async logs => {
+  it.each([null, [], ["Program 11111111111111111111111111111111 invoke [1]"]])("refuses missing or inconsistent logs of a pocket transaction: %j", async logs => {
     const w = setup(), db = w.open(), notify = vi.fn(async () => {});
-    w.chain.getTransaction.mockResolvedValue({ slot: 1, transaction: { signatures: ["A"] }, meta: { err: null, logMessages: logs } });
-    await expect(w.watcher(db, { notify }).tick()).rejects.toThrow(/logs/);
+    w.chain.getTransaction.mockResolvedValue(confirmed("A", 1, [propose(pocket)], logs));
+    const watcher = w.watcher(db, { notify }); await expect(watcher.tick()).rejects.toThrow(/transaction A cannot be read: transaction logs/);
+    expect(watcher.status.lastError).toMatch(/transaction A cannot be read/);
     expect(db.snapshot().cursor).toBeUndefined(); expect(db.count()).toBe(1); expect(notify).not.toHaveBeenCalled();
   });
   it("rejects contradictory transaction status and identity without moving the cursor", async () => {

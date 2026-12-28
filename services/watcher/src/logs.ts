@@ -1,25 +1,33 @@
-import { POCKET, decodeEventData, decodeLogs } from "@ghostlink/service-kit";
+/** What a confirmed transaction did to pockets, whether or not its log is complete. */
+import { PublicKey, type Connection } from "@solana/web3.js";
+import {
+  DEPLOYMENT, UnreadableTransactionError, instructionFacts, isUnsupportedVersion, readListedTransaction, readPocketAccount,
+  type GhostLinkEvent, type InstructionFacts,
+} from "@ghostlink/service-kit";
 
-/** An incomplete observation must never become an acknowledged empty transaction. */
-export function completeEvents(logs: unknown): ReturnType<typeof decodeLogs> {
-  if (!Array.isArray(logs) || logs.some(line => typeof line !== "string" || /log truncated/i.test(line))) throw new Error("watcher logs unavailable or truncated");
-  if (logs.length > 2048 || logs.reduce((n, line: string) => n + Buffer.byteLength(line), 0) > 64 * 1024) throw new Error("watcher logs exceed work envelope");
-  const stack: string[] = [];
-  for (const line of logs as string[]) {
-    const start = /^Program ([1-9A-HJ-NP-Za-km-z]+) invoke \[(\d+)\]$/.exec(line);
-    if (start) {
-      if (Number(start[2]) !== stack.length + 1) throw new Error("watcher logs have inconsistent invocation depth");
-      stack.push(start[1]!); continue;
-    }
-    if (stack.length === 1 && stack[0] === POCKET.toBase58() && line.startsWith("Program data: ")) {
-      const encoded = line.slice("Program data: ".length), bytes = Buffer.from(encoded, "base64");
-      if (bytes.toString("base64") !== encoded || !decodeEventData(bytes)) throw new Error("watcher logs have malformed protocol event");
-    }
-    const end = /^Program ([1-9A-HJ-NP-Za-km-z]+) (?:success|failed:.*)$/.exec(line);
-    if (end && stack.pop() !== end[1]) throw new Error("watcher logs have inconsistent invocation boundaries");
+/** Facts stand in for an event whose log line is missing; `executableAfterSlot` then comes from the pocket account. */
+export type PocketObservation = GhostLinkEvent | InstructionFacts & { executableAfterSlot?: bigint };
+
+export async function observeTransaction(chain: Connection, listed: { signature: string; slot: number }): Promise<PocketObservation[]> {
+  const { signature, slot } = listed;
+  let tx: Awaited<ReturnType<Connection["getTransaction"]>>;
+  try { tx = await chain.getTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" }); }
+  catch (error) { throw isUnsupportedVersion(error) ? new UnreadableTransactionError(signature, "its version is newer than this service can read") : error; }
+  const out: PocketObservation[] = [];
+  for (const { instruction, events } of readListedTransaction(signature, slot, tx)) {
+    if (instruction.program !== DEPLOYMENT.pocketProgram) continue;
+    if (events) { out.push(...events); continue; }
+    let facts: InstructionFacts | null;
+    try { facts = instructionFacts(instruction); } catch (error) { throw new UnreadableTransactionError(signature, (error as Error).message); }
+    if (facts?.kind === "ChangeProposed") out.push({ ...facts, executableAfterSlot: await proposedSlot(chain, facts.pocket, slot) });
+    else if (facts) out.push(facts);
   }
-  if (stack.length) throw new Error("watcher logs end before invocation completion");
-  const events = decodeLogs(logs);
-  if (events.length > 256) throw new Error("watcher events exceed work envelope");
-  return events;
+  return out;
+}
+
+/** When the pocket's pending change can run; undefined once nothing is pending any more. */
+async function proposedSlot(chain: Connection, pocket: string, slot: number): Promise<bigint | undefined> {
+  const { context, value } = await chain.getAccountInfoAndContext(new PublicKey(pocket), { commitment: "confirmed", minContextSlot: slot });
+  if (!Number.isSafeInteger(context.slot) || context.slot < slot) throw new Error("stale pocket context");
+  try { return value ? readPocketAccount(value).pending?.executableAfterSlot : undefined; } catch { return undefined; }
 }

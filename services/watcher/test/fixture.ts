@@ -11,6 +11,7 @@ import { CrankJournal } from "../src/journal.js";
 import { WatcherState } from "../src/state.js";
 import { Watcher } from "../src/index.js";
 import { DurableCranker } from "../src/crank.js";
+import { confirmed, propose } from "./transaction-fixture.js";
 
 export function world(totalBudgetLamports = 20_000) {
   const directory = mkdtempSync(join(tmpdir(), "ghostlink-crank-test-")), path = join(directory, "crank.sqlite"), state = join(directory, "state.sqlite");
@@ -39,7 +40,7 @@ export function world(totalBudgetLamports = 20_000) {
     sendRawTransaction: vi.fn(async (bytes: Uint8Array) => bs58.encode(Transaction.from(bytes).signature!)),
     confirmTransaction: vi.fn(async () => { status = { slot, confirmations: 1, err: null, confirmationStatus: "confirmed" }; return { value: { err: null }, context: { slot } }; }),
     getSignaturesForAddress: vi.fn(async () => [{ signature: "proposal", slot: 1, err: null, memo: null, blockTime: 0 }]),
-    getTransaction: vi.fn(async () => ({ slot: 1, transaction: { signatures: ["proposal"] }, meta: { err: null, logMessages: logs } })),
+    getTransaction: vi.fn(async () => confirmed("proposal", 1, [propose(pocket)], logs)),
   };
   return { directory, path, state, key, payer, genesis, pocket, scope, open, chain,
     cranker: (j = open()) => new DurableCranker(chain as unknown as Connection, payer, j),
