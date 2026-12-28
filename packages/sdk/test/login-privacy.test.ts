@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { IncrementalTree, commitment, homeHash, registryLeaf, secretToField } from "@ghostlink/common";
 import { GhostLink, sessionPublicKey, softwareSession, type CircuitInput } from "../src/index.js";
 import { fixturePolicy } from "./fixture-policy.js";
+import { loginSignalsOf } from "./prover.js";
 
 const fixture = JSON.parse(readFileSync(new URL("../../../circuits/keys/login_proof.json", import.meta.url), "utf8"));
 
@@ -13,7 +14,7 @@ async function setup() {
   const tree = new IncrementalTree();
   tree.append(registryLeaf(wallet, identity.commitment));
   const inputs: CircuitInput[] = [];
-  const prover = { prove: vi.fn(async (_circuit: string, input: CircuitInput) => { inputs.push(input); return structuredClone(fixture); }) };
+  const prover = { prove: vi.fn(async (_circuit: string, input: CircuitInput) => { inputs.push(input); return { ...structuredClone(fixture), publicSignals: loginSignalsOf(input) }; }) };
   const client = await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin: "https://app.test", prover });
   const params = { identity, expirySlot: 10n, witness: { registry: { walletPubkey: wallet, ...tree.path(0), root: tree.root } } };
   return { client, params, prover, inputs, wallet };
@@ -28,6 +29,18 @@ describe("login proof privacy", () => {
     // A verifier could hash every registered wallet and find this one.
     await expect(client.prove({ ...params, home: wallet })).rejects.toThrow(/must not bind the wallet/);
     expect(prover.prove).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a prover that answers for another login", async () => {
+    const { client, params, prover } = await setup();
+    for (const change of [(s: string[]) => { s[2] = "1"; }, (s: string[]) => { s[8] = "1"; }, (s: string[]) => { s.pop(); }]) {
+      prover.prove.mockImplementationOnce(async (_circuit: string, input: CircuitInput) => {
+        const publicSignals = loginSignalsOf(input);
+        change(publicSignals);
+        return { ...structuredClone(fixture), publicSignals };
+      });
+      await expect(client.prove(params)).rejects.toThrow(/different login/);
+    }
   });
 
   it("requires an explicit home for a pocket authorization", async () => {

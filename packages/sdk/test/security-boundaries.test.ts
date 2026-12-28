@@ -10,6 +10,7 @@ import {
   buildLoginInput, createGhostLinkWallet, createPasskeyFactor, deriveIdentity, derivePocket, fundingOptions,
   GhostLink, normalizeDerToLowS, proveLogin, RelayerClient, softwareSession, sweepDigest, WitnessPendingError,
 } from "../src/index.js";
+import { loginInputOf } from "./prover.js";
 import { verifyLogin } from "../../verify/src/index.js";
 
 const fixture = JSON.parse(readFileSync(new URL("../../../circuits/keys/login_offchain_proof.json", import.meta.url), "utf8"));
@@ -88,7 +89,7 @@ describe("session keys", () => {
 describe("proof and witness boundaries", () => {
   it("returns a verifiable proof and session-signed server challenge from the custom wallet feature", async () => {
     const signer = softwareSession(hexToBytes(vectors.identity.sessionSeed));
-    const proof = await proveLogin({ prove: async () => fixture }, {}, BigInt(vectors.identity.appId));
+    const proof = await proveLogin({ prove: async () => fixture }, loginInputOf(fixture.publicSignals), BigInt(vectors.identity.appId));
     const wallet = createGhostLinkWallet({ login: async () => ({
       appId: proof.appId, appIdBase58: "", proof, signer, expirySlot: BigInt(vectors.identity.expirySlot),
     }) });
@@ -106,11 +107,11 @@ describe("proof and witness boundaries", () => {
     await expect(wallet.features["ghostlink:signIn"].signIn({ challenge: new Uint8Array() })).rejects.toThrow(/server challenge/);
   });
   it("preserves a JSON proof that the backend actually verifies", async () => {
-    const login = await proveLogin({ prove: async () => fixture }, {}, BigInt(vectors.identity.appId));
+    const login = await proveLogin({ prove: async () => fixture }, loginInputOf(fixture.publicSignals), BigInt(vectors.identity.appId));
     const wire = JSON.parse(JSON.stringify({ proof: login.snarkjsProof, publicSignals: login.publicSignals }));
     const result = await verifyLogin({
       ...wire, expectedDomain: vectors.identity.origin,
-      roots: async () => ({ registry: [fixture.publicSignals[0]], census: [fixture.publicSignals[1]] }),
+      roots: async () => ({ registry: [fixture.publicSignals[0]], census: [fixture.publicSignals[1]] }), allowUnboundSession: true,
     });
     expect(result).toEqual({ ok: true, appId: vectors.identity.appId });
     expect(login.proof.a).toHaveLength(64);

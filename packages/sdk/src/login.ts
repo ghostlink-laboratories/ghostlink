@@ -169,10 +169,13 @@ export function buildLoginInput(params: {
     }
   }
 
+  // Without a claim the proof says nothing about holdings, so nothing of a census witness goes in:
+  // its root is a public signal and would tell the site which snapshots the user looked at.
+  const census = claim ? witness.census : undefined;
   const zeroPath = new Array<string>(TREE_DEPTH).fill("0");
   const input: CircuitInput = {
     registry_root: witness.registry.root.toString(),
-    census_root: (witness.census?.root ?? 0n).toString(),
+    census_root: (census?.root ?? 0n).toString(),
     domain_hash: dHash.toString(),
     app_id: id.toString(),
     mint_hi: mint.hi.toString(),
@@ -189,10 +192,10 @@ export function buildLoginInput(params: {
     pk_lo: pk.lo.toString(),
     reg_index: String(witness.registry.index),
     reg_siblings: witness.registry.siblings.map((x) => x.toString()),
-    amount: (witness.census?.amount ?? 0n).toString(),
-    slot: (witness.census?.slot ?? 0n).toString(),
-    cen_index: String(witness.census?.index ?? 0),
-    cen_siblings: witness.census?.siblings.map((x) => x.toString()) ?? zeroPath,
+    amount: (census?.amount ?? 0n).toString(),
+    slot: (census?.slot ?? 0n).toString(),
+    cen_index: String(census?.index ?? 0),
+    cen_siblings: census?.siblings.map((x) => x.toString()) ?? zeroPath,
   };
   return { input, appId: id, domainHash: dHash };
 }
@@ -207,12 +210,21 @@ function resolveMinSlot(p: { claim?: HoldsAtLeastClaim; minSlot?: bigint; curren
   return m > 0n ? m : 0n;
 }
 
+/** The login circuit's public signals, in the order the proof lists them. */
+const LOGIN_SIGNALS = ["registry_root", "census_root", "domain_hash", "app_id", "mint_hi", "mint_lo", "threshold", "min_slot",
+  "session_commitment", "home_hash", "claim_holdings", "authorization_context"] as const;
+
+/** Proves `input` and refuses a prover that answers for anything else. */
 export async function proveLogin(
   prover: Prover,
   input: CircuitInput,
   id: FieldElement,
 ): Promise<LoginProof> {
   const { proof, publicSignals } = await prover.prove("login", input);
+  if (!Array.isArray(publicSignals) || publicSignals.length !== LOGIN_SIGNALS.length ||
+    LOGIN_SIGNALS.some((name, i) => publicSignals[i] !== input[name])) {
+    throw new Error("prover returned a proof for a different login");
+  }
   return {
     appId: id,
     snarkjsProof: proof as object,

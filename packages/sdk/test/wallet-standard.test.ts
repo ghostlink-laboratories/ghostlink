@@ -5,6 +5,7 @@ import { hexToBytes, loginChallengeDigest, toBase58 } from "@ghostlink/common";
 import {
   createGhostLinkWallet, deriveIdentity, proveLogin, signInMessageText, signInOutputToDto, softwareSession, type SolanaSignInInput,
 } from "../src/index.js";
+import { loginInputOf } from "./prover.js";
 import { verifyLogin } from "../../verify/src/index.js";
 
 // Published development vectors and proof, never a user identity.
@@ -22,7 +23,7 @@ describe("wallet standard", () => {
 
   it("encodes the sign-in output as JSON a backend can decode and verify", async () => {
     const signer = softwareSession(hexToBytes(vectors.identity.sessionSeed));
-    const proof = await proveLogin({ prove: async () => fixture }, {}, BigInt(vectors.identity.appId));
+    const proof = await proveLogin({ prove: async () => fixture }, loginInputOf(fixture.publicSignals), BigInt(vectors.identity.appId));
     const wallet = createGhostLinkWallet({ login: async () => ({
       appId: proof.appId, appIdBase58: "", proof, signer, expirySlot: BigInt(vectors.identity.expirySlot),
     }) });

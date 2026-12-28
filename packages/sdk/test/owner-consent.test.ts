@@ -130,8 +130,8 @@ describe("trusted owner consent", () => {
   it("binds the pocket's current revocation epoch and fails a review revoked while proving", async () => {
     const f = setup(), review = await f.controller.review(f.status, f.expected);
     f.readAuthorizationEpoch.mockResolvedValue(3n);
-    // The committed fixture proves epoch zero, so the controller refuses to release it for epoch three.
-    await expect(f.controller.prove(review, f.params)).rejects.toThrow(/different authorization/);
+    // The committed fixture proves epoch zero, so it is refused for epoch three.
+    await expect(f.controller.prove(review, f.params)).rejects.toThrow(/different login/);
     expect(f.params.prover.prove.mock.calls[0]?.[1]).toMatchObject({
       authorization_context: pocketAuthorizationContext(fixturePolicy(), 0, undefined, 3n).toString() });
 
