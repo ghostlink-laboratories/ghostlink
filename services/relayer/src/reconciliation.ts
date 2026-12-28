@@ -1,19 +1,22 @@
 import { type Connection, Transaction } from "@solana/web3.js";
+import { neverLanded } from "./expiry.js";
 import type { RelayerJournal } from "./journal.js";
 import { validateRelayerPacket } from "./submission.js";
 
 export interface RelayerHistoryEntry {
   requestIdHex: string;
   signature?: string;
-  outcome: "verified-finalized" | "unresolved" | "conflict" | "unprepared";
+  outcome: "verified-finalized" | "verified-expired" | "unresolved" | "conflict" | "unprepared";
   reason?: string;
   slot?: number;
 }
 
 /**
  * Reconcile at most 100 retained packets, with four concurrent history reads.
- * No payer key, transaction building or broadcast. Never treats a missing RPC
- * record as nonexecution or evidence that a restored snapshot is complete.
+ * No payer key, transaction building or broadcast. A missing RPC record alone is
+ * never treated as nonexecution: a packet is settled as expired only on finalized
+ * evidence that covers every block it could have landed in. Nothing here is
+ * evidence that a restored snapshot is complete.
  */
 export async function reconcileRetainedRelayerOperations(
   chain: Connection, journal: RelayerJournal, afterId?: string,
@@ -35,7 +38,10 @@ export async function reconcileRetainedRelayerOperations(
       catch { entries[index] = { ...base, outcome: "conflict", reason: "saved_packet_invalid" }; continue; }
       try {
         const found = await chain.getTransaction(packet.signature, { commitment: "finalized", maxSupportedTransactionVersion: 0 });
-        if (!found) { entries[index] = { ...base, outcome: "unresolved", reason: "finalized_history_unavailable" }; continue; }
+        if (!found) {
+          const expired = record.expired || await neverLanded(chain, packet).then(slot => slot !== undefined && journal.expire(record.id, slot).reason === "expired_without_landing");
+          entries[index] = expired ? { ...base, outcome: "verified-expired" } : { ...base, outcome: "unresolved", reason: "finalized_history_unavailable" }; continue;
+        }
         const message = found.transaction.message;
         if (message.version !== "legacy" || !Number.isSafeInteger(found.slot) || found.slot < packet.minContextSlot || found.slot > finalizedSlot ||
           !found.meta || !Number.isSafeInteger(found.meta.fee) || found.meta.fee < 0 || BigInt(found.meta.fee) > BigInt(packet.feeLamports) ||
@@ -43,6 +49,7 @@ export async function reconcileRetainedRelayerOperations(
           entries[index] = { ...base, outcome: "conflict", reason: "finalized_transaction_mismatch" }; continue;
         }
         const state = found.meta.err === null ? "finalized" : "failed";
+        if (record.expired) { entries[index] = { ...base, outcome: "conflict", reason: "saved_expiry_mismatch" }; continue; }
         if (record.observation.confirmationStatus === "finalized" &&
           (record.observation.slot !== found.slot || record.observation.state !== state)) {
           entries[index] = { ...base, outcome: "conflict", reason: "saved_finality_mismatch" }; continue;

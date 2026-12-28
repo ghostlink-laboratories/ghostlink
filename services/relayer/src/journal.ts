@@ -9,6 +9,8 @@ export interface RelayerScope { genesisHash: string; payer: string; pocket: stri
 export interface RelayerPacket {
   rawBase64: string; signature: string; blockhash: string; lastValidBlockHeight: number; minContextSlot: number;
   feeLamports: string; rentLamports: string; tokenPairs?: RelayerReceipt["tokenPairs"];
+  /** What only one packet at a time may be paid to do, such as creating one pocket. */
+  exclusive?: string;
 }
 /** Owner work is revoking, cancelling or sweeping a pocket that already exists; everything else is general. */
 export type RelayerWork = "general" | "owner";
@@ -29,6 +31,8 @@ export interface RelayerRecord {
   /** Absent for general work. */
   work?: "owner";
   chargedAt?: number; observation: RelayerReceipt;
+  /** Proven never to have landed, so its charge and reservation are over. */
+  expired?: true;
   /** Newest processed slot at which this signature was looked up. Never a floor for a confirmed or finalized read. */
   observedSlot: number;
 }
@@ -46,20 +50,24 @@ interface Entry {
   sweepRent: bigint;
   /** A balance read at or after this slot already includes the packet's final effect. */
   finalSlot?: number;
+  /** Set until the packet is seen confirmed or proven expired. */
+  exclusive?: string;
 }
 function entryOf(record: RelayerRecord): Entry {
   const owner = record.work === "owner";
   if (!record.packet) return { leaseUntil: record.lease?.until, owner, sweepRent: 0n };
+  if (record.expired) return { cost: 0n, chargedAt: record.chargedAt, owner, sweepRent: 0n, finalSlot: 0 };
   const { confirmationStatus, slot } = record.observation, rent = BigInt(record.packet.rentLamports);
   return { cost: BigInt(record.packet.feeLamports) + rent, chargedAt: record.chargedAt, owner, sweepRent: owner ? rent : 0n,
-    finalSlot: confirmationStatus === "finalized" && Number.isSafeInteger(slot) ? slot : undefined };
+    finalSlot: confirmationStatus === "finalized" && Number.isSafeInteger(slot) ? slot : undefined,
+    exclusive: confirmationStatus ? undefined : record.packet.exclusive };
 }
 const inWindow = (entry: Entry, now: number) => entry.chargedAt !== undefined && now - entry.chargedAt < SPENDING_WINDOW_MS;
 /**
  * A record that can no longer affect spending, liquidity or a broadcast: a finalized receipt whose
- * slot this balance read covers and whose charge left the rolling 24-hour window, or an expired
- * claim that never saved a packet (nothing is sent before its packet is saved). Pending, confirmed
- * and unknown packets never qualify; they stay reserved until reconciled.
+ * slot this balance read covers, or a packet proven never to have landed, once a day has passed
+ * since it was charged; or an expired claim that never saved a packet (nothing is sent before its
+ * packet is saved). Other packets never qualify; they stay reserved until reconciled.
  */
 function settled(entry: Entry, balanceSlot: number, now: number): boolean {
   if (entry.cost === undefined) return entry.leaseUntil !== undefined && entry.leaseUntil <= now;
@@ -274,6 +282,9 @@ export class RelayerJournal {
       const cost = BigInt(packet.feeLamports) + BigInt(packet.rentLamports);
       if (!funding || !Number.isSafeInteger(funding.slot) || funding.slot < packet.minContextSlot || funding.balanceLamports < 0n ||
         funding.minimumReserveLamports < 0n) throw new Error("invalid relayer funding evidence");
+      if (packet.exclusive !== undefined) for (const entry of this.#index().values()) {
+        if (entry.exclusive === packet.exclusive) throw new HttpError(409, "an equivalent request is still in progress; retry it under its original request ID");
+      }
       const budget = this.inspect(funding.slot, now), owner = record.work === "owner", held = owner ? 0n : budget.ownerHeld;
       if (cost > this.dailyBudget - budget.spent - held) throw new HttpError(503, "relayer daily budget exhausted");
       if (owner && BigInt(packet.rentLamports) > this.limits.sweepRentBudget - budget.sweepRent) throw new HttpError(503, "relayer daily sweep rent budget exhausted");
@@ -289,10 +300,24 @@ export class RelayerJournal {
       const r = this.get(id);
       if (!r?.packet || receipt.requestIdHex !== id || receipt.signature !== r.packet.signature) throw new Error("relayer receipt identity mismatch");
       if (!Number.isSafeInteger(slot) || slot < r.observedSlot) throw new Error("stale relayer observation");
-      if (r.observation.confirmationStatus !== "finalized") {
+      if (r.observation.confirmationStatus !== "finalized" && !r.expired) {
         // A disappeared/stale receipt cannot automatically enable a confirmed transaction to be sent again.
         if (r.observation.confirmationStatus !== "confirmed" || receipt.confirmationStatus) r.observation = { ...receipt, tokenPairs: r.packet.tokenPairs };
         r.observedSlot = slot; write(r);
+      }
+      return r.observation;
+    });
+  }
+  /** Ends the charge and reservation of a packet proven never to have landed (`neverLanded`). A confirmed packet is never released. */
+  expire(id: string, slot: number): RelayerReceipt {
+    return this.#change(write => {
+      const r = this.get(id);
+      if (!r?.packet) throw new Error("relayer receipt identity mismatch");
+      if (!Number.isSafeInteger(slot) || slot < r.observedSlot) throw new Error("stale relayer observation");
+      if (!r.expired && !r.observation.confirmationStatus) {
+        r.expired = true; r.observedSlot = slot;
+        r.observation = { requestIdHex: id, signature: r.packet.signature, state: "unknown", reason: "expired_without_landing", tokenPairs: r.packet.tokenPairs };
+        write(r);
       }
       return r.observation;
     });

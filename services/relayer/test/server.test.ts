@@ -98,6 +98,25 @@ function sweepable(connection: ReturnType<typeof rpc>) {
 }
 
 describe("relayer fee and creation boundary", () => {
+  it("reserves money once for several openings of one new pocket", async () => {
+    const connection = rpc();
+    connection.sendRawTransaction.mockRejectedValue(new Error("reply lost"));
+    await withServer({ connection: connection as unknown as Connection }, async (base, server) => {
+      const attempt = async (path: string, body: object) => { const r = await post(base, path, body); return [r.status, (await r.json()).code]; };
+      const again = (body: object) => ({ ...body, requestIdHex: randomBytes(32).toString("hex") });
+      const first = again(opening());
+      expect(await attempt("open-session", first)).toEqual([202, undefined]);
+      // The same proof under another ID, and a different proof for the same pocket.
+      for (const body of [opening(), { ...opening(), proofAHex: "05".repeat(64) }]) expect(await attempt("open-session", again(body))).toEqual([409, "duplicate_request"]);
+      expect(await attempt("open-session", first)).toEqual([202, undefined]); // The original ID still answers.
+      expect(await spent(base, server)).toBe("30010000");
+      expect(await attempt("open-session", again({ ...opening(), appIdHex: "04".repeat(32) }))).toEqual([202, undefined]); // Another pocket is other work.
+      const revoke = ownerAction("revoke");
+      expect(await attempt("owner-action", revoke)).toEqual([202, undefined]);
+      expect(await attempt("owner-action", again(revoke))).toEqual([409, "duplicate_request"]);
+      expect(await spent(base, server)).toBe("60030000");
+    });
+  });
   it("refuses more sweep pairs than one transaction holds and names the real maximum", async () => {
     const connection = rpc(), w = sweepable(connection);
     await withServer({ connection: connection as unknown as Connection }, async (base, server) => {

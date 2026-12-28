@@ -42,6 +42,15 @@ function world() {
   return { dir, path, key, scope, open, chain, make, submit: (j: RelayerJournal) => new RelayerSubmission(chain as unknown as Connection, j) };
 }
 const id = "01".repeat(32), digest = "02".repeat(32);
+/** A chain past the packet's last valid height (100) whose history reaches back before the packet. */
+function expired(base: ReturnType<typeof world>["chain"], finalizedHeight: number) {
+  const chain = { ...base, finalizedHeight,
+    getBlockHeight: vi.fn(async (config?: { commitment?: string }) => config?.commitment === "finalized" ? chain.finalizedHeight : 101),
+    getSignatureStatuses: vi.fn(async (): Promise<any> => ({ context: { slot: 200 }, value: [null] })),
+    isBlockhashValid: vi.fn(async () => ({ context: { slot: 160 }, value: false })),
+    getFirstAvailableBlock: vi.fn(async () => 50) };
+  return chain;
+}
 const transactionHistory = (packet: Awaited<ReturnType<ReturnType<typeof world>["make"]>>) => {
   const tx = Transaction.from(Buffer.from(packet.rawBase64, "base64"));
   return { slot: 60, transaction: { message: tx.compileMessage(), signatures: tx.signatures.map(s => bs58.encode(s.signature!)) },
@@ -120,6 +129,21 @@ describe("relayer backup quarantine and retained-history reconciliation", () => 
     getTransaction.mockResolvedValueOnce({ ...good, meta: { err: { InstructionError: [0, "InvalidArgument"] }, fee: 10000 } });
     expect((await reconcileRetainedRelayerOperations(chain as unknown as Connection, j)).entries[0]!.reason).toBe("saved_finality_mismatch");
     expect(j.get(id)!.observation.state).toBe("finalized");
+  });
+
+  it("settles a packet that provably never landed, and only with evidence for the whole range it could land in", async () => {
+    const w = world(), j = w.open(); await w.submit(j).submit(id, digest, w.make); await w.submit(j).submit("03".repeat(32), digest, w.make);
+    const landed = transactionHistory(j.get("03".repeat(32))!.packet!), evidence = expired(w.chain, 101);
+    const chain = { ...evidence, getSlot: vi.fn(async () => 200), getTransaction: vi.fn(async (signature: string) => signature === landed.transaction.signatures[0] ? landed : null) };
+    const run = async () => (await reconcileRetainedRelayerOperations(chain as unknown as Connection, j)).entries.map(e => [e.outcome, e.reason]);
+    chain.getFirstAvailableBlock.mockResolvedValueOnce(51); // This provider no longer holds the first block that could contain it.
+    expect(await run()).toEqual([["unresolved", "finalized_history_unavailable"], ["verified-finalized", undefined]]);
+    expect(j.inspect(200)).toMatchObject({ spent: 20200n, unsettled: 10100n });
+    expect(await run()).toEqual([["verified-expired", undefined], ["verified-finalized", undefined]]);
+    expect(j.inspect(200)).toMatchObject({ spent: 10100n, unsettled: 0n, reconcileIds: [] });
+    expect(await run()).toEqual([["verified-expired", undefined], ["verified-finalized", undefined]]); // Settling twice changes nothing.
+    chain.getTransaction.mockResolvedValueOnce(transactionHistory(j.get(id)!.packet!)); // Better history can still contradict it.
+    expect((await run())[0]).toEqual(["conflict", "saved_expiry_mismatch"]);
   });
 
   it("pages authenticated records and bounds concurrent history requests", async () => {
@@ -246,6 +270,56 @@ describe("durable relayer submissions", () => {
     w.chain.getGenesisHash.mockResolvedValue(Keypair.generate().publicKey.toBase58());
     await expect(service.submit(id, digest, w.make)).rejects.toThrow("chain mismatch");
     expect(w.chain.sendRawTransaction).not.toHaveBeenCalled(); expect(w.make).toHaveBeenCalledOnce();
+  });
+  it("releases an expired packet once finality proves it never landed, and never sends it again", async () => {
+    const w = world(), chain = expired(w.chain, 100); let now = 1_800_000_000_000;
+    const open = () => { const j = new RelayerJournal(w.path, w.key, w.scope, 100000n, () => now); cleanup.push(() => j.close()); return j; };
+    const j = open(), service = new RelayerSubmission(chain as unknown as Connection, j);
+    chain.getBlockHeight.mockResolvedValueOnce(50); expect((await service.submit(id, digest, w.make)).state).toBe("unknown"); // Sent, reply lost, then expired.
+    const held = { spent: 10100n, unsettled: 10100n, reconcileIds: [id] };
+    const stays = async (why: string) => {
+      expect(await service.status(id), why).toMatchObject({ state: "unknown", reason: "blockhash_expired_outcome_unavailable" });
+      expect(j.inspect(1000), why).toMatchObject(held);
+    };
+    await stays("the finalized chain is still at the last valid height");
+    chain.finalizedHeight = 101;
+    chain.isBlockhashValid.mockResolvedValueOnce({ context: { slot: 160 }, value: true }); await stays("the finalized blockhash is still valid");
+    chain.isBlockhashValid.mockResolvedValueOnce({ context: { slot: 49 }, value: false }); await stays("the finalized read is older than the packet");
+    chain.getFirstAvailableBlock.mockResolvedValueOnce(51); await stays("history starts after the packet could land");
+    chain.getFirstAvailableBlock.mockRejectedValueOnce(new Error("method unavailable")); await stays("history cannot be checked");
+    chain.getSignatureStatuses.mockResolvedValueOnce({ context: { slot: 200 }, value: [null] })
+      .mockResolvedValueOnce({ context: { slot: 200 }, value: [{ slot: 60, confirmationStatus: "finalized", err: null }] }); await stays("the signature appeared after finality");
+    chain.getSignatureStatuses.mockResolvedValueOnce({ context: { slot: 200 }, value: [null] })
+      .mockResolvedValueOnce({ context: { slot: 159 }, value: [null] }); await stays("the last lookup is older than the finalized read");
+    chain.sendRawTransaction.mockClear();
+    const receipt = { requestIdHex: id, signature: j.get(id)!.packet!.signature, state: "unknown", reason: "expired_without_landing" };
+    expect(await service.status(id)).toMatchObject(receipt);
+    expect(j.inspect(1000)).toMatchObject({ records: 1, spent: 0n, unsettled: 0n, reconcileIds: [], prunable: [] });
+    // The outcome survives a restart and stays readable for a day; the same request is never prepared or sent again.
+    const again = open(); expect(again.inspect(1000)).toEqual(j.inspect(1000));
+    expect(await new RelayerSubmission(chain as unknown as Connection, again).submit(id, digest, w.make)).toMatchObject(receipt);
+    expect(chain.sendRawTransaction).not.toHaveBeenCalled(); expect(w.make).toHaveBeenCalledOnce();
+    now += 86_400_000; expect(j.inspect(1000).prunable).toEqual([id]);
+  });
+  it("never releases a packet that was seen confirmed", async () => {
+    const w = world(), chain = expired(w.chain, 101), j = w.open(), service = new RelayerSubmission(chain as unknown as Connection, j);
+    chain.getSignatureStatuses.mockResolvedValueOnce({ context: { slot: 60 }, value: [{ slot: 55, confirmationStatus: "confirmed", err: null }] });
+    expect((await service.submit(id, digest, w.make)).state).toBe("confirmed");
+    expect((await service.status(id)).state).toBe("confirmed");
+    expect(j.inspect(1000)).toMatchObject({ spent: 10100n, unsettled: 10100n, reconcileIds: [id] });
+  });
+  it("holds one reservation per exclusive key until its outcome is known", async () => {
+    const w = world(), chain = expired(w.chain, 101), j = w.open(), service = new RelayerSubmission(chain as unknown as Connection, j);
+    const make = async () => ({ ...await w.make(), exclusive: "pocket" }), ids = ["0a", "0b", "0c"].map(byte => byte.repeat(32));
+    chain.getBlockHeight.mockResolvedValue(50);
+    const results = await Promise.allSettled(ids.map(requestId => service.submit(requestId, digest, make)));
+    expect(results.map(r => r.status).sort()).toEqual(["fulfilled", "rejected", "rejected"]);
+    for (const r of results) if (r.status === "rejected") expect(r.reason).toMatchObject({ status: 409 });
+    expect(j.inspect(50)).toMatchObject({ records: 1, spent: 10100n });
+    await service.submit("0d".repeat(32), digest, w.make); // Other work is unaffected.
+    const winner = ids[results.findIndex(r => r.status === "fulfilled")]!, loser = ids.find(requestId => requestId !== winner)!;
+    chain.getBlockHeight.mockResolvedValue(101); expect((await service.status(winner)).reason).toBe("expired_without_landing");
+    await service.submit(loser, digest, make); expect(j.inspect(50)).toMatchObject({ records: 3, spent: 10100n });
   });
   it("prunes only settled records and frees capacity, never an unresolved packet or a restored journal", async () => {
     const w = world(); let now = 1_800_000_000_000;

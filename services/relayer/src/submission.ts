@@ -3,6 +3,7 @@ import { relayerRequestDigest, type RelayerRoute } from "@ghostlink/common";
 import { assertDeploymentGenesis } from "@ghostlink/common";
 import { DEPLOYMENT, HttpError, POCKET, REGISTRY, CENSUS } from "@ghostlink/service-kit";
 import bs58 from "bs58";
+import { neverLanded } from "./expiry.js";
 import { RelayerJournal, type RelayerPacket, type RelayerReceipt, type RelayerRecord, type RelayerWork } from "./journal.js";
 
 /** Bound to exact JSON content, independent of object-key ordering. Proof regeneration is a new request. */
@@ -66,7 +67,7 @@ export class RelayerSubmission {
     const base = { requestIdHex: id, signature: record.packet?.signature, tokenPairs: record.packet?.tokenPairs };
     try {
       await this.#genesis();
-      if (!record.packet || record.observation.confirmationStatus === "finalized") return record.observation;
+      if (!record.packet || record.expired || record.observation.confirmationStatus === "finalized") return record.observation;
       this.#validate(record.packet);
       const response = await this.chain.getSignatureStatuses([record.packet.signature], { searchTransactionHistory: true });
       const slot = context(response.context.slot, record.observedSlot);
@@ -81,10 +82,11 @@ export class RelayerSubmission {
       // Signature statuses answer at the processed head, which the confirmed head trails. Height
       // is a confirmed read, so its floor is the packet's own confirmed slot, never that one.
       const height = context(await this.chain.getBlockHeight({ commitment: "confirmed", minContextSlot: record.packet.minContextSlot }));
-      const receipt: RelayerReceipt = height > record.packet.lastValidBlockHeight
-        ? { ...base, state: "unknown", reason: "blockhash_expired_outcome_unavailable" }
-        : { ...base, state: "pending" };
-      return this.journal.observe(id, receipt, slot);
+      if (height <= record.packet.lastValidBlockHeight) return this.journal.observe(id, { ...base, state: "pending" }, slot);
+      const observed = this.journal.observe(id, { ...base, state: "unknown", reason: "blockhash_expired_outcome_unavailable" }, slot);
+      if (status || observed.confirmationStatus) return observed;
+      const absentAt = await neverLanded(this.chain, record.packet);
+      return absentAt === undefined ? observed : this.journal.expire(id, absentAt);
     } catch { return { ...base, state: "unknown", reason: "rpc_or_journal_evidence_unavailable" }; }
   }
   async submit(id: string, digest: string, prepare: () => Promise<RelayerPacket>, work: RelayerWork = "general"): Promise<RelayerReceipt> {

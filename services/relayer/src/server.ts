@@ -47,6 +47,7 @@ import {
   Router,
   POCKET_ACCOUNT_SIZE,
   badRequest,
+  bindingPda,
   cancelChangeIx,
   censusConfigPda,
   clientIp,
@@ -102,6 +103,7 @@ const ERROR_CODES: Readonly<Record<string, string>> = {
   "that holding was snapshotted less than a minute ago": "snapshot_cooldown",
   "this relayer only creates pockets for its partner apps": "partner_only",
   "request ID is bound to different content": "request_conflict",
+  "an equivalent request is still in progress; retry it under its original request ID": "duplicate_request",
   "submission not found": "not_found",
   "transaction failed simulation; nothing was reserved or broadcast": "simulation_failed",
   "relayer is draining": "draining",
@@ -172,7 +174,9 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
 
   /** `rent` is every lamport a program takes beyond the network fee: account rent or the census fee. */
   interface Preparation { instructions: TransactionInstruction[]; rent: bigint; signers?: Keypair[];
-    tokenPairs?: RelayerReceipt["tokenPairs"] }
+    tokenPairs?: RelayerReceipt["tokenPairs"];
+    /** The account this creates, when only one request at a time may be paid to create it. */
+    creates?: PublicKey }
   function paid(path: string, prepare: (request: Parameters<Handler>[0]) => Promise<Preparation>): void {
     router.post(path, coded(async request => {
       throttle(request.raw);
@@ -201,7 +205,10 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
               !Number.isSafeInteger(fee.value) || fee.value === null || fee.value < 0 || fee.value > 20_000) throw new HttpError(503, "transaction fee unavailable or excessive");
             return { rawBase64: bytes.toString("base64"), signature: bs58.encode(tx.signature!), blockhash: latest.value.blockhash,
               lastValidBlockHeight: latest.value.lastValidBlockHeight, minContextSlot: latest.context.slot,
-              feeLamports: fee.value.toString(), rentLamports: plan.rent.toString(), tokenPairs: plan.tokenPairs };
+              feeLamports: fee.value.toString(), rentLamports: plan.rent.toString(), tokenPairs: plan.tokenPairs,
+              // One proof lands once, and one account is created once: reserve money for one attempt at a time.
+              // A snapshot is a new observation under each ID, bounded by its own quota.
+              ...(path === "/snapshot" ? {} : { exclusive: plan.creates?.toBase58() ?? identity.digest }) };
         }, work);
         return { status: receipt.state === "failed" ? 502 : ["confirmed", "finalized"].includes(receipt.state) ? 200 : 202, json: receipt };
       } finally { release?.(); }
@@ -245,7 +252,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
     const pre = ed25519Ix(wallet.toBytes(), signature, message);
     const reg = registerIx(payer.publicKey, wallet, commitment);
     // Registry Binding: discriminator + leaf index + commitment + slot.
-    return { instructions: [pre, reg], rent: await rentFor(8 + 8 + 32 + 8) };
+    return { instructions: [pre, reg], rent: await rentFor(8 + 8 + 32 + 8), creates: bindingPda(wallet) };
   });
 
   paid("/snapshot", async ({ body, raw }) => {
@@ -298,7 +305,7 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
       home: pubkey(req.home, "home"),
       policy: req.policy ? policyFromDtoBytes(req.policy) : undefined,
     });
-    return { instructions: [computeBudget(400_000), ix], rent: exists ? 0n : await rentFor(POCKET_ACCOUNT_SIZE) };
+    return { instructions: [computeBudget(400_000), ix], rent: exists ? 0n : await rentFor(POCKET_ACCOUNT_SIZE), creates: exists ? undefined : pocket };
   });
 
   paid("/owner-action", async ({ body, raw }) => {
