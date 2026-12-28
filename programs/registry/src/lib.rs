@@ -39,6 +39,7 @@ pub mod ghostlink_registry {
     /// Creates the tree state. Called once; the deployer has no further
     /// powers afterwards — nothing about the caller is stored.
     pub fn initialize(ctx: Context<Initialize>) -> Result<()> {
+        require!(get_stack_height() == 1, RegistryError::CpiForbidden);
         let slot = Clock::get()?.slot;
         let mut tree = ctx.accounts.tree_state.load_init()?;
         tree.ring().reset(ghostlink_verifier::merkle::empty_root(), slot);

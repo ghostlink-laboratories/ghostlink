@@ -58,6 +58,10 @@ pub mod ghostlink_census {
     /// empty fee vault. Called once; stores nothing about the caller: the
     /// fee and the vault answer to the program's upgrade authority.
     pub fn initialize(ctx: Context<Initialize>) -> Result<()> {
+        require!(
+            get_stack_height() == TRANSACTION_LEVEL_STACK_HEIGHT,
+            CensusError::CpiForbidden
+        );
         let slot = Clock::get()?.slot;
         let mut tree = ctx.accounts.tree_state.load_init()?;
         tree.ring().reset(ghostlink_verifier::merkle::empty_root(), slot);
@@ -173,6 +177,9 @@ pub mod ghostlink_census {
     }
 
     /// Sets the per-snapshot fee. Only the program's upgrade authority.
+    /// Callable from another program on purpose, like `withdraw_fees`: the
+    /// authority's signature is the whole control, and a multisig authority
+    /// can sign only through its own program.
     pub fn set_fee(ctx: Context<SetFee>, fee_lamports: u64) -> Result<()> {
         ctx.accounts.config.fee_lamports = fee_lamports;
         msg!("census snapshot fee set to {} lamports", fee_lamports);
@@ -356,7 +363,7 @@ pub enum CensusError {
     HashFailed,
     #[msg("census tree is full")]
     TreeFull,
-    #[msg("snapshot must be a top-level instruction")]
+    #[msg("must be a top-level instruction")]
     CpiForbidden,
     #[msg("a snapshot transaction may hold only compute-budget and snapshot instructions")]
     ForeignInstruction,

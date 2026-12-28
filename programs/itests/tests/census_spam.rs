@@ -571,6 +571,43 @@ fn snapshot_fee_is_charged_and_only_the_upgrade_authority_moves_it() {
     assert_custom(&err, 6007, "NotAuthority");
 }
 
+/// The trees are created by top-level instructions only. The fee controls
+/// stay callable through a program: their control is the upgrade authority's
+/// signature, which a multisig can give only from inside its own program.
+#[test]
+fn initialize_refuses_cpi_and_the_fee_controls_follow_the_authority_through_it() {
+    let mut h = Harness::new();
+    set_clock(&mut h, bucket_start(10_000));
+    let payer = h.payer.pubkey();
+    let err = h.send_expect_err(&[via_cpi(census_initialize_ix(&payer))], &[]);
+    assert_custom(&err, 6004, "CpiForbidden");
+    let registry = Instruction {
+        program_id: pk(REGISTRY_ID),
+        accounts: vec![AccountMeta::new(payer, true), meta_w(registry_tree_pda()), meta_r(pk(SYSTEM_ID))],
+        data: ix_data("initialize", &()),
+    };
+    let err = h.send_expect_err(&[via_cpi(registry)], &[]);
+    assert_custom(&err, 6001, "CpiForbidden");
+    initialize_census(&mut h);
+    initialize_registry(&mut h);
+
+    let (authority, stranger) = (funded_keypair(&mut h), funded_keypair(&mut h));
+    set_upgrade_authority(&mut h, Some(&authority.pubkey()));
+    let err = h.send_expect_err(&[via_cpi(set_fee_ix(&stranger.pubkey(), 1))], &[&stranger]);
+    assert_custom(&err, 6007, "NotAuthority");
+    h.send(&[via_cpi(set_fee_ix(&authority.pubkey(), 70_000))], &[&authority]).expect("set_fee through a program");
+    assert_eq!(config_fee(&h), 70_000);
+
+    snapshot_native(&mut h, &Pubkey::new_unique()).expect("snapshot at the new fee");
+    let recipient = Pubkey::new_unique();
+    h.svm.airdrop(&recipient, 1_000_000_000).unwrap();
+    let err = h.send_expect_err(&[via_cpi(withdraw_fees_ix(&stranger.pubkey(), &recipient, 70_000))], &[&stranger]);
+    assert_custom(&err, 6007, "NotAuthority");
+    h.send(&[via_cpi(withdraw_fees_ix(&authority.pubkey(), &recipient, 70_000))], &[&authority])
+        .expect("withdraw_fees through a program");
+    assert_eq!(lamports(&h, &recipient), 1_000_070_000);
+}
+
 #[test]
 fn snapshot_refuses_cpi_and_any_instruction_that_could_lend_a_balance() {
     let mut h = Harness::new();
