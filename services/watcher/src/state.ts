@@ -1,19 +1,28 @@
 /** Durable ordered observations and an outbox of alerts that are delivered at least once. */
 import { createHash, randomBytes } from "node:crypto";
 import { PublicKey, type ConfirmedSignatureInfo } from "@solana/web3.js";
+import { LATE_SLOTS } from "@ghostlink/service-kit";
 import { EncryptedSqlite } from "@ghostlink/service-kit/storage";
 
 export interface WatchScope { genesisHash: string; pocketProgram: string; payer: string | null; receiver: string; threshold: string }
 export interface WatchSnapshot { cursor?: string; pending: [string, string][] }
 export interface WatchScan { upperSlot: number; until?: string; before?: string; previousSlot?: number; done: boolean; remaining: number }
-export interface Observation { signature: string; slot: number; failed: boolean }
+export interface Observation { signature: string; slot: number; failed: boolean;
+  /** Listed only after newer ones were processed; `newer` are those of its own slot. */
+  late?: true; newer?: string[];
+  /** Processed before, but this provider lists it after the cursor: only the cursor moves. */
+  known?: true }
 export interface Alert { subject: string; body: Record<string, unknown> }
 /** One processed observation: the pending changes after it and the alerts it raises. */
 export interface Step { observation: Observation; pending: [string, string][]; alerts: Alert[] }
 /** An alert waiting for the receiver. Its body, including `eventId`, never changes while it waits. */
 export interface QueuedAlert extends Alert { sequence: number; queuedAt: number; /** When the receiver first refused it. */ refusedSince?: number }
+/** Behind the saved cursor the list is read on down to the slot `from`; `passed` are the processed ones met in the slot listed last. */
+interface Scan extends WatchScan { from?: number; reached?: boolean; passed?: string[] }
 /** `open` names every undelivered outbox row, so a removed or restored row is noticed. `givenUp` counts abandoned alerts. */
 interface Progress extends WatchSnapshot { outbox: { next: number; open: number[]; givenUp?: number } }
+/** `recorded` describes the table of processed transactions: it has all those from the slot `since` on. */
+interface RecordedProgress extends Progress { recorded: { size: number; since: number } }
 /** Ingestion waits at this many undelivered alerts, unless the oldest can be given up. */
 export const OUTBOX_CAPACITY = 10_000;
 /** How long an alert must have been refused before a full outbox may give it up. */
@@ -27,6 +36,8 @@ export class WatcherState {
   #openedInstanceId!: string;
   #token = randomBytes(32).toString("hex");
   #closed = false;
+  /** Processed transactions a scan can meet again, and the pockets whose pending change they set or cleared. */
+  #recorded = new Map<string, { slot: number; changed: string[] }>();
   constructor(path: string, key: Uint8Array, scope: WatchScope, private readonly clock = Date.now, private readonly maximum = 1_000_000, expectedId?: string) {
     this.scope = Object.freeze({ genesisHash: scope.genesisHash, pocketProgram: scope.pocketProgram, payer: scope.payer,
       receiver: scope.receiver, threshold: scope.threshold });
@@ -61,7 +72,7 @@ export class WatcherState {
         const lease = this.#get<{ token: string; until: number }>("lease");
         if (lease && lease.until > this.clock()) throw new Error("watcher state is already owned by another worker");
         this.#put("lease", { token: this.#token, until: this.clock() + 90_000 });
-        this.#openOutbox();
+        this.#openOutbox(); this.#openRecorded();
       });
     } catch (error) { this.#storage.close(); throw error; }
   }
@@ -88,6 +99,20 @@ export class WatcherState {
       this.#storage.db.prepare("DELETE FROM state WHERE name='delivery'").run();
     }
     this.#put("progress", progress); this.#storage.db.prepare("DELETE FROM state WHERE name='snapshot'").run();
+  }
+  /** State written before processed transactions were recorded starts with those of the next scan. Older ones are not looked for again. */
+  #openRecorded(): void {
+    const table = this.#storage.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recorded'").get(), progress = this.#get<RecordedProgress>("progress")!;
+    if (!table && !progress.recorded) {
+      this.#storage.db.exec("CREATE TABLE recorded (signature TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;");
+      const since = progress.cursor === undefined ? 0 : Math.max(this.#get<number>("through")!, this.#get<Scan>("scan")?.upperSlot ?? 0) + 1;
+      this.#put("progress", { ...progress, recorded: { size: 0, since } } satisfies RecordedProgress); return;
+    }
+    if (table && progress.recorded) for (const { signature, data } of this.#storage.db.prepare("SELECT signature,data FROM recorded").iterate()) {
+      const entry = this.#decode<{ slot: number; changed: string[] }>(data as Uint8Array, `recorded:${signature}`);
+      if (entry.slot >= progress.recorded.since) this.#recorded.set(String(signature), entry);
+    }
+    if (!table || this.#recorded.size !== progress.recorded?.size) throw new Error("watcher record of processed transactions is missing or changed");
   }
   get instanceId(): string | undefined {
     const row = this.#storage.db.prepare("SELECT value FROM metadata WHERE name='watcher-instance-v1'").get();
@@ -129,12 +154,12 @@ export class WatcherState {
     try { this.#storage.transaction(() => { if (this.#get<{ token: string }>("lease")?.token === this.#token) this.#storage.db.prepare("DELETE FROM state WHERE name='lease'").run(); }); }
     finally { this.#closed = true; this.#storage.close(); }
   }
-  #progress(): Progress {
-    this.assertOwned(); const progress = this.#get<Progress>("progress");
+  #progress(): RecordedProgress {
+    this.assertOwned(); const progress = this.#get<RecordedProgress>("progress");
     if (!progress) throw new Error("watcher snapshot is missing"); return progress;
   }
-  snapshot(): WatchSnapshot { const { outbox: _, ...snapshot } = this.#progress(); return snapshot; }
-  scan(): WatchScan | undefined { this.assertOwned(); return this.#get<WatchScan>("scan"); }
+  snapshot(): WatchSnapshot { const { outbox: _, recorded: __, ...snapshot } = this.#progress(); return snapshot; }
+  scan(): Scan | undefined { this.assertOwned(); return this.#get<Scan>("scan"); }
   undelivered(): number { return this.#progress().outbox.open.length; }
   /** Alerts given up since this state was created. */
   givenUp(): number { return this.#progress().outbox.givenUp ?? 0; }
@@ -158,34 +183,42 @@ export class WatcherState {
       this.assertOwned(); slot(upperSlot);
       if (this.scan() || this.count()) throw new Error("watcher scan already active");
       if (upperSlot < this.through()) throw new Error("watcher chain head regressed");
-      this.#put("scan", { upperSlot, until: this.snapshot().cursor, done: false, remaining: 0 } satisfies WatchScan);
+      const { cursor, recorded } = this.#progress();
+      this.#put("scan", { upperSlot, until: cursor, from: recorded.since, done: false, remaining: 0 } satisfies Scan);
     });
   }
+  /**
+   * Stages one page of the list, newest first. Past the saved cursor it goes on to the slot `from`: whatever is
+   * there and was not processed is late, because a provider listed it only after the cursor had moved on.
+   */
   page(before: string | undefined, page: ConfirmedSignatureInfo[], limit: number): void {
     this.#storage.transaction(() => {
       this.assertOwned(); const scan = this.scan();
       if (!scan || scan.done || scan.before !== before || !Array.isArray(page) || page.length > limit) throw new Error("watcher page boundary changed");
-      let previousSlot = scan.previousSlot, reached = false;
+      let previousSlot = scan.previousSlot, ended = false;
       let count = this.count(), seenCount = Number(this.#storage.db.prepare("SELECT COUNT(*) AS n FROM scanned").get()!.n);
       for (const info of page) {
         slot(info.slot);
         if (typeof info.signature !== "string" || !info.signature.length || info.signature.length > 128 || info.err === undefined ||
           info.signature === before || (previousSlot !== undefined && info.slot > previousSlot)) throw new Error("invalid watcher history");
-        if (info.signature === scan.until) { reached = true; break; }
+        const cursor = !scan.reached && info.signature === scan.until; scan.reached ||= cursor;
+        if (scan.reached && info.slot < (scan.from ?? Infinity)) { ended = true; break; }
         if (this.#storage.db.prepare("SELECT 1 FROM scanned WHERE signature=?").get(info.signature)) throw new Error("repeated watcher history");
-        if (seenCount++ >= this.maximum * 2) throw new Error("watcher scan capacity exhausted");
+        if (seenCount++ >= this.maximum * 2 + this.#recorded.size) throw new Error("watcher scan capacity exhausted");
         this.#storage.db.prepare("INSERT INTO scanned VALUES (?)").run(info.signature);
-        if (info.slot <= scan.upperSlot) {
+        const known = cursor || this.#recorded.has(info.signature);
+        if (scan.reached) { if (info.slot !== previousSlot) scan.passed = []; if (known) (scan.passed ??= []).push(info.signature); }
+        if (info.slot <= scan.upperSlot && !(known && scan.reached)) {
           if (count++ >= this.maximum) throw new Error("watcher queue capacity exhausted");
-          const observation: Observation = { signature: info.signature, slot: info.slot, failed: info.err !== null };
+          const observation: Observation = { signature: info.signature, slot: info.slot, failed: info.err !== null, ...(scan.reached ? { late: true, newer: scan.passed } : known ? { known } : {}) };
           this.#storage.db.prepare("INSERT INTO observations VALUES (?,?,?,?,?)").run(scan.remaining, info.signature, info.slot, observation.failed ? 1 : 0,
             this.#encode(observation, `observation:${scan.remaining}:${info.signature}`));
           scan.remaining++;
         }
         previousSlot = info.slot;
       }
-      if (!reached && page.length < limit && scan.until) throw new Error("saved watcher cursor missing from provider history");
-      scan.previousSlot = previousSlot; scan.before = page.at(-1)?.signature ?? before; scan.done = reached || page.length < limit;
+      if (!scan.reached && page.length < limit && scan.until) throw new Error("saved watcher cursor missing from provider history");
+      scan.previousSlot = previousSlot; scan.before = page.at(-1)?.signature ?? before; scan.done = ended || page.length < limit;
       this.#put("scan", scan);
     });
   }
@@ -209,12 +242,20 @@ export class WatcherState {
     const scan = this.scan()!; scan.remaining -= observations.length; this.#put("scan", scan);
     for (const { signature } of observations) this.#storage.db.prepare("DELETE FROM observations WHERE signature=?").run(signature);
   }
-  /** Commits the oldest observations as processed: cursor, pending changes, their alerts and the dequeue, or none of it. */
-  record(steps: Step[]): void {
+  /** The pockets whose pending change was set or cleared by a processed transaction newer than this late one. */
+  changedAfter(late: Observation): Set<string> {
+    return new Set([...this.#recorded].filter(([signature, { slot }]) => slot > late.slot || late.newer?.includes(signature)).flatMap(([, { changed }]) => changed));
+  }
+  /**
+   * Commits the oldest observations as processed: cursor, pending changes, their alerts and the dequeue, or none of it.
+   * `changed` lists the pockets whose pending change a transaction set or cleared. A late one leaves the cursor alone.
+   */
+  record(steps: (Step & { changed?: string[] })[]): void {
     if (!steps.length) return;
+    const recorded = new Map<string, { slot: number; changed: string[] }>();
     this.#storage.transaction(() => {
-      const progress = this.#progress(), queue = this.next(steps.length);
-      for (const [n, { observation, pending, alerts }] of steps.entries()) {
+      const progress = this.#progress(), queue = this.next(steps.length), since = Math.max(progress.recorded.since, (this.scan()?.upperSlot ?? 0) - LATE_SLOTS);
+      for (const [n, { observation, pending, alerts, changed = [] }] of steps.entries()) {
         const first = queue[n];
         if (!first || first.signature !== observation.signature || first.slot !== observation.slot || first.failed !== observation.failed) throw new Error("watcher observation changed");
         if (alerts.length > 256 || pending.length > 100_000) throw new Error("watcher event capacity exhausted");
@@ -224,10 +265,16 @@ export class WatcherState {
           this.#enqueue(progress, { subject: alert.subject, body: { ...alert.body, eventId, signature: first.signature, observedSlot: first.slot,
             observedCommitment: "confirmed", genesisHash: this.scope.genesisHash, pocketProgram: this.scope.pocketProgram } });
         }
-        progress.cursor = first.signature; progress.pending = pending;
+        if (!first.late) progress.cursor = first.signature;
+        progress.pending = pending;
+        if (!first.known && (first.late || first.slot >= since)) {
+          recorded.set(first.signature, { slot: first.slot, changed }); progress.recorded.size++;
+          this.#storage.db.prepare("INSERT INTO recorded VALUES (?,?)").run(first.signature, this.#encode({ slot: first.slot, changed }, `recorded:${first.signature}`));
+        }
       }
       this.#put("progress", progress); this.#dequeue(queue);
     });
+    for (const [signature, entry] of recorded) this.#recorded.set(signature, entry);
   }
   /** Forgets one alert after the receiver accepted it. */
   acknowledge(alert: QueuedAlert): void { this.#remove(alert.sequence, false); }
@@ -259,9 +306,16 @@ export class WatcherState {
     });
   }
   finish(): boolean {
-    return this.#storage.transaction(() => {
+    let forgotten: string[] = [];
+    const finished = this.#storage.transaction(() => {
       this.assertOwned(); const scan = this.scan(); if (!scan?.done || scan.remaining || this.count()) return false;
-      this.#put("through", scan.upperSlot); this.#storage.db.prepare("DELETE FROM state WHERE name='scan'").run(); this.#storage.db.prepare("DELETE FROM scanned").run(); return true;
+      this.#put("through", scan.upperSlot); this.#storage.db.prepare("DELETE FROM state WHERE name='scan'").run(); this.#storage.db.prepare("DELETE FROM scanned").run();
+      const progress = this.#progress(), since = Math.max(progress.recorded.since, scan.upperSlot - LATE_SLOTS);
+      forgotten = [...this.#recorded].filter(([, { slot }]) => slot < since).map(([signature]) => signature);
+      for (const signature of forgotten) this.#storage.db.prepare("DELETE FROM recorded WHERE signature=?").run(signature);
+      progress.recorded = { size: progress.recorded.size - forgotten.length, since }; this.#put("progress", progress); return true;
     });
+    for (const signature of forgotten) this.#recorded.delete(signature);
+    return finished;
   }
 }

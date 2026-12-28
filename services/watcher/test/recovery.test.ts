@@ -37,8 +37,10 @@ describe("watcher recovery", () => {
     await watcher.tick(); expect(delivered).toEqual([]); expect(w.chain.getSignaturesForAddress).toHaveBeenCalledTimes(2);
     watcher.close(); db = w.open(); watcher = w.watcher(db, { notify }, limits);
     for (let n = 0; n < 80 && watcher.status.catchingUp; n++) { const before = delivered.length; await watcher.tick(); expect(delivered.length - before).toBeLessThanOrEqual(2); }
-    expect(w.chain.getSlot).toHaveBeenCalledOnce(); while (db.undelivered()) await watcher.tick();
-    expect(watcher.status.catchingUp).toBe(false); expect(db.snapshot().cursor).toBe("S60");
+    expect(w.chain.getSlot).toHaveBeenCalledOnce(); expect(watcher.status.catchingUp).toBe(false);
+    // Each later scan lists the recent signatures again, which takes several of these small ticks.
+    for (let n = 0; n < 40 && (db.undelivered() || watcher.status.catchingUp); n++) await watcher.tick();
+    expect(db.undelivered()).toBe(0); expect(watcher.status.catchingUp).toBe(false); expect(db.snapshot().cursor).toBe("S60");
     expect(delivered).toEqual(Array.from({ length: 60 }, (_, n) => `S${n + 1}`));
   });
   it("does not alert or schedule a consistently failed transaction", async () => {

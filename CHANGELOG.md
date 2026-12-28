@@ -96,6 +96,7 @@ Also changed:
 - The indexer and the watcher know Anchor's built-in interface (IDL) instruction. It holds no GhostLink event. An instruction they do not know still stops them.
 - The indexer and the watcher ask for 250 signatures at a time instead of 1,000, and for fewer when the provider's answer is too large. They used to repeat the same request.
 - The indexer and the watcher give a provider 10 seconds to return a transaction, not 1.5, and 20 seconds in all. Other reads and other services keep their limits. When one transaction still fails several times in a row while others load, its signature is now in the error and the log, so that you can supply its log. An outage names no transaction.
+- The watcher finds a transaction that the provider lists late, behind the place it had reached, and sends its alert. It looks back 300 slots, about two minutes, on every scan. Before, such a transaction was never read and nothing said so. Saved state is converted at the first start; do not open it with an older version afterwards.
 - An alert that the receiver refuses no longer holds back other alerts. It is retried with growing delays. When 10,000 alerts are waiting, the oldest one refused for at least 24 hours is written to the log in full and given up, so that it cannot stop the watcher for every pocket.
 - The watcher sends a dropped timelock transaction again and replaces an expired one. It used to wait for a finalized answer at a slot that was only processed.
 - A sign-in no longer fails because the indexer was checking its history for a moment.

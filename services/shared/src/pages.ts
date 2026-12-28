@@ -1,7 +1,12 @@
-/** How many signatures to ask an RPC provider for at a time. */
+/** How many signatures to ask an RPC provider for at a time, and how far back. */
 
 /** A page of this many entries fits into one answer whatever the transactions hold. */
 export const DEFAULT_PAGE_SIZE = 250;
+/**
+ * How far behind its saved place a service lists transactions again, for those a provider listed late. A node calls
+ * itself behind at 128 slots unless its operator changed that; this is more than twice as far, about two minutes.
+ */
+export const LATE_SLOTS = 300;
 /** Pages answered at a reduced size before a larger one is tried again. */
 const GROW_AFTER = 4;
 

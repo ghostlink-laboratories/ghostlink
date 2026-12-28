@@ -196,6 +196,9 @@ export interface WatcherOptions extends WatcherLimits {
   /** Operator-supplied events for transactions no provider returns whole (`parseLogOverrides`). */
   logOverrides?: ReadonlyMap<string, GhostLinkEvent[]>;
 }
+/** Whether an event sets or clears a pocket's pending change. */
+const changesPending = (event: PocketObservation): event is PocketObservation & { kind: "ChangeProposed" | "ChangeExecuted" | "ChangeCanceled"; pocket: string } =>
+  event.kind === "ChangeProposed" || event.kind === "ChangeExecuted" || event.kind === "ChangeCanceled";
 /** Pockets whose alerts are sent at the same time. */
 const DELIVERY_WORKERS = 8;
 /** An alert waits 5 s after its first failure, then twice as long each time, up to 5 minutes. */
@@ -318,17 +321,20 @@ export class Watcher {
       await this.ask(() => this.failedReads.test(cursor !== undefined && !this.logOverrides.has(cursor) ? cursor : undefined));
     }
     const reads = await Promise.allSettled(observations.map(async observation =>
-      observation.failed ? [] : await this.pace.turn(available) ? this.read(observation) : undefined));
-    for (const [n, { failed, signature }] of observations.entries()) {
-      const read = reads[n]!; if (!failed && read.status === "fulfilled" && read.value && !this.logOverrides.has(signature)) this.failedReads.loaded(signature);
+      observation.failed || observation.known ? [] : await this.pace.turn(available) ? this.read(observation) : undefined));
+    for (const [n, { failed, known, signature }] of observations.entries()) {
+      const read = reads[n]!; if (!failed && !known && read.status === "fulfilled" && read.value && !this.logOverrides.has(signature)) this.failedReads.loaded(signature);
     }
-    const steps: Step[] = [], candidate = new PendingChanges(); candidate.restore(this.state.snapshot().pending);
+    const steps: (Step & { changed?: string[] })[] = [], candidate = new PendingChanges(); candidate.restore(this.state.snapshot().pending);
     let failure: { error: unknown } | undefined;
     for (const [n, read] of reads.entries()) {
       if (read.status === "rejected") { failure = { error: this.failedReads.failed(observations[n]!.signature, read.reason) }; break; }
       if (!read.value || room <= 0) break; // Its turn never came, or the alerts before it filled the outbox: read it later.
-      candidate.observe(read.value); const alerts = eventsToNotifications(read.value, this.largeFillUsdE6); room -= alerts.length;
-      steps.push({ observation: observations[n]!, pending: candidate.snapshot(), alerts });
+      const observation = observations[n]!, events: PocketObservation[] = read.value, changed = [...new Set(events.filter(changesPending).map(event => event.pocket))];
+      // A late transaction does not undo what newer ones did to the same pocket. Its alerts are sent all the same.
+      const settled = observation.late && this.state.changedAfter(observation); candidate.observe(settled ? events.filter(event => !changesPending(event) || !settled.has(event.pocket)) : events);
+      const alerts = eventsToNotifications(events, this.largeFillUsdE6); room -= alerts.length;
+      steps.push({ observation, pending: candidate.snapshot(), alerts, changed });
     }
     this.state.renew(); this.state.record(steps); this.pending.restore(this.state.snapshot().pending);
     if (failure) throw failure.error;
