@@ -99,15 +99,15 @@ bash scripts/selfhost.sh status --config ~/ghostlink/selfhost.env --wait 300
 
 `start` launches each service as its own `node services/<name>/dist/index.js` process in an otherwise empty environment, never putting an RPC URL or a secret on a command line, where other users of the machine could read it. It writes its PID to `GHOSTLINK_STATE_DIR/run/` and appends its output to `GHOSTLINK_STATE_DIR/logs/<name>.log`, and waits until each answers `/health`. A service that exits during startup is reported with the end of its log, which names the problem (see [troubleshooting](#troubleshooting)). Running services are left alone, so `start` can be repeated after fixing one.
 
-`status` prints one line per service and exits 0 only when every service is running and **ready**; `--wait <seconds>` waits for that. Because the indexer refuses reads while each poll scans, `status` retries a not-ready answer a few times before reporting it. Ready means the service's `/ready` answers 200:
+`status` prints one line per service and exits 0 only when every service is running and **ready**; `--wait <seconds>` waits for that. After a start the indexer is not ready until its first scan has matched the chain. Ready means the service's `/ready` answers 200:
 
 | Service | Ready when |
 | --- | --- |
-| Indexer | It owns its pinned state, its last scan matched finalized history, and ingestion, head progress and root availability were checked in the last 30 seconds. Every poll briefly answers 503 while it scans, so clients retry |
+| Indexer | It owns its pinned state and has trees to serve that matched finalized history less than five minutes ago (`INDEXER_MAX_SNAPSHOT_AGE_MS`). It keeps answering from them while it scans |
 | Relayer | Its RPC answers with advancing slots, its journal is healthy, its payer balance covers the reserve plus outstanding reservations, and its daily budget and capacity have room. `status` lists failing checks, for example `feeReserve` for an unfunded payer |
 | Solver | The same kind of checks for its own payer, journal and chain progress |
 | Actions | Its RPC answers with advancing slots |
-| Watcher | It has caught up with the Pocket program's history in the last 30 seconds |
+| Watcher | It has caught up with the Pocket program's history in the last 30 seconds, and no alert has waited five minutes for your receiver |
 
 `/health` answers as soon as a service listens, ready or not. Put the public ports behind a reverse proxy with TLS and firewall them; the services listen on all interfaces.
 
@@ -157,7 +157,7 @@ node scripts/deployment.mjs fee withdraw <manifest.json> <lamports|all> --to <ad
 
 A log can pass the limit by what a service writes in one hour. Under systemd the journal takes the output and limits its own size, so none of this is needed.
 
-**Upgrading the services:** `git pull`, `pnpm install --frozen-lockfile`, `pnpm -r build`, then `stop` and `start`. Services refuse state they cannot use (an indexer checkpoint from before root-history buckets, for one) instead of changing it, so read the changes and the operations guides before upgrading. Never delete or recreate state to get past a refusal.
+**Upgrading the services:** `git pull`, `pnpm install --frozen-lockfile`, `pnpm -r build`, then `stop` and `start`. Services refuse state they cannot use instead of changing it, so read the changes and the operations guides before upgrading. Never delete or recreate state to get past a refusal. The one exception is the indexer refusing state of an earlier version: it holds nothing that cannot be rebuilt from chain history ([troubleshooting](#troubleshooting)).
 
 **Upgrading the programs:** rebuild for your manifest and run `scripts/deploy-programs.sh` again with the same keys; deploying to existing program IDs upgrades them, which only their upgrade authority can do ([deployments](DEPLOYMENTS.md#4-deploy)). The manifest stays the same as long as the program IDs and verifying keys do. New verifying keys mean new program IDs and a new manifest, so new service state.
 
@@ -229,6 +229,7 @@ Messages name variables, paths, ports and public values only. A damaged keypair 
 
 - **was refused** on state: the state belongs to another manifest, chain, payer, watcher webhook or threshold, its pin or key does not match, or it was restored from a backup and needs reconciliation. Compare with that service's `deployment.json`; do not delete it.
 - **already owned by another worker**: an indexer that crashed holds a 90-second lease; wait for it to expire.
+- **state of an earlier indexer version**: run `stop`, move `GHOSTLINK_STATE_DIR/indexer` aside and run `start`. The runner creates a new state and the indexer rebuilds it from chain history; it is not ready until it has caught up.
 - A relayer that runs but is not ready with `feeReserve`: fund its payer.
 
 ## What this does not give you

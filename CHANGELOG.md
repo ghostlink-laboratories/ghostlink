@@ -43,20 +43,24 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 - **The watcher warns when a session is opened** on a pocket, so that an owner sees one they did not open.
 - `INDEXER_LOG_OVERRIDES_PATH` and `WATCHER_LOG_OVERRIDES_PATH` take a file with the complete logs of transactions that no provider returns whole ([indexer](docs/INDEXER-OPERATIONS.md#unreadable-transactions), [watcher](docs/WATCHER-OPERATIONS.md#unreadable-transactions)).
 - `INDEXER_MAX_SNAPSHOT_AGE_MS`, `INDEXER_FETCH_CONCURRENCY` and `WATCHER_FETCH_CONCURRENCY`.
-- The indexer's `/ready` and `/health` say how old the served trees are. The watcher's say how many alerts are undelivered and since when.
+- `WATCHER_PACE_MS`: the watcher now leaves 120 ms between reads by default, like the indexer.
+- `IncrementalTree.fromLeaves` in `@ghostlink/common` builds a tree from all its leaves at once, with about one hash a leaf instead of 26.
+- The indexer's `/ready` and `/health` say how old the served trees are. The watcher's say how many alerts are undelivered, since when, and how many were given up.
 - Two short benchmarks for the indexer, `services/indexer/bench/throughput.mjs` and `storage.mjs`.
 
 ### Changed
 
 - **Indexer state of an earlier version is not read any more.** Create a new state directory with `initialize.js`; the indexer rebuilds it from chain history ([state](docs/INDEXER-OPERATIONS.md#configuration-and-migration)). Leaves, pockets and activity are now separate encrypted records, so saving a transaction no longer rewrites everything, and the 64 MiB limit is gone.
 - **The indexer keeps answering while it scans.** Reads return 503 only when no scan has matched the chain yet, when the last one that did is older than five minutes by default, or when the chain contradicts it.
-- The indexer and the watcher read transactions in parallel and go on at once while there is history left to read. `INDEXER_PAGES_PER_TICK` now defaults to 20, `INDEXER_TRANSACTIONS_PER_TICK` and `WATCHER_TRANSACTIONS_PER_TICK` to 1,000, `WATCHER_DELIVERIES_PER_TICK` to 256 and `INDEXER_PACE_MS` to 0. `INDEXER_PACE_MS` is now the least time between two requests; set it for a provider with a rate limit.
+- The indexer and the watcher read transactions in parallel and go on at once while there is history left to read. `INDEXER_PAGES_PER_TICK` now defaults to 20, `INDEXER_TRANSACTIONS_PER_TICK` and `WATCHER_TRANSACTIONS_PER_TICK` to 1,000 and `WATCHER_DELIVERIES_PER_TICK` to 256.
+- `INDEXER_PACE_MS` still defaults to 120, but is now the least time between two reads however many run at once. That is about 17 requests a second. Lower it, and `WATCHER_PACE_MS`, on a paid provider. Both services slow down when a provider refuses requests, for example with HTTP 429.
+- **The indexer restarts faster.** It hashes the trees level by level: 4 seconds for 20,000 leaves and 18 for 100,000 on a development PC, instead of over a minute and several minutes.
 - The watcher's `/ready` returns 503 when an alert has waited five minutes. One refused alert no longer makes the whole watcher stop, so monitor this.
 
 ### Fixed
 
 - **A cut transaction log no longer stops the indexer and the watcher for good.** They rebuild what is missing from the transaction and from chain accounts, and the rebuilt trees must still match the chain. Transactions that only mention a GhostLink program are skipped. When something cannot be rebuilt, the message names the transaction and the way out.
-- An alert that the receiver refuses no longer holds back alerts for other pockets. It is retried with growing delays.
+- An alert that the receiver refuses no longer holds back other alerts. It is retried with growing delays. When 10,000 alerts are waiting, the oldest one refused for at least 24 hours is written to the log in full and given up, so that it cannot stop the watcher for every pocket.
 - The watcher sends a dropped timelock transaction again and replaces an expired one. It used to wait for a finalized answer at a slot that was only processed.
 
 ## 0.1.0 — 2026-11-10
