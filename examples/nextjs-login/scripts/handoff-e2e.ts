@@ -10,27 +10,40 @@
  *      machine with the real circuit, and answers.
  *   3. The site's nonce and verify routes accept the sign-in, with a token gate.
  *   4. Replays, other sites and refusals fail as they should.
- *   5. The identity app's owner actions work on a pocket at the site's origin:
- *      look up, revoke, sweep.
+ *   5. The site asks for a pocket: its server makes the session key, the
+ *      identity app proves the approval with the user's home and a lower daily
+ *      limit, the site's server verifies it and opens the pocket through the
+ *      relayer, and the chain shows the approved rules.
+ *   6. The identity app's owner actions work on that pocket (look up, revoke,
+ *      sweep), and the site can ask for a new session after the revoke.
  *
  * Needs the local stack: GHOSTLINK_KEEP_RUNNING=1 bash scripts/localnet-e2e.sh
  * (docs/SETUP.md) and circuits/build. Run: pnpm --filter @ghostlink/example-nextjs-login e2e
  */
 import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ed25519 } from "@noble/curves/ed25519";
-import { bytesToHex, conservativePolicy, hexToBytes, toBase58 } from "@ghostlink/common";
+import { LOCALNET_DEPLOYMENT, bytesToHex, conservativePolicy, hexToBytes, policyHash, toBase58 } from "@ghostlink/common";
 import {
-  GhostLink, HandoffError, deriveIdentity, jsonRpcChainReader, listenForHandoffRequest, requestLogin, sessionPublicKey, softwareSession,
-  type HandoffLoginRequest, type HandoffMessageEvent, type HandoffPopup,
+  GhostLink, HandoffError, deriveIdentity, jsonRpcChainReader, listenForHandoffRequest, policyToDto, requestLogin, requestPocket,
+  type HandoffLoginRequest, type HandoffMessageEvent, type HandoffPocketRequest, type HandoffPopup,
 } from "@ghostlink/sdk";
 import { createProver } from "@ghostlink/prover-wasm";
 import { NATIVE_MINT, approveLogin, explainFailure } from "../../identity-app/lib/approve";
 import { lookupPocket, revokePocket, sweepPocket } from "../../identity-app/lib/owner";
+import { approvePocket, explainPocketFailure } from "../../identity-app/lib/pocket";
+import { POST as forgetRoute } from "../app/api/ghostlink/budget/forget/route";
+import { POST as keyRoute } from "../app/api/ghostlink/budget/key/route";
+import { POST as openRoute } from "../app/api/ghostlink/budget/open/route";
 import { POST as nonceRoute } from "../app/api/ghostlink/nonce/route";
 import { POST as verifyRoute } from "../app/api/ghostlink/verify/route";
-import { sessionCookieId, store } from "../lib/store";
+import { readBudget } from "../lib/budget";
+import { BudgetKeys } from "../lib/budget-keys";
+import { budgetConfig, siteConfig } from "../lib/config";
+import { SESSION_COOKIE, sessionCookieId, store } from "../lib/store";
 
 const RPC = process.env.GHOSTLINK_RPC_URL ?? "http://127.0.0.1:8899";
 const INDEXER = process.env.GHOSTLINK_INDEXER_URL ?? "http://127.0.0.1:8787";
@@ -207,28 +220,78 @@ async function main() {
   check(tooRich instanceof HandoffError && tooRich.code === "failed" && tooRich.identityCode === "not_completed", "an unmet claim tells the site only that the sign-in was not completed");
   ok("replay, another site's proof, a refusal and an unmet claim all fail as expected");
 
-  // ---- 5. owner actions at the site's origin ---------------------------------------
-  const forSite = client.forOrigin(SITE);
-  const witness = await client.witness({ identity, wallet });
-  const home = ed25519.getPublicKey(crypto.getRandomValues(new Uint8Array(32)));
-  // Nothing trades in this run, so the two feeds only have to make the policy a usable one.
+  // ---- 5. a budget for the site ----------------------------------------------------
+  // Nothing trades in this run and these mints do not exist, so the feeds only have to make the policy a usable one.
+  // The identity app's screen would refuse such tokens (lib/pocket.ts, findPocket); its proving code is what runs here.
   const policy = conservativePolicy({ oracleFeeds: [1, 2].map((n) => ({
     mint: new Uint8Array(32).fill(n), feedId: new Uint8Array(32).fill(n + 100), decimals: 9 })) });
-  const bot = softwareSession();
-  const authorization = await forSite.authorizeSession({ identity, witness, session: sessionPublicKey(0, bot.key32), policy, home,
-    expirySlot: (await client.currentSlot()) + 5_000n });
-  await forSite.openSession(authorization, forSite.pocketFor(authorization, home, policy));
-  const opened = await lookupPocket(client, identity, SITE);
-  check(opened.state && opened.state.sessionExpirySlot > 0n, "a pocket with a live session exists at the site");
-  await airdrop(opened.address, SOL / 2n);
-  await revokePocket({ client, identity, wallet, origin: SITE });
-  const revoked = await lookupPocket(client, identity, SITE);
-  check(revoked.state?.sessionExpirySlot === 0n, "revoke ended the session");
-  const homeBefore = await balance(toBase58(home));
-  await sweepPocket({ client, identity, wallet, origin: SITE, mints: [] });
-  const homeAfter = await balance(toBase58(home));
-  check(homeAfter - homeBefore >= SOL / 2n - 10_000_000n, `sweep returned the pocket's SOL home (${homeAfter - homeBefore} lamports)`);
-  ok(`owner actions for ${SITE} from the identity app: lookup, revoke, sweep (${homeAfter - homeBefore} lamports home)`);
+  const files = mkdtempSync(join(tmpdir(), "ghostlink-budget-e2e-"));
+  try {
+    writeFileSync(join(files, "policy.json"), JSON.stringify(policyToDto(policy)));
+    Object.assign(process.env, { BUDGET_POLICY: join(files, "policy.json"), BUDGET_KEY_DIR: join(files, "keys"), BUDGET_SESSION_SLOTS: "5000",
+      BUDGET_KEY_SECRET: bytesToHex(crypto.getRandomValues(new Uint8Array(32))), GHOSTLINK_RELAYER_URL: RELAYER });
+    const cookie = `${SESSION_COOKIE}=${sessionCookieId(verified.headers.get("set-cookie"))}`;
+    const asUser = (route: (r: Request) => Promise<Response>, body: unknown = {}) =>
+      route(new Request(`${SITE}/api`, { method: "POST", headers: { origin: SITE, cookie }, body: JSON.stringify(body) }));
+    const home = ed25519.getPublicKey(crypto.getRandomValues(new Uint8Array(32)));
+    const dailyCapUsdE6 = policy.dailyCapUsdE6 / 4n;
+    async function askForPocket(sessionKey: Uint8Array, answer: (r: HandoffPocketRequest) => Promise<unknown>) {
+      const site = new Win(SITE);
+      site.log = sent;
+      site.onOpen = (popup) => {
+        listenForHandoffRequest({ window: identityWindow(popup), deployment: client.deployment, onRequest: (r) => r.fail("not_completed"),
+          onPocketRequest: (r) => void answer(r).catch((e) => { console.error(e); r.fail(explainPocketFailure(e).code); }) });
+      };
+      return requestPocket({ identityOrigin: ID, window: site as never, deployment: LOCALNET_DEPLOYMENT, sessionKey, sessionSlots: 5_000n, policy,
+        currentSlot: () => client.currentSlot(), timeoutMs: 600_000 });
+    }
+    const approveBudget = async (r: HandoffPocketRequest) => approvePocket({ client, identity, wallet, request: r, wait: { timeoutMs: 300_000 },
+      found: { view: await lookupPocket(client, identity, r.origin), sessionSlots: r.sessionSlots },
+      choice: { home: toBase58(home), accepted: [], dailyCapUsdE6 } });
+    const newKey = async () => hexToBytes((await (await asUser(keyRoute)).json() as { sessionKeyHex: string }).sessionKeyHex);
+
+    const sessionKey = await newKey();
+    const pocket = await askForPocket(sessionKey, approveBudget);
+    check(pocket.created && pocket.policy.dailyCapUsdE6 === dailyCapUsdE6, "the site got the approval, with the lower daily limit the user chose");
+    const opening = await asUser(openRoute, pocket.toBody());
+    check(opening.status === 200, `the site verified the approval and opened the pocket (got ${opening.status} ${await opening.clone().text()})`);
+    const opened = await lookupPocket(client, identity, SITE);
+    check(opened.state && opened.state.sessionExpirySlot === pocket.authorization.expirySlot && opened.address === pocket.pocket, "the pocket has the approved session");
+    check(bytesToHex(opened.state.home) === bytesToHex(home), "the pocket's home is the one the user entered");
+    check(bytesToHex(policyHash(opened.state.policy)) === bytesToHex(policyHash({ ...policy, dailyCapUsdE6 })), "the pocket has the approved rules");
+    const budget = budgetConfig()!, keys = new BudgetKeys(budget.keyDir, budget.keySecret), context = { config: siteConfig(), budget, keys, appId: answer.appId };
+    check((await readBudget(context)).state === "open" && keys.signer(answer.appId, sessionKey), "the site holds the key the chain shows");
+    const declined = await askForPocket(sessionKey, async (r) => r.refuse()).catch((e: unknown) => e);
+    check(declined instanceof HandoffError && declined.code === "refused", "declining a pocket reaches the site as refused");
+    const leakedByPocket = JSON.stringify(sent);
+    for (const secret of [bytesToHex(identity.secret), identity.sField.toString(), identity.commitment.toString(), toBase58(wallet), bytesToHex(wallet)]) {
+      check(!leakedByPocket.includes(secret), "no identity secret, commitment or wallet address reached the site with the pocket");
+    }
+    ok(`the site asked for a budget, the user approved it with a lower limit, and the site's server opened ${pocket.pocket}`);
+
+    // ---- 6. owner actions at the site's origin ---------------------------------------
+    await airdrop(opened.address, SOL / 2n);
+    await revokePocket({ client, identity, wallet, origin: SITE });
+    const revoked = await lookupPocket(client, identity, SITE);
+    check(revoked.state?.sessionExpirySlot === 0n, "revoke ended the session");
+    const stale = await asUser(openRoute, pocket.toBody());
+    check(stale.status === 401, `the approval from before the revoke opens nothing (got ${stale.status})`);
+    const homeBefore = await balance(toBase58(home));
+    await sweepPocket({ client, identity, wallet, origin: SITE, mints: [] });
+    const homeAfter = await balance(toBase58(home));
+    check(homeAfter - homeBefore >= SOL / 2n - 10_000_000n, `sweep returned the pocket's SOL home (${homeAfter - homeBefore} lamports)`);
+    ok(`owner actions for ${SITE} from the identity app: lookup, revoke, sweep (${homeAfter - homeBefore} lamports home)`);
+
+    const again = await askForPocket(await newKey(), approveBudget);
+    check(!again.created && again.policy.dailyCapUsdE6 === dailyCapUsdE6, "a second approval keeps the pocket's own rules");
+    const reopening = await asUser(openRoute, again.toBody());
+    check(reopening.status === 200 && (await readBudget(context)).state === "open", `the site opened a new session after the revoke (got ${reopening.status})`);
+    await asUser(forgetRoute);
+    check((await readBudget(context)).state === "lost", "after forgetting its key the site cannot use the session");
+    ok("a new session after the revoke, under the rules on record; then the site forgot its key");
+  } finally {
+    rmSync(files, { recursive: true, force: true });
+  }
   console.log("handoff end-to-end: all checks passed");
 }
 
