@@ -89,7 +89,7 @@ Time narrows the crowd too. Registering and taking a snapshot are public events 
 - **Users: register and take snapshots ahead of time,** not in the middle of a sign-in.
 - **Identity apps: say so** on the consent screen of a balance check and wherever the user can register or take a snapshot. The reference app does, and its home page suggests the tokens sites have asked about.
 
-This makes matching harder. It does not make it impossible: a snapshot is still public, and a small crowd is still small.
+This makes matching harder. It does not make it impossible: a snapshot is still public, and a small crowd is still small. The site also chooses the token. If few people take snapshots of it, the crowd is small whenever they take them.
 
 For every request with a claim, the consent screen must say in plain words that a small crowd may give the user away, and show the amount in whole tokens when the mint's decimals are known.
 

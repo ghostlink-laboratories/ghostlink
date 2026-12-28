@@ -125,7 +125,7 @@ export function Snapshot() {
         one token now; proofs then show &quot;at least this much&quot; without your address or exact balance. The snapshot
         itself is public: anyone can see that this wallet took one and the balance in it.</p>
       <p style={s.note}>Take snapshots ahead of time, not in the middle of a sign-in. A site can see when each wallet took one and
-        compare that with your visits. One snapshot works for as long as the site accepts it, often a day or more.</p>
+        compare that with your visits. You can use one snapshot again for as long as the site accepts it.</p>
       {asked.length > 0 && (
         <>
           <p style={s.muted}>Tokens that sites asked you about:</p>

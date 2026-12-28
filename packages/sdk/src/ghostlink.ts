@@ -1330,7 +1330,10 @@ function expectedClaim(claim: ProvenClaim | null | LegacyClaimFields): ProvenCla
   return claim;
 }
 
-/** How many expired registrations one `register` call steps over, so a relayer that calls everything expired cannot keep it busy. */
+/**
+ * How many expired registrations one `register` call steps over, so a relayer that calls everything expired cannot keep
+ * it busy. The reference relayer forgets each after a day; a caller's own `requestIdHex` starts a new row of them.
+ */
 const MAX_EXPIRED_REGISTRATIONS = 20;
 
 /**
