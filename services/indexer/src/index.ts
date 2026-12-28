@@ -50,7 +50,8 @@ async function main() {
     const poller = new Poller(rpc.connection, store, undefined, undefined, "finalized", { database, reconcileRoots: true, logOverrides: readLogOverrides(env.INDEXER_LOG_OVERRIDES_PATH),
       ...limits });
     let polling: ReturnType<Poller["start"]> | undefined;
-    const server = buildServer(store, { poller: poller.status, database, maximumSnapshotAgeMs, webhookSecret: env.WEBHOOK_SECRET, onIngestionHint: () => polling?.wake() });
+    const server = buildServer(store, { poller: poller.status, database, maximumSnapshotAgeMs, webhookSecret: env.WEBHOOK_SECRET, onIngestionHint: () => polling?.wake(),
+      trustProxy: env.TRUST_PROXY === "1" });
     await listen(server, port, "PORT");
     polling = poller.start(interval);
     const lease = setInterval(() => {

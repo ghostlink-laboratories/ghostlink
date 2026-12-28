@@ -78,7 +78,7 @@ cp scripts/selfhost.env.example ~/ghostlink/selfhost.env
 | `RPC_URL` (or `RPC_ENDPOINTS_PATH`) | The chain's RPC. HTTPS except on loopback; a provider URL with an API key is a secret ([RPC operations](RPC-OPERATIONS.md)) |
 | `GHOSTLINK_STATE_DIR` | Where state, keys, logs and process IDs go. Outside the checkout |
 
-The runner gives each service only its own keys (by prefix: `INDEXER_*`, `RELAYER_*`, `SOLVER_*` with `JUPITER_*` and `PRICE_ACCOUNTS`, `ACTIONS_*`, `WATCHER_*` with `NOTIFY_WEBHOOK` and `LARGE_FILL_USD_E6`, plus `TRUST_PROXY` for the three that rate-limit clients) and fills in what it derives: the genesis hash, the state paths, the pinned state identities and the ports. The file is parsed as `KEY=VALUE` lines and never executed.
+The runner gives each service only its own keys (by prefix: `INDEXER_*`, `RELAYER_*`, `SOLVER_*` with `JUPITER_*` and `PRICE_ACCOUNTS`, `ACTIONS_*`, `WATCHER_*` with `NOTIFY_WEBHOOK` and `LARGE_FILL_USD_E6`, plus `TRUST_PROXY` for all but the watcher) and fills in what it derives: the genesis hash, the state paths, the pinned state identities and the ports. The file is parsed as `KEY=VALUE` lines and never executed.
 
 **Genesis.** Devnet and mainnet-beta manifests pin their chain. For a localnet manifest without a genesis hash, the first `init` adopts the RPC's genesis and records it in `GHOSTLINK_STATE_DIR/genesis`; set `GHOSTLINK_GENESIS_HASH` to pin it yourself. Afterwards the runner refuses a different value, and every service refuses an RPC that serves another chain.
 

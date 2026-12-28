@@ -33,7 +33,7 @@ async function fixture() {
   const scope = JSON.stringify({ genesisHash, programs: [REGISTRY, CENSUS, POCKET].map(p => p.toBase58()), commitment: "finalized" });
   const statePath = join(dir, "state.sqlite"), state = new IndexerDatabase(statePath, key, scope), stateId = state.instanceId!; state.close();
   const base: Record<string, string> = Object.fromEntries(Object.entries(process.env).filter(([name, value]) =>
-    value !== undefined && !/^(INDEXER_|RPC_|GHOSTLINK_|PORT$|POLL_MS$|PERSIST_PATH$|INGEST_COMMITMENT$)/.test(name)) as [string, string][]);
+    value !== undefined && !/^(INDEXER_|RPC_|GHOSTLINK_|PORT$|POLL_MS$|PERSIST_PATH$|INGEST_COMMITMENT$|TRUST_PROXY$)/.test(name)) as [string, string][]);
   const env = { ...base, INDEXER_GENESIS_HASH: genesisHash, INDEXER_STATE_PATH: statePath, INDEXER_STATE_KEY_PATH: keyPath,
     INDEXER_STATE_ID: stateId, RPC_URL: `http://127.0.0.1:${address.port}`, PORT: String(free.port), POLL_MS: "30000" };
   /** Starts dist/index.js and returns everything it printed once it exits (or once it is listening). */

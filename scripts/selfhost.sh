@@ -154,7 +154,7 @@ service_env() {
   ENV_ARGS=("PATH=$(dirname "$NODE"):/usr/bin:/bin" "HOME=$HOME" "GHOSTLINK_DEPLOYMENT=$MANIFEST")
   for key in RPC_URL RPC_ENDPOINTS_PATH; do [ -z "$(cfg "$key")" ] || ENV_ARGS+=("$key=$(cfg "$key")"); done
   case "$svc" in
-    indexer) pattern='^(INDEXER_.*|WEBHOOK_SECRET)$' ;;
+    indexer) pattern='^(INDEXER_.*|WEBHOOK_SECRET|TRUST_PROXY)$' ;;
     relayer) pattern='^(RELAYER_.*|TRUST_PROXY)$' ;;
     solver) pattern='^(SOLVER_.*|JUPITER_.*|PRICE_ACCOUNTS|TRUST_PROXY)$' ;;
     actions) pattern='^(ACTIONS_.*|TRUST_PROXY)$' ;;

@@ -9,6 +9,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { once } from "node:events";
+import { request } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -223,6 +224,19 @@ describe("indexer store", () => {
       }
       const response = await fetch(`${base}/leaves/registry?limit=10000`);
       expect((await response.json()).leaves).toHaveLength(5000);
+    });
+  });
+
+  it.each([[false, 429], [true, 401]])("counts slow clients behind a proxy apart only when that proxy is trusted (%s)", async (trustProxy, status) => {
+    await withServer(new IndexerStore(), { webhookSecret: "s3cret", trustProxy }, async (base) => {
+      const open = Array.from({ length: 8 }, () => {
+        const req = request(`${base}/webhook`, { method: "POST", headers: { "content-length": "100", "x-forwarded-for": "203.0.113.1" }, agent: false });
+        req.on("error", () => {}); req.write("{"); return req;
+      });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        expect((await fetch(`${base}/webhook`, { method: "POST", headers: { "x-forwarded-for": "203.0.113.2" }, body: "{}" })).status).toBe(status);
+      } finally { for (const req of open) req.destroy(); }
     });
   });
 

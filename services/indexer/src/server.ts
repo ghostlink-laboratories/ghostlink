@@ -27,11 +27,13 @@ export interface ServerOptions {
   maximumSnapshotAgeMs?: number;
   /** Hosted webhooks only wake the ordered poller; they never mutate checkpoint state. */
   onIngestionHint?: () => void;
+  /** Set only behind a proxy you run that writes `x-forwarded-for`: clients are then told apart by it. Default false. */
+  trustProxy?: boolean;
 }
 
 export function buildServer(store: IndexerStore, options: ServerOptions = {}): Server & { drain(): void; readonly active: number } {
   // Webhook batches can be large; everything else is tiny.
-  const router = new Router({ maxBodyBytes: 1024 * 1024 });
+  const router = new Router({ maxBodyBytes: 1024 * 1024, trustProxy: options.trustProxy });
   let draining = false, active = 0;
   const maximumAgeMs = options.maximumSnapshotAgeMs ?? 300_000;
   /** The served trees: every transaction through `slot`, as the chain stood `ageMs` ago. */
