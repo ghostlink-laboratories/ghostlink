@@ -54,7 +54,9 @@ The built-in program IDs are the committed ones in `programs/*/src/lib.rs`. On d
 
 ## Create a deployment
 
-Build the TypeScript packages once (`pnpm install --frozen-lockfile && pnpm -r build`); the tooling below uses `@ghostlink/common`. Program builds and deployment run on Linux or WSL with the [toolchain in setup](SETUP.md).
+Build the TypeScript packages once (`pnpm install --frozen-lockfile && pnpm -r build`); the tooling below uses `@ghostlink/common`. Program builds and deployment run on Linux or WSL with the [toolchain in setup](SETUP.md), or in the [development container](../CONTRIBUTING.md#development-container).
+
+**Mainnet needs ceremony keys.** While this checkout holds the development verifying keys, `scripts/deployment.mjs`, `scripts/build-programs.sh` and `scripts/deploy-programs.sh` refuse every `mainnet-beta` manifest: whoever ran the development setup could forge proofs. `circuits/keys/development-keys.json` lists the digests of those keys. Install keys from a public multi-party [ceremony](CEREMONY.md#installing-the-keys) first, then make the manifest. The list only names keys this repository made; a key that is not on it is not thereby proven safe.
 
 ### 1. Generate keys and the manifest
 
@@ -93,7 +95,22 @@ bash scripts/deploy-programs.sh --deployment ~/ghostlink-keys/my-devnet/manifest
   --payer ~/ghostlink-keys/my-devnet/payer.json --confirm devnet
 ```
 
-Before sending anything the script refuses a manifest naming any built-in program ID, keypairs that are not the manifest's, a key directory or payer inside the checkout, a payer that is a program key, programs not built for exactly this manifest, and an RPC whose genesis does not match. On `devnet` and `mainnet-beta` it prints the plan and stops unless `--confirm <cluster>` is given. It then runs `solana program deploy` for each program, checks each deployed program against the local build with `scripts/verify-program.sh`, and creates the registry and census trees (`initialize` is permissionless and records nothing about the caller). The payer needs enough SOL for three program deployments and becomes their upgrade authority.
+Before sending anything the script refuses a manifest naming any built-in program ID, keypairs that are not the manifest's, a key directory or payer inside the checkout, a payer that is a program key, programs not built for exactly this manifest, and an RPC whose genesis does not match. On `devnet` and `mainnet-beta` it prints the plan and stops unless `--confirm <cluster>` is given. It then runs `solana program deploy` for each program, checks each deployed program against the local build with `scripts/verify-program.sh`, and creates the registry and census trees (`initialize` is permissionless and records nothing about the caller). The payer becomes the programs' upgrade authority and needs about 8 SOL; [what it costs](#what-it-costs) shows why.
+
+On a busy cluster, add `--priority-fee <micro-lamports per compute unit>` so that the many small transactions of a program deployment land before they expire. Every one of them then costs a little more, so start low, for example with `10000`, and look up the going rate at your RPC provider.
+
+**When a deploy stops halfway.** The program's bytes first go into a temporary buffer account, which holds the SOL for storing them. The script keeps the buffer's keypair in your key directory (`<program>.buffer.keypair.json`) and, when a deploy fails, prints the buffer's address and both ways on:
+
+- **Resume:** run the same command again. Only the missing bytes are sent, and programs that already run this build are skipped.
+- **Give up and get the SOL back:**
+
+  ```bash
+  solana program show --buffers --keypair ~/ghostlink-keys/my-devnet/payer.json --url https://api.devnet.solana.com
+  solana program close <buffer address> --keypair ~/ghostlink-keys/my-devnet/payer.json \
+    --recipient <payer address> --url https://api.devnet.solana.com
+  ```
+
+Close the buffer too if you rebuilt the program and it no longer fits. `solana program close` on a **program** address is different and permanent: that ID can never be used again. Only ever close buffers.
 
 ### 5. Configure clients and services
 
@@ -116,18 +133,52 @@ Every census snapshot pays a fee, 100,000 lamports at first, into a vault the ce
 
 ```bash
 node scripts/deployment.mjs fee show ~/ghostlink-keys/my-devnet/manifest.json --url https://api.devnet.solana.com
-node scripts/deployment.mjs fee set ~/ghostlink-keys/my-devnet/manifest.json 0 --url https://api.devnet.solana.com \n  --authority ~/ghostlink-keys/my-devnet/payer.json --confirm devnet
-node scripts/deployment.mjs fee withdraw ~/ghostlink-keys/my-devnet/manifest.json all --to <address> \n  --url https://api.devnet.solana.com --authority ~/ghostlink-keys/my-devnet/payer.json --confirm devnet
+node scripts/deployment.mjs fee set ~/ghostlink-keys/my-devnet/manifest.json 0 --url https://api.devnet.solana.com \
+  --authority ~/ghostlink-keys/my-devnet/payer.json --confirm devnet
+node scripts/deployment.mjs fee withdraw ~/ghostlink-keys/my-devnet/manifest.json all --to <address> \
+  --url https://api.devnet.solana.com --authority ~/ghostlink-keys/my-devnet/payer.json --confirm devnet
 ```
 
 The tool applies the deploy script's guards: the authority keypair must be outside the checkout and must be the census upgrade authority, the RPC's genesis must match the manifest, and on devnet and mainnet-beta it prints the plan and stops unless `--confirm <cluster>` is given. Withdrawals never take the vault below its rent-exempt minimum. A fee of zero removes the spam cost of snapshots: anyone can then grow the census tree, and every indexer's checkpoint, for network fees alone. Relayers refuse fees above their `RELAYER_MAX_SNAPSHOT_FEE_LAMPORTS` (default 1,000,000). An immutable census keeps its last fee and locks its vault. `bash scripts/test-census-fee.sh` exercises the tool against a local validator.
 
 A malformed manifest, an unreadable path or an empty `GHOSTLINK_DEPLOYMENT` stops the process with the reason. Unset, every component uses the built-in localnet deployment.
 
+## What it costs
+
+Test SOL on devnet is free. The figures below are for the programs as they were in December 2026; every change to the programs moves them a little.
+
+**Deploying, once.** Solana keeps a deposit for every account, called rent. It is locked, not spent: `(128 + bytes) × 6,960` lamports, at 1,000,000,000 lamports to the SOL. A program is stored in one account of 45 bytes plus the program file, and in a second one of 36 bytes.
+
+| Account | Bytes | Deposit in lamports | SOL |
+| --- | --- | --- | --- |
+| Registry program | 45 + 243,888 | 244,061 × 6,960 = 1,698,664,560 | 1.70 |
+| Census program | 45 + 330,952 | 331,125 × 6,960 = 2,304,630,000 | 2.30 |
+| Pocket program | 45 + 484,256 | 484,429 × 6,960 = 3,371,625,840 | 3.37 |
+| The three program IDs | 36 each | 3 × 164 × 6,960 = 3,424,320 | 0.003 |
+| Registry and census trees | 5,976 each | 2 × 6,104 × 6,960 = 84,967,680 | 0.085 |
+| **Total locked** | | **7,463,312,400** | **7.46** |
+
+Transaction fees come on top: the programs are written in pieces of about 1,000 bytes, so about 1,100 transactions at 5,000 lamports, or 0.006 SOL, plus your priority fee. The census program's settings and fee vault add less than 0.01 SOL. **Have 8 SOL ready.** For your own build, add up the sizes with `stat -c '%n %s' "$(node scripts/deployment.mjs artifacts <manifest>)"/*.so`, and ask the cluster for the current deposit with `solana rent <bytes> --url <rpc>`: there are proposals to lower it.
+
+**Upgrading, each time.** The new version is first stored in a buffer as large as the program, so the payer needs the program's deposit again (up to 3.37 SOL for Pocket) until the upgrade finishes. Then it comes back.
+
+**Running it.**
+
+| What | Who pays | About |
+| --- | --- | --- |
+| Each new pocket | the relayer, or the user without one | 0.027 SOL locked: (128 + 3,693) × 6,960 = 26,594,160 lamports |
+| Each registration | the relayer, or the user without one | 0.0013 SOL locked: (128 + 56) × 6,960 = 1,280,640 lamports |
+| Each census snapshot | the relayer, or the user without one | the snapshot fee, 0.0001 SOL at first, into your fee vault |
+| Each transaction | whoever sends it | 5,000 lamports per signature, plus any priority fee |
+
+At those rates 1,000 users with one pocket each lock about 28 SOL. Set the relayer's daily budget with that in mind ([relayer operations](RELAYER-OPERATIONS.md#operator-configuration)).
+
+**RPC requests.** The services poll the chain all day, also with no users. With the default 5-second poll an idle indexer makes five calls per poll, and checks the chain's identity before each, so ten requests: 17,280 polls × 10, or about 173,000 a day. For all five services plan for more than half a million a day. These are estimates; measure yours and compare them with your provider's plan before you choose one. A longer `INDEXER_POLL_MS` lowers the number and makes new registrations and snapshots appear later. The public devnet and mainnet RPC servers are not meant for this load.
+
 ## What stays your responsibility
 
 - **Keys.** Program keypairs, the payer and the upgrade authority live outside the repository; losing the upgrade authority freezes the programs, leaking it lets someone replace them. Plan its transfer to a multisig, or its removal after an audit, before holding value.
-- **Proving keys.** The committed keys come from a development setup. A deployment that holds value needs keys from a public multi-party ceremony ([ceremony](CEREMONY.md)), regenerated Rust verifying keys, and a manifest made from them.
+- **Proving keys.** The committed keys come from a development setup, which `mainnet-beta` refuses. A deployment that holds value needs keys from a public multi-party ceremony ([ceremony](CEREMONY.md)), regenerated Rust verifying keys, and a manifest made from them.
 - **Publishing the manifest.** Clients trust the manifest they are given. Publish yours where your users can check it (with the deployed programs' executable hashes) and give it to integrators out of band.
 - **Verifiable builds.** `scripts/verify-program.sh` compares a deployed program with your local build. For a build third parties can reproduce with `solana-verify`, commit your IDs to a fork (the five places listed by `scripts/program-ids.mjs`) so the source alone produces your binaries; the repository's own tests keep using the built-in IDs.
 - **Operations.** Funding service payers, RPC providers, monitoring, backups and incident response for your services; see the operations guides.
