@@ -13,7 +13,7 @@ import {
   IncrementalTree, bytesToHex, domainHash, hexToBytes, loginChallengeDigest, registryLeaf, toBase58,
 } from "@ghostlink/common";
 import {
-  GhostLink, HANDOFF_PROTOCOL, HandoffError, buildLoginInput, handoffOrigin, listenForHandoffRequest, parseHandoffSignIn,
+  GhostLink, HANDOFF_FAILURE_TEXT, HANDOFF_PROTOCOL, HandoffError, buildLoginInput, handoffOrigin, listenForHandoffRequest, parseHandoffSignIn,
   requestLogin, sessionPublicKey, softwareSession, appIdToBase58,
   type DerivedIdentity, type HandoffLoginRequest, type HandoffMessageEvent, type HandoffPopup, type LoginWitnessData,
   type Prover, type SessionPublicKey,
@@ -204,8 +204,10 @@ describe("requestLogin (site)", () => {
       { identityOrigin: `${ID}/` }, { identityOrigin: "http://id.example" }, { identityOrigin: SITE }, { identityOrigin: "null" },
       { identityOrigin: ID, path: "//evil.example/handoff" }, { identityOrigin: ID, path: "handoff" },
       { identityOrigin: ID, sessionSlots: 0n }, { identityOrigin: ID, sessionSlots: 216_001n },
-      { identityOrigin: ID, claim: { mint: "not-a-mint", threshold: 1n, maxAgeSlots: 1n } },
-      { identityOrigin: ID, claim: { mint: new Uint8Array(32), threshold: -1n, maxAgeSlots: 1n } },
+      { identityOrigin: ID, claim: { mint: "not-a-mint", threshold: 1n, maxAgeSlots: 9_000n } },
+      { identityOrigin: ID, claim: { mint: new Uint8Array(32), threshold: -1n, maxAgeSlots: 9_000n } },
+      { identityOrigin: ID, claim: { mint: new Uint8Array(32), threshold: 0n, maxAgeSlots: 9_000n } },
+      { identityOrigin: ID, claim: { mint: new Uint8Array(32), threshold: 1n, maxAgeSlots: 8_999n } },
       { identityOrigin: ID, session: { ...softwareSession(), kind: 1 as const } },
       { identityOrigin: ID, timeoutMs: 0 },
     ]) {
@@ -281,9 +283,9 @@ describe("requestLogin (site)", () => {
       return requestLogin({ identityOrigin: ID, window: site });
     };
     await expect(answer((r) => r.refuse())).rejects.toMatchObject({ code: "refused" });
-    const failure = await answer((r) => r.fail("not_registered", "This wallet has no identity yet.")).catch((e: HandoffError) => e);
+    const failure = await answer((r) => r.fail("unavailable")).catch((e: HandoffError) => e);
     expect(failure).toBeInstanceOf(HandoffError);
-    expect(failure).toMatchObject({ code: "failed", identityCode: "not_registered", message: "This wallet has no identity yet." });
+    expect(failure).toMatchObject({ code: "failed", identityCode: "unavailable", message: HANDOFF_FAILURE_TEXT.unavailable });
 
     vi.useFakeTimers();
     const closing = setup();
@@ -315,6 +317,18 @@ describe("requestLogin (site)", () => {
     expect(await newer).toBe("unsupported_version");
   });
 
+  it("never repeats text an identity app attached to a failure", async () => {
+    for (const [code, expected] of [["unavailable", "unavailable"], ["claim_unmet", "not_completed"], ["made_up", "not_completed"], [7, "not_completed"]] as const) {
+      const site = new Win(SITE);
+      site.onOpen = (p) => queueMicrotask(() => listenForHandoffRequest({ window: identityView(p), onRequest: (r) => {
+        identityView(p).opener!.postMessage({ protocol: HANDOFF_PROTOCOL, version: 1, type: "login-error", id: r.id, code,
+          message: "/registry/binding/SomeWallet: HTTP 503" }, SITE);
+      } }));
+      const error = await requestLogin({ identityOrigin: ID, window: site }).catch((e: HandoffError) => e) as HandoffError;
+      expect(error).toMatchObject({ code: "failed", identityCode: expected, message: HANDOFF_FAILURE_TEXT[expected] });
+    }
+  });
+
   it("refuses a correlated answer whose proof is for another site, key, purpose or claim", async () => {
     const mint = new Uint8Array(32).fill(5);
     const cases: [string, (r: HandoffLoginRequest) => Promise<{ proof: { snarkjsProof: object; publicSignals: string[] }; expirySlot: bigint }>, object?][] = [
@@ -325,7 +339,7 @@ describe("requestLogin (site)", () => {
         const { input } = buildLoginInput({ identity, origin: r.origin, session: r.session, expirySlot: 1_000n, home: new Uint8Array(32), witness, policy: fixturePolicy() });
         return { proof: { snarkjsProof: PROOF, publicSignals: SIGNALS.map((n) => String(input[n])) }, expirySlot: 1_000n };
       }],
-      ["a missing claim", (r) => loginFor(r.origin, r.session), { mint, threshold: 1n, maxAgeSlots: 10n }],
+      ["a missing claim", (r) => loginFor(r.origin, r.session), { mint, threshold: 1n, maxAgeSlots: 9_000n }],
     ];
     for (const [, prove] of cases.slice(0, 4)) {
       const site = new Win(SITE);
@@ -393,8 +407,8 @@ describe("listenForHandoffRequest (identity app)", () => {
     for (const junk of [
       null, "x", request({ version: 2 }), request({ protocol: "x" }), request({ type: "login-result" }), request({ id: "short" }),
       request({}, { sessionKeyHex: "zz" }), request({}, { sessionKeyHex: smallOrder }), request({}, { sessionSlots: "0" }),
-      request({}, { sessionSlots: "216001" }), request({}, { sessionSlots: "01" }), request({}, { claim: { mint: "x", threshold: "1", maxAgeSlots: "1" } }),
-      request({}, { claim: { mint: toBase58(new Uint8Array(32).fill(3)), threshold: "-1", maxAgeSlots: "1" } }),
+      request({}, { sessionSlots: "216001" }), request({}, { sessionSlots: "01" }), request({}, { claim: { mint: "x", threshold: "1", maxAgeSlots: "9000" } }),
+      request({}, { claim: { mint: toBase58(new Uint8Array(32).fill(3)), threshold: "-1", maxAgeSlots: "9000" } }),
       request({ request: null }),
     ]) {
       popup.postFrom(site, junk, ID);
@@ -429,7 +443,7 @@ describe("listenForHandoffRequest (identity app)", () => {
     expect(r.open).toBe(false);
     await expect(loginFor(r.origin, r.session).then((a) => r.approve(a))).rejects.toThrow(/already answered/);
     r.refuse();
-    r.fail("internal", "x");
+    r.fail("not_completed");
     expect(site.calls).toHaveLength(2);
   });
 
@@ -442,12 +456,43 @@ describe("listenForHandoffRequest (identity app)", () => {
     expect(site.inbox.filter((e) => (e.data as { type?: string }).type === "login-result")).toHaveLength(0);
   });
 
-  it("sanitizes failure codes and messages", () => {
-    const { site, popup, received } = identityApp();
-    popup.postFrom(site, request(), ID);
-    received[0]!.fail("Bad Code!", "x".repeat(1000));
-    expect(site.calls.at(-1)!.message).toMatchObject({ type: "login-error", code: "internal" });
-    expect((site.calls.at(-1)!.message as { message: string }).message).toHaveLength(300);
+  it("sends one fixed sentence per failure code, whatever the caller passes", () => {
+    const wallet = toBase58(new Uint8Array(32).fill(7));
+    const cases: [unknown[], string][] = [
+      [["not_completed"], "not_completed"], [["unavailable"], "unavailable"],
+      // An app that still passes its own error text, or a code that describes the user, cannot leak either.
+      [["unavailable", `/registry/binding/${wallet}: HTTP 503`], "unavailable"],
+      [["not_registered", wallet], "not_completed"], [["claim_unmet"], "not_completed"],
+      [[`/census/latest?wallet=${wallet}`], "not_completed"], [["toString"], "not_completed"], [[undefined], "not_completed"],
+    ];
+    for (const [args, code] of cases) {
+      const { site, popup, received } = identityApp();
+      popup.postFrom(site, request(), ID);
+      (received[0]!.fail as (...a: unknown[]) => void)(...args);
+      expect(site.calls).toHaveLength(2);
+      expect(site.calls.at(-1)).toEqual({ targetOrigin: SITE, message: { protocol: HANDOFF_PROTOCOL, version: 1, type: "login-error",
+        id: "ab".repeat(32), code, message: HANDOFF_FAILURE_TEXT[code as keyof typeof HANDOFF_FAILURE_TEXT] } });
+      expect(JSON.stringify(site.calls)).not.toContain(wallet);
+      expect(received[0]!.open).toBe(false);
+    }
+  });
+
+  it("refuses a claim that could single the user out, and tells the site and the user", () => {
+    const claims = [{ threshold: "0", maxAgeSlots: "9000" }, { threshold: "1", maxAgeSlots: "8999" }, { threshold: "1", maxAgeSlots: "0" }];
+    for (const claim of claims) {
+      const site = new Win(SITE), popup = new Win(ID);
+      popup.opener = site;
+      const onRequest = vi.fn(), onRefused = vi.fn();
+      listenForHandoffRequest({ window: identityView(popup), onRequest, onRefused });
+      popup.postFrom(site, request({}, { claim: { mint: toBase58(new Uint8Array(32).fill(3)), ...claim } }), ID);
+      expect(onRequest).not.toHaveBeenCalled();
+      expect(onRefused).toHaveBeenCalledExactlyOnceWith(SITE);
+      expect(site.calls.at(-1)).toMatchObject({ targetOrigin: SITE, message: { type: "login-error", id: "ab".repeat(32), code: "request_refused" } });
+      // The refused request used up this page, like any other.
+      popup.postFrom(site, request(), ID);
+      expect(onRequest).not.toHaveBeenCalled();
+      expect(popup.listeners.size).toBe(0);
+    }
   });
 });
 

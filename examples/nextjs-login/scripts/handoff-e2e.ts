@@ -26,7 +26,7 @@ import {
   type HandoffLoginRequest, type HandoffMessageEvent, type HandoffPopup,
 } from "@ghostlink/sdk";
 import { createProver } from "@ghostlink/prover-wasm";
-import { NATIVE_MINT, approveLogin } from "../../identity-app/lib/approve";
+import { NATIVE_MINT, approveLogin, explainFailure } from "../../identity-app/lib/approve";
 import { lookupPocket, revokePocket, sweepPocket } from "../../identity-app/lib/owner";
 import { POST as nonceRoute } from "../app/api/ghostlink/nonce/route";
 import { POST as verifyRoute } from "../app/api/ghostlink/verify/route";
@@ -154,7 +154,7 @@ async function main() {
     const site = new Win(siteOrigin);
     site.log = sent; // everything the site's window receives
     site.onOpen = (popup) => {
-      listenForHandoffRequest({ window: identityWindow(popup), onRequest: (r) => void answer(r).catch((e) => r.fail("internal", String(e))) });
+      listenForHandoffRequest({ window: identityWindow(popup), onRequest: (r) => void answer(r).catch((e) => { console.error(e); r.fail("not_completed"); }) });
     };
     return requestLogin({ identityOrigin: ID, window: site as never, claim, sessionSlots: 9_000n, timeoutMs: 600_000 });
   }
@@ -201,17 +201,19 @@ async function main() {
   const tooRich = await (async () => {
     const site = new Win(SITE);
     site.onOpen = (popup) => listenForHandoffRequest({ window: identityWindow(popup), onRequest: (r) =>
-      void approveLogin({ client, identity, wallet, request: r, maxSessionSlots: 9_000n }).catch((e) => r.fail("claim_unmet", String(e))) });
+      void approveLogin({ client, identity, wallet, request: r, maxSessionSlots: 9_000n }).catch((e) => r.fail(explainFailure(e).code)) });
     return requestLogin({ identityOrigin: ID, window: site as never, claim: { ...claim, threshold: 1_000n * SOL } }).catch((e: unknown) => e);
   })();
-  check(tooRich instanceof HandoffError && tooRich.code === "failed" && tooRich.identityCode === "claim_unmet", "an unmet claim fails with the identity app's code");
+  check(tooRich instanceof HandoffError && tooRich.code === "failed" && tooRich.identityCode === "not_completed", "an unmet claim tells the site only that the sign-in was not completed");
   ok("replay, another site's proof, a refusal and an unmet claim all fail as expected");
 
   // ---- 5. owner actions at the site's origin ---------------------------------------
   const forSite = client.forOrigin(SITE);
   const witness = await client.witness({ identity, wallet });
   const home = ed25519.getPublicKey(crypto.getRandomValues(new Uint8Array(32)));
-  const policy = conservativePolicy();
+  // Nothing trades in this run, so the two feeds only have to make the policy a usable one.
+  const policy = conservativePolicy({ oracleFeeds: [1, 2].map((n) => ({
+    mint: new Uint8Array(32).fill(n), feedId: new Uint8Array(32).fill(n + 100), decimals: 9 })) });
   const bot = softwareSession();
   const authorization = await forSite.authorizeSession({ identity, witness, session: sessionPublicKey(0, bot.key32), policy, home,
     expirySlot: (await client.currentSlot()) + 5_000n });

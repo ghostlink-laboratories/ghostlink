@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listenForHandoffRequest, rememberDomain, webDomainStore, type HandoffLoginRequest } from "@ghostlink/sdk";
 import { toBase58 } from "@ghostlink/common";
-import { NATIVE_MINT, approveLogin, explainFailure, snapshotFor } from "../lib/approve";
+import { NATIVE_MINT, approveLogin, explainFailure, snapshotFor, type Failure } from "../lib/approve";
 import { dimmed, s } from "../lib/styles";
 import { useIdentity } from "./identity";
 import { Button, Frame, WalletPanel } from "./ui";
@@ -18,7 +18,7 @@ type Phase =
   | { kind: "no-opener" }
   | { kind: "waiting" }
   | { kind: "request" }
-  | { kind: "failed"; code: string; message: string; canSnapshot: boolean }
+  | ({ kind: "failed" } & Failure)
   | { kind: "approved"; appId: string }
   | { kind: "declined" }
   | { kind: "gave-up" };
@@ -162,7 +162,7 @@ export function Handoff() {
           <div style={s.row}>
             <Button onClick={() => setPhase({ kind: "request" })}>Try again</Button>
             {phase.canSnapshot && claim && <Button secondary onClick={() => void snapshot()}>Take a new snapshot</Button>}
-            <Button secondary onClick={() => { request.fail(phase.code, phase.message); setPhase({ kind: "gave-up" }); }}>Give up</Button>
+            <Button secondary onClick={() => { request.fail(phase.code); setPhase({ kind: "gave-up" }); }}>Give up</Button>
           </div>
         </div>
       )}

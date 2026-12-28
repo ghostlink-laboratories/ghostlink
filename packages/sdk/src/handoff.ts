@@ -39,10 +39,17 @@ export const HANDOFF_PROTOCOL = "ghostlink-handoff" as const;
 export const HANDOFF_VERSION = 1 as const;
 /** Where the identity app answers requests, unless a site is told otherwise. */
 export const HANDOFF_PATH = "/handoff";
-/** The longest login session a request may ask for: about 24 hours, `@ghostlink/verify`'s default limit. */
+/** The longest login session a request may ask for, `@ghostlink/verify`'s default limit: 12 to 15 hours at late-2026 slot times. */
 export const HANDOFF_MAX_SESSION_SLOTS = 216_000n;
-/** What a request asks for when the site does not say: about one hour. */
+/** What a request asks for when the site does not say: about half an hour at late-2026 slot times. */
 export const HANDOFF_DEFAULT_SESSION_SLOTS = 9_000n;
+/**
+ * The freshest snapshot a site may insist on, in slots (about half an hour).
+ * Snapshots are public and a login proof publishes the oldest slot it
+ * accepts, so the people a gated sign-in could be are those who took a
+ * snapshot since then. A shorter window could leave only one of them.
+ */
+export const HANDOFF_MIN_CLAIM_AGE_SLOTS = 9_000n;
 /** How long a site waits for the user by default: five minutes. */
 export const HANDOFF_DEFAULT_TIMEOUT_MS = 300_000;
 
@@ -83,9 +90,9 @@ function requireOrigin(value: unknown, what: string): string {
 export interface HandoffClaim {
   /** The token mint, as a base58 address or 32 bytes. */
   mint: string | Uint8Array;
-  /** At least this many base units. */
+  /** At least this many base units; 1 or more. */
   threshold: bigint;
-  /** The census snapshot may be at most this many slots old when the proof is made. */
+  /** The census snapshot may be at most this many slots old when the proof is made; at least `HANDOFF_MIN_CLAIM_AGE_SLOTS`. */
   maxAgeSlots: bigint;
 }
 
@@ -108,7 +115,7 @@ export interface HandoffRequestMessage {
     sessionKeyHex: string;
     /** Requested session lifetime in slots, decimal, 1 to `HANDOFF_MAX_SESSION_SLOTS`. */
     sessionSlots: string;
-    /** Optional holdings claim, every number as a decimal string. */
+    /** Optional holdings claim, every number as a decimal string. The identity app refuses a zero threshold or a too short age. */
     claim?: { mint: string; threshold: string; maxAgeSlots: string };
   };
 }
@@ -145,20 +152,39 @@ export interface HandoffRefusalMessage {
   id: string;
 }
 
-/** Identity app to site: the login could not be completed (for example, the wallet is not registered). */
+/** Identity app to site: the login could not be completed. It never says why in terms of the user or their wallet. */
 export interface HandoffFailureMessage {
   protocol: typeof HANDOFF_PROTOCOL;
   version: typeof HANDOFF_VERSION;
   type: "login-error";
   id: string;
-  /** Lowercase letters and underscores, at most 40; see `HandoffFailureCode` for the reference app's. */
-  code: string;
-  /** Text for the user, at most 300 characters. Never contains secrets. */
+  code: HandoffFailureCode;
+  /** The fixed sentence for `code` (`HANDOFF_FAILURE_TEXT`). Receivers use the code, not this text. */
   message: string;
 }
 
-/** Codes the reference identity app sends in `login-error`. Others are allowed and reported as given. */
-export type HandoffFailureCode = "not_registered" | "pending" | "claim_unmet" | "unavailable" | "internal";
+/**
+ * All a site learns when a login fails:
+ * - `not_completed`: the user could not finish. The site is not told why: whether a wallet is
+ *   registered, was registered a moment ago or holds enough of a token is the user's to tell.
+ * - `unavailable`: a service the identity app needs did not answer; trying again later can work.
+ * - `request_refused`: the site asked for something no identity app should answer (a holdings claim
+ *   with a zero threshold or a snapshot age below `HANDOFF_MIN_CLAIM_AGE_SLOTS`).
+ */
+export type HandoffFailureCode = "not_completed" | "unavailable" | "request_refused";
+
+/** The one sentence per failure code that a site receives and may show. */
+export const HANDOFF_FAILURE_TEXT: Readonly<Record<HandoffFailureCode, string>> = Object.freeze({
+  not_completed: "The sign-in was not completed. The sign-in window told you why.",
+  unavailable: "The sign-in service is not available right now. Please try again later.",
+  request_refused: "The sign-in service does not accept this request: a token gate needs a threshold above zero and " +
+    `a snapshot age of at least ${HANDOFF_MIN_CLAIM_AGE_SLOTS} slots.`,
+});
+
+/** A code from the wire. Anything unknown, such as an older identity app's more detailed code, is "not completed". */
+function failureCode(value: unknown): HandoffFailureCode {
+  return typeof value === "string" && Object.hasOwn(HANDOFF_FAILURE_TEXT, value) ? value as HandoffFailureCode : "not_completed";
+}
 
 export type HandoffMessage = HandoffReadyMessage | HandoffRequestMessage | HandoffResultMessage |
   HandoffRefusalMessage | HandoffFailureMessage;
@@ -170,7 +196,7 @@ export type HandoffMessage = HandoffReadyMessage | HandoffRequestMessage | Hando
  * - `popup_blocked`: the browser did not open the window (call `requestLogin` directly in a click handler).
  * - `closed`: the user closed the window before answering.
  * - `refused`: the user declined in the identity app.
- * - `failed`: the identity app could not complete the login; `identityCode` says why.
+ * - `failed`: the identity app could not complete the login; `identityCode` is its `HandoffFailureCode`.
  * - `timeout`: no answer within `timeoutMs`.
  * - `aborted`: the caller's `AbortSignal` fired.
  * - `unsupported_version`: the identity app speaks another protocol version.
@@ -182,7 +208,7 @@ export type HandoffErrorCode = "popup_blocked" | "closed" | "refused" | "failed"
   "unsupported_version" | "invalid_response" | "invalid_request";
 
 export class HandoffError extends Error {
-  constructor(readonly code: HandoffErrorCode, message: string, readonly identityCode?: string) {
+  constructor(readonly code: HandoffErrorCode, message: string, readonly identityCode?: HandoffFailureCode) {
     super(message);
     this.name = "HandoffError";
   }
@@ -250,7 +276,8 @@ interface DecodedRequest {
   claim?: HoldsAtLeastClaim;
 }
 
-function decodeRequest(data: Record<string, unknown>): DecodedRequest | null {
+/** A decoded request, the id of a well-formed one that must not be answered with a proof, or null for anything else. */
+function decodeRequest(data: Record<string, unknown>): DecodedRequest | { refusedId: string } | null {
   if (data.type !== "login-request" || data.version !== HANDOFF_VERSION) return null;
   if (typeof data.id !== "string" || !HEX64.test(data.id) || !isRecord(data.request)) return null;
   const r = data.request;
@@ -264,6 +291,7 @@ function decodeRequest(data: Record<string, unknown>): DecodedRequest | null {
     if (!isRecord(r.claim)) return null;
     const mint = base58Key(r.claim.mint), threshold = u64(r.claim.threshold), maxAgeSlots = u64(r.claim.maxAgeSlots);
     if (!mint || threshold === null || maxAgeSlots === null) return null;
+    if (threshold === 0n || maxAgeSlots < HANDOFF_MIN_CLAIM_AGE_SLOTS) return { refusedId: data.id };
     claim = { kind: "holdsAtLeast", mint, threshold, maxAgeSlots };
   }
   return { id: data.id, session, sessionSlots, ...(claim ? { claim } : {}) };
@@ -463,6 +491,11 @@ function start(options: RequestLoginOptions): Promise<HandoffLogin> {
       typeof maxAgeSlots !== "bigint" || maxAgeSlots < 0n || maxAgeSlots > MAX_U64) {
       throw new HandoffError("invalid_request", "claim threshold and maxAgeSlots must be u64 bigints");
     }
+    if (threshold === 0n) throw new HandoffError("invalid_request", "claim threshold must be at least 1: holding zero proves nothing");
+    if (maxAgeSlots < HANDOFF_MIN_CLAIM_AGE_SLOTS) {
+      throw new HandoffError("invalid_request", `claim maxAgeSlots must be at least ${HANDOFF_MIN_CLAIM_AGE_SLOTS}: ` +
+        "snapshots are public, so a shorter window could single out the person signing in");
+    }
     const mint = claimMint(options.claim.mint);
     want = { mint, threshold };
     wireClaim = { mint: toBase58(mint), threshold: threshold.toString(), maxAgeSlots: maxAgeSlots.toString() };
@@ -528,8 +561,9 @@ function start(options: RequestLoginOptions): Promise<HandoffLogin> {
       if (data.type === "login-refused") {
         finish({ error: new HandoffError("refused", "You declined the sign-in request.") });
       } else if (data.type === "login-error") {
-        if (typeof data.code !== "string" || !/^[a-z_]{1,40}$/.test(data.code) || typeof data.message !== "string") return;
-        finish({ error: new HandoffError("failed", data.message.slice(0, 300) || "The identity app could not sign you in.", data.code) });
+        // The text that came with the code is not used: it could carry whatever an identity app put in it.
+        const code = failureCode(data.code);
+        finish({ error: new HandoffError("failed", HANDOFF_FAILURE_TEXT[code], code) });
       } else if (data.type === "login-result") {
         const checked = checkResult(data.result, { origin, key32, claim: want });
         if (!checked.ok) {
@@ -623,7 +657,11 @@ export interface HandoffLoginRequest {
    */
   approve(approval: HandoffApproval): void;
   refuse(): void;
-  fail(code: string, message: string): void;
+  /**
+   * Tells the site the login failed: the code and its fixed sentence, nothing else. Show the user the
+   * details in your own window; there is deliberately no way to pass them on to the site.
+   */
+  fail(code: HandoffFailureCode): void;
 }
 
 export interface HandoffResponderOptions {
@@ -631,6 +669,11 @@ export interface HandoffResponderOptions {
   window?: HandoffIdentityWindow;
   /** Called once, for the first valid request from the opener. */
   onRequest(request: HandoffLoginRequest): void;
+  /**
+   * Called instead of `onRequest` when the site at `origin` asked for a holdings claim that could
+   * single the user out. The site has already been told `request_refused`; tell the user.
+   */
+  onRefused?(origin: string): void;
 }
 
 export interface HandoffResponder {
@@ -668,6 +711,11 @@ export function listenForHandoffRequest(options: HandoffResponderOptions): Hando
     if (!decoded) return;
     received = true;
     host.removeEventListener("message", onMessage);
+    if ("refusedId" in decoded) {
+      host.opener.postMessage(failureMessage(decoded.refusedId, "request_refused"), origin);
+      options.onRefused?.(origin);
+      return;
+    }
     options.onRequest(answerable(host, origin, decoded));
   };
   host.addEventListener("message", onMessage);
@@ -682,6 +730,10 @@ export function listenForHandoffRequest(options: HandoffResponderOptions): Hando
       host.removeEventListener("message", onMessage);
     },
   };
+}
+
+function failureMessage(id: string, code: HandoffFailureCode): HandoffFailureMessage {
+  return { protocol: HANDOFF_PROTOCOL, version: HANDOFF_VERSION, type: "login-error", id, code, message: HANDOFF_FAILURE_TEXT[code] };
 }
 
 function answerable(host: HandoffIdentityWindow, origin: string, request: DecodedRequest): HandoffLoginRequest {
@@ -712,10 +764,8 @@ function answerable(host: HandoffIdentityWindow, origin: string, request: Decode
     refuse() {
       if (open) post({ ...base, type: "login-refused" });
     },
-    fail(code: string, message: string) {
-      if (!open) return;
-      const safeCode = typeof code === "string" && /^[a-z_]{1,40}$/.test(code) ? code : "internal";
-      post({ ...base, type: "login-error", code: safeCode, message: String(message ?? "").slice(0, 300) });
+    fail(code: HandoffFailureCode) {
+      if (open) post(failureMessage(request.id, failureCode(code)));
     },
   };
 }

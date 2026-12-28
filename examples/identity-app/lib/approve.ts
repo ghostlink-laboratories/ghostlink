@@ -10,9 +10,9 @@
  */
 import {
   IndexerRequestError, WitnessPendingError,
-  type DerivedIdentity, type GhostLink, type HandoffLoginRequest, type SnapshotParams,
+  type DerivedIdentity, type GhostLink, type HandoffFailureCode, type HandoffLoginRequest, type SnapshotParams,
 } from "@ghostlink/sdk";
-import { bytesToHex, pk } from "@ghostlink/common";
+import { RequestTimeoutError, bytesToHex, pk } from "@ghostlink/common";
 
 /** The mint ID census snapshots of native SOL use. */
 export const NATIVE_MINT = "So11111111111111111111111111111111111111112";
@@ -50,28 +50,34 @@ export function snapshotFor(wallet: Uint8Array, mint: Uint8Array): SnapshotParam
   return bytesToHex(mint) === bytesToHex(pk(NATIVE_MINT)) ? { wallet, holding: wallet } : { wallet, mint };
 }
 
-/** A failure as the user should read it, and the code the site receives if they give up. */
-export function explainFailure(error: unknown): { code: "not_registered" | "pending" | "claim_unmet" | "unavailable" | "internal"; message: string; canSnapshot: boolean } {
+export interface Failure {
+  /** All the site receives if the user gives up: "not completed", or "a service was down". Never why. */
+  code: HandoffFailureCode;
+  /** What the user reads in this window. It may describe their wallet, so it never leaves it. */
+  message: string;
+  canSnapshot: boolean;
+}
+
+/** A failure as the user should read it, and the little the site is told about it. */
+export function explainFailure(error: unknown): Failure {
   const text = error instanceof Error ? error.message : String(error);
+  const userSide = (message: string, canSnapshot = false): Failure => ({ code: "not_completed", message, canSnapshot });
   if (error instanceof WitnessPendingError) {
-    return { code: "pending", canSnapshot: false,
-      message: "Your registration or snapshot is recorded but not provable yet (about a minute after it confirms). Try again shortly." };
+    return userSide("Your registration or snapshot is recorded but cannot be proved yet. That takes up to a minute after it confirms. Try again shortly.");
   }
   if (error instanceof IndexerRequestError && error.status === 404) {
     return error.path.startsWith("/census")
-      ? { code: "claim_unmet", canSnapshot: true, message: "There is no snapshot of this token for your wallet yet." }
-      : { code: "not_registered", canSnapshot: false, message: "This wallet has no identity registered yet. Register it on the home page first." };
+      ? userSide("There is no snapshot of this token for your wallet yet.", true)
+      : userSide("This wallet has no identity registered yet. Register it on the home page first.");
   }
   if (/does not satisfy the holdings claim/.test(text)) {
-    return { code: "claim_unmet", canSnapshot: true,
-      message: "Your latest snapshot of this token is too old or below what the site asks for." };
+    return userSide("Your latest snapshot of this token is too old or below what the site asks for.", true);
   }
   if (/registered with a different identity/.test(text)) {
-    return { code: "not_registered", canSnapshot: false,
-      message: "This wallet is registered with a different identity (another identity domain, cluster or second factor)." };
+    return userSide("This wallet is registered with a different identity (another identity domain, cluster or second factor).");
   }
-  if (error instanceof TypeError || /HTTP 5\d\d|fetch|network/i.test(text)) {
-    return { code: "unavailable", canSnapshot: false, message: `A service did not answer: ${text}` };
+  if (error instanceof IndexerRequestError || error instanceof RequestTimeoutError || error instanceof TypeError || /HTTP (429|5\d\d)|fetch|network/i.test(text)) {
+    return { code: "unavailable", canSnapshot: false, message: "A service this app needs did not answer. Try again in a moment." };
   }
-  return { code: "internal", canSnapshot: false, message: text };
+  return userSide(`Something went wrong: ${text}`);
 }
