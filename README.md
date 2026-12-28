@@ -130,13 +130,17 @@ import { holdingsClaim, verifyLogin, verifyLoginChallenge } from "@ghostlink/ver
 declare const nonces: { take(challengeId: string): Promise<Uint8Array | undefined> }; // single use: get and delete in one step
 declare function currentSlotFromYourRpc(): Promise<bigint>;                            // never from the browser
 
-async function signIn(body: { challengeId: string }): Promise<string | null> {
+const site = "https://app.example.com";                                                // your page's origin, from your configuration
+
+/** `origin` is the request's `Origin` header. */
+async function signIn(origin: string | null, body: { challengeId: string }): Promise<string | null> {
+  if (origin !== site) return null;                    // sent by another site's page
   const nonce = await nonces.take(body.challengeId), request = parseHandoffSignIn(body);
   if (!nonce || !request) return null;
   const { key32, expirySlot, signature } = request, currentSlot = await currentSlotFromYourRpc();
   const result = await verifyLogin({
     proof: request.proof, publicSignals: request.publicSignals,
-    expectedDomain: "https://app.example.com",         // your page's origin
+    expectedDomain: site,
     roots: "http://127.0.0.1:8787",                    // your indexer or the on-chain root rings; never the browser
     expect: {
       session: { key32, expirySlot, currentSlot },     // ties the proof to the browser's session key
@@ -151,6 +155,8 @@ async function signIn(body: { challengeId: string }): Promise<string | null> {
 ```
 
 `result.appId` is the user's ID at your site. Nothing in it points to the wallet or to the user's IDs elsewhere.
+
+Check `Origin` on the nonce route too. Anyone can get a valid proof for their own identity, so without this check another site could sign your visitor in to somebody else's account without the visitor noticing.
 
 ### What this does not hide
 

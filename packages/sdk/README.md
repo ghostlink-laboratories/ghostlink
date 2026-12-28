@@ -79,15 +79,18 @@ import { holdingsClaim, verifyLogin, verifyLoginChallenge } from "@ghostlink/ver
 declare const nonces: { take(challengeId: string): Promise<Uint8Array | undefined> }; // get and delete in one step
 declare function currentSlotFromYourRpc(): Promise<bigint>;
 
-/** The user's stable ID for your site, or null. */
-async function verifySignIn(body: { challengeId: string }): Promise<string | null> {
+const site = "https://app.example.com"; // your own origin, from your configuration
+
+/** The user's stable ID for your site, or null. `origin` is the request's `Origin` header. */
+async function verifySignIn(origin: string | null, body: { challengeId: string }): Promise<string | null> {
+  if (origin !== site) return null; // another site must not sign your visitor in to someone else's account
   const nonce = await nonces.take(body.challengeId), signIn = parseHandoffSignIn(body);
   if (!nonce || !signIn) return null;
   const { key32, expirySlot, signature } = signIn, currentSlot = await currentSlotFromYourRpc();
   const result = await verifyLogin({
     proof: signIn.proof,
     publicSignals: signIn.publicSignals,
-    expectedDomain: "https://app.example.com", // your own origin, from your configuration
+    expectedDomain: site,
     roots: "http://127.0.0.1:8787",           // your indexer, or a function reading the on-chain root rings
     expect: {
       session: { key32, expirySlot, currentSlot },

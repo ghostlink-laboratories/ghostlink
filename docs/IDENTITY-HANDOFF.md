@@ -176,7 +176,11 @@ import { verifyLogin, verifyLoginChallenge } from "@ghostlink/verify";
 declare const nonces: { take(challengeId: string): Promise<Uint8Array | undefined> };
 declare function currentSlotFromYourRpc(): Promise<bigint>;
 
-async function verifyHandoffSignIn(json: { challengeId: string }): Promise<string | null> {
+const siteOrigin = "https://app.example.com"; // this site's own origin, from configuration
+
+/** `origin` is the request's `Origin` header. */
+async function verifyHandoffSignIn(origin: string | null, json: { challengeId: string }): Promise<string | null> {
+  if (origin !== siteOrigin) return null; // login CSRF: see "What this does not protect against"
   const nonce = await nonces.take(json.challengeId);
   const signIn = parseHandoffSignIn(json);
   if (!nonce || !signIn) return null;
@@ -184,7 +188,7 @@ async function verifyHandoffSignIn(json: { challengeId: string }): Promise<strin
   const result = await verifyLogin({
     proof: signIn.proof,
     publicSignals: signIn.publicSignals,
-    expectedDomain: "https://app.example.com", // this site's own origin, from configuration
+    expectedDomain: siteOrigin,
     roots: "http://127.0.0.1:8787",           // your indexer
     expect: { session: { key32: signIn.key32, expirySlot: signIn.expirySlot, currentSlot } },
   });
