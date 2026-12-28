@@ -23,6 +23,7 @@ import {
   assertSecureUrl,
   assertDeploymentGenesis,
   bindingPda,
+  bytes32ToField,
   bytesToHex,
   censusConfigPda,
   censusLeaf,
@@ -525,15 +526,10 @@ export class GhostLink {
   async #registration(params: RegistrationParams) {
     const { identity, wallet, signMessage } = params;
     if (!(wallet instanceof Uint8Array) || wallet.length !== 32) throw new Error("wallet must be a 32-byte public key");
-    if (this.config.chain) {
-      const binding = await (await this.#chain()).getAccount(bindingPda(wallet, base58(this.deployment.registryProgram)).address,
-        this.#slot > 0n ? this.#slot : undefined);
-      // Lamports sent to the binding address beforehand leave a system-owned account, not a registration.
-      if (binding && toBase58(binding.owner) === this.deployment.registryProgram && binding.data.length >= 48) {
-        const same = bytesToHex(binding.data.subarray(16, 48)) === bytesToHex(fieldToBytes32(identity.commitment));
-        throw new Error(same ? "this wallet is already registered with this identity" :
-          "this wallet is already registered with a different identity; a registration can never be replaced");
-      }
+    const registered = this.config.chain ? await this.registeredCommitment(wallet) : null;
+    if (registered !== null) {
+      throw new Error(registered === identity.commitment ? "this wallet is already registered with this identity" :
+        "this wallet is already registered with a different identity; a registration can never be replaced");
     }
     const { message, signature } = await buildRegistration(identity, wallet, base58(this.deployment.registryProgram),
       this.deployment.cluster, signMessage);
@@ -543,6 +539,36 @@ export class GhostLink {
     }
     return { walletPubkey: toBase58(wallet), messageHex: bytesToHex(message), signatureHex: bytesToHex(signature),
       commitmentHex: bytesToHex(fieldToBytes32(identity.commitment)) };
+  }
+
+  /**
+   * The identity commitment this wallet registered, or null when it has
+   * none. Read from the chain with a chain reader, otherwise from the
+   * indexer. An identity app asks this before it derives anything: only a
+   * wallet with no registration can still choose a second factor, and a
+   * different commitment means the factor or the identity domain is not the
+   * one the wallet registered with.
+   */
+  async registeredCommitment(wallet: Uint8Array): Promise<FieldElement | null> {
+    if (!(wallet instanceof Uint8Array) || wallet.length !== 32) throw new Error("wallet must be a 32-byte public key");
+    if (this.config.chain) {
+      const binding = await (await this.#chain()).getAccount(bindingPda(wallet, base58(this.deployment.registryProgram)).address,
+        this.#slot > 0n ? this.#slot : undefined);
+      // Lamports sent to the binding address beforehand leave a system-owned account, not a registration.
+      if (!binding || toBase58(binding.owner) !== this.deployment.registryProgram || binding.data.length < 48) return null;
+      return bytes32ToField(Uint8Array.from(binding.data.subarray(16, 48)));
+    }
+    let binding: BindingResponse;
+    try {
+      binding = await this.#indexer<BindingResponse>(`/registry/binding/${toBase58(wallet)}`);
+    } catch (error) {
+      if (error instanceof IndexerRequestError && error.status === 404) return null;
+      throw error;
+    }
+    if (typeof binding?.commitment !== "string" || !/^[0-9a-fA-F]{64}$/.test(binding.commitment)) {
+      throw new Error("the indexer served an invalid registration");
+    }
+    return bytes32ToField(hexToBytes(binding.commitment));
   }
 
   /**

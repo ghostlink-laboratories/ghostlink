@@ -196,10 +196,12 @@ describe("registration and census", () => {
     // Lamports sent to the binding address before registering leave a system account: not a registration.
     accounts.set(bs58.encode(bindingPda(wallet, pk(LOCALNET_DEPLOYMENT.registryProgram)).address),
       { owner: new Uint8Array(32), data: binding, lamports: 1n });
+    await expect(client.registeredCommitment(wallet)).resolves.toBeNull();
     await expect(client.registerInstructions({ identity, wallet, signMessage, payer })).resolves.toHaveLength(2);
     accounts.set(bs58.encode(bindingPda(wallet, pk(LOCALNET_DEPLOYMENT.registryProgram)).address),
       { owner: pk(LOCALNET_DEPLOYMENT.registryProgram), data: binding, lamports: 1n });
     await expect(client.registerInstructions({ identity, wallet, signMessage, payer })).rejects.toThrow(/already registered with this identity/);
+    await expect(client.registeredCommitment(wallet)).resolves.toBe(identity.commitment);
   });
 
   it("snapshots a mint's associated token account, or an explicit holding, and reads the census fee for instructions", async () => {

@@ -55,6 +55,14 @@ describe("indexer reads", () => {
     expect(fetchFn).toHaveBeenCalledTimes(4);
   });
 
+  it("says which commitment a wallet registered, and none only when the indexer knows of none", async () => {
+    const ask = async (answer: () => Response) => (await init({ fetchFn: answers(answer), requests: { retryDelayMs: 1, retryForMs: 5 } })).registeredCommitment(wallet);
+    await expect(ask(() => Response.json({ commitment: bytesToHex(fieldToBytes32(6n)), leafIndex: 0 }))).resolves.toBe(6n);
+    await expect(ask(scanning(404))).resolves.toBeNull();
+    await expect(ask(scanning(503))).rejects.toMatchObject({ status: 503 });
+    await expect(ask(() => Response.json({ commitment: "yes" }))).rejects.toThrow(/invalid registration/);
+  });
+
   it("accepts a base address with a trailing slash", async () => {
     const fetchFn = answers(roots);
     await (await init({ indexer: "https://indexer.test/api/", fetchFn })).roots("registry");
