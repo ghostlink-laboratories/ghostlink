@@ -45,3 +45,10 @@ updates:
       # The SDK's public API uses the 1.x classes; a new major is a project, not an update.
       - dependency-name: "@solana/web3.js"
         update-types: ["version-update:semver-major"]
+      # TypeScript 7 is a rewrite. The declarations we publish are checked with 5.x, and
+      # scripts/package-sdk.mjs runs `typescript/bin/tsc`, which 7 no longer exports.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # Node's types follow the oldest Node release we support, 22, not the newest.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
