@@ -113,10 +113,11 @@ jobs:
           done
       - name: unit, vector and proof tests
         run: cargo test --workspace --exclude ghostlink-itests
-      - name: litesvm flow tests
-        run: cargo test -p ghostlink-itests
+      # Before the LiteSVM tests: one of them runs this build and does not skip in CI.
       - name: registry for mainnet-beta
         run: bash scripts/test-mainnet-registry.sh
+      - name: litesvm flow tests
+        run: cargo test -p ghostlink-itests
       - name: executable hashes (verifiable build lands at M3)
         run: |
           for p in registry census pocket; do

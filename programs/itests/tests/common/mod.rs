@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 pub mod census;
+#[allow(unused_imports)]
 pub use census::*;
 
 /// Minimal ed25519 signer for tests (see Cargo.toml for why this exists
@@ -536,20 +537,28 @@ pub struct Harness {
     pub payer: Keypair,
 }
 
+/// Where cargo and the build scripts put their output.
+pub fn target_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| repo_root().join("target"))
+}
+
 impl Harness {
     pub fn new() -> Self {
+        Self::with_registry(target_dir().join("deploy/ghostlink_registry.so"))
+    }
+
+    /// The compiled programs, with this build of the registry.
+    pub fn with_registry(registry: PathBuf) -> Self {
         let mut svm = LiteSVM::new().with_precompiles();
-        let deploy_dir = std::env::var("CARGO_TARGET_DIR")
-            .map(|d| PathBuf::from(d).join("deploy"))
-            .unwrap_or_else(|_| repo_root().join("target/deploy"));
+        let deploy_dir = target_dir().join("deploy");
         for (id, so) in [
-            (REGISTRY_ID, "ghostlink_registry.so"),
-            (CENSUS_ID, "ghostlink_census.so"),
-            (POCKET_ID, "ghostlink_pocket.so"),
-            (CPI_CALLER_ID, "ghostlink_cpi_caller.so"),
+            (REGISTRY_ID, registry),
+            (CENSUS_ID, deploy_dir.join("ghostlink_census.so")),
+            (POCKET_ID, deploy_dir.join("ghostlink_pocket.so")),
+            (CPI_CALLER_ID, deploy_dir.join("ghostlink_cpi_caller.so")),
         ] {
-            svm.add_program_from_file(pk(id), deploy_dir.join(so))
-                .unwrap_or_else(|e| panic!("load {so}: {e:?}"));
+            svm.add_program_from_file(pk(id), &so)
+                .unwrap_or_else(|e| panic!("load {}: {e:?}", so.display()));
         }
         let payer = Keypair::new();
         svm.airdrop(&payer.pubkey(), 100_000_000_000).unwrap();

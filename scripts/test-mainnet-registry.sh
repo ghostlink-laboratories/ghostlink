@@ -9,6 +9,7 @@
 # register on the other. This checks that each build carries its own cluster
 # name and not the other one. The output goes to a directory of its own,
 # because target/deploy must keep the devnet variant the LiteSVM tests load.
+# programs/itests/tests/builds.rs then runs the mainnet build, so run this first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TOOLS="${PLATFORM_TOOLS:-v1.52}"
