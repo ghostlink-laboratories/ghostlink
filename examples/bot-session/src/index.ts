@@ -11,11 +11,19 @@
  * Nothing here touches a network or a wallet. Run it:  pnpm --filter @ghostlink/example-bot-session start
  */
 import { ed25519 } from "@noble/curves/ed25519";
-import { bytesToHex, conservativePolicy, intentHash, pk, policyHash, toBase58 } from "@ghostlink/common";
+import { bytesToHex, conservativePolicy, hexToBytes, intentHash, pk, policyHash, toBase58 } from "@ghostlink/common";
 import { derivePocket, sessionPublicKey, signIntent, softwareSession, SESSION_KIND_ED25519 } from "@ghostlink/sdk";
 
 const USDC = pk("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 const WSOL = pk("So11111111111111111111111111111111111111112");
+
+// The Pocket program values both sides of a trade with Pyth prices, from the feeds the owner pins in the
+// policy. A mint without a feed cannot be traded under this policy. These are Pyth's USDC/USD and SOL/USD
+// feeds: check any feed ID yourself at https://docs.pyth.network/pro/sponsored-feeds before you pin it.
+const oracleFeeds = [
+  { mint: USDC, feedId: hexToBytes("eaa020c61cc479712813461ce153894a96a6c00b21ed0cfc2798d1f9a9e9c94a"), decimals: 6 },
+  { mint: WSOL, feedId: hexToBytes("ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d"), decimals: 9 },
+];
 
 // 1. Bot side: a fresh Ed25519 session key. The secret never leaves the bot.
 const bot = softwareSession();
@@ -26,7 +34,7 @@ console.log(`bot session public key   ${toBase58(shared.key32)}  (the only thing
 //    In a real flow it comes from the owner's identity via the SDK. This is a fixed test value.
 const appUserId = 12825688885195816974784361026181585588691881531552287423485218219078933215697n;
 const home = ed25519.getPublicKey(ed25519.utils.randomPrivateKey()); // the owner's wallet: recovery always pays here
-const policy = conservativePolicy(); // $200/day, 1% slippage, sessions up to ~24h
+const policy = conservativePolicy({ oracleFeeds, dailyCapUsdE6: 50_000_000n }); // $50 a day, 1% slippage, sessions up to about half a day
 const pocket = derivePocket(appUserId, home, policy);
 console.log(`pocket                   ${toBase58(pocket.address)}  (holds the bot's budget)`);
 console.log(`policy hash              ${bytesToHex(policyHash(policy)).slice(0, 16)}...  (bound into every intent)\n`);
