@@ -104,6 +104,42 @@ it("passes a frozen source through without creating or paying for a destination"
   const avoided = await w.prepare([{ source: w.source }]);
   expect(avoided.pairs[0]!.destination.equals(ataAddress(w.home, w.mint))).toBe(false);
 });
+it("never pays for a home account that would only receive an empty source", async () => {
+  const w = world(),
+    empty = (mint = w.mint) => {
+      const info = w.token(w.pocket, mint);
+      info.data.writeBigUInt64LE(0n, 64);
+      return info;
+    },
+    refused = new RegExp(`${w.source.toBase58()} is empty`),
+    other = Keypair.generate().publicKey,
+    home = ataAddress(w.home, w.mint);
+  w.accounts.set(w.source.toBase58(), empty());
+  await expect(w.prepare([{ source: w.source }])).rejects.toThrow(refused); // The account is missing.
+  await expect(w.prepare([{ source: w.source, destination: home }])).rejects.toThrow(refused);
+  const delegated = w.token(w.home);
+  delegated.data.writeUInt32LE(1, 72);
+  w.accounts.set(home.toBase58(), delegated);
+  await expect(w.prepare([{ source: w.source }])).rejects.toThrow(refused); // It would need a fresh auxiliary account.
+  w.accounts.set(other.toBase58(), w.token(w.pocket, Keypair.generate().publicKey));
+  await expect(w.prepare([{ source: other }, { source: w.source }])).rejects.toThrow(refused); // Value in another mint does not help.
+  expect(w.rpc.getMinimumBalanceForRentExemption.mock.calls.length).toBeLessThanOrEqual(1);
+  // Beside a source that holds value it shares that account, in either order, for one account's rent.
+  w.accounts.set(other.toBase58(), w.token(w.pocket));
+  for (const existing of [undefined, delegated]) {
+    if (existing) w.accounts.set(home.toBase58(), existing); else w.accounts.delete(home.toBase58());
+    for (const pairs of [[{ source: w.source }, { source: other }], [{ source: other }, { source: w.source }]]) {
+      const plan = await w.prepare(pairs);
+      expect(plan.rent).toBe(2039280n);
+      expect(plan.pairs.map((p) => p.source)).toEqual(pairs.map((p) => p.source));
+      expect(plan.pairs[0]!.destination.equals(plan.pairs[1]!.destination)).toBe(true);
+    }
+  }
+  // With a clean home account the sweep closes the empty source at no cost, and its rent goes home.
+  w.accounts.set(home.toBase58(), w.token(w.home));
+  const plan = await w.prepare([{ source: w.source }]);
+  expect([plan.instructions.length, plan.rent, plan.pairs.length]).toEqual([0, 0n, 1]);
+});
 it("reuses a clean home account, creates a missing ATA once and does not substitute an explicit destination", async () => {
   const w = world(),
     destination = ataAddress(w.home, w.mint),

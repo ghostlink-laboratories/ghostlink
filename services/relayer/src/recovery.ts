@@ -3,6 +3,7 @@ import {
   Keypair,
   PublicKey,
   SystemProgram,
+  Transaction,
   TransactionInstruction,
   type AccountInfo,
 } from "@solana/web3.js";
@@ -50,13 +51,40 @@ function token(
       (close === 0 || info.data.subarray(133, 165).equals(owner.toBuffer())))
   );
 }
+/** Solana's limit for one transaction, signatures included. */
+export const MAX_TRANSACTION_BYTES = 1232;
+/** The most pairs that can ever fit: all into one existing home account. Others are limited by `signedSize`. */
+export const MAX_TOKEN_PAIRS = 15;
+/** Size once signed. web3.js cannot encode a message far past the limit; that is Infinity here. */
+export function signedSize(
+  payer: PublicKey,
+  instructions: TransactionInstruction[],
+): number {
+  try {
+    const message = new Transaction({
+      feePayer: payer,
+      blockhash: SystemProgram.programId.toBase58(),
+      lastValidBlockHeight: 0,
+    })
+      .add(...instructions)
+      .compileMessage();
+    return 1 + 64 * message.header.numRequiredSignatures + message.serialize().length;
+  } catch {
+    return Infinity;
+  }
+}
 const absent = (info: Info) =>
   !info ||
   (!info.executable &&
     info.owner.equals(SystemProgram.programId) &&
     info.data.length === 0);
 
-/** Omitted destination explicitly asks for a safe home account, including a fresh auxiliary account if needed. */
+/**
+ * Omitted destination explicitly asks for a safe home account, including a fresh auxiliary account if needed.
+ * Rent is paid only for an account that will receive tokens: closing an empty source returns its own
+ * rent to the home, so paying for a new home account as well would hand out the relayer's money.
+ * `ends[i]` is how many of `instructions` the first i + 1 pairs need.
+ */
 export async function prepareRecoverySweep(
   connection: Connection,
   payer: PublicKey,
@@ -65,7 +93,7 @@ export async function prepareRecoverySweep(
   pairs: readonly SweepPair[],
 ) {
   if (
-    pairs.length > 16 ||
+    pairs.length > MAX_TOKEN_PAIRS ||
     new Set(pairs.map((p) => p.source.toBase58())).size !== pairs.length ||
     home.equals(pocket)
   )
@@ -87,6 +115,7 @@ export async function prepareRecoverySweep(
   if (!decoded.home.equals(home) || !pocketPda(decoded.appId).equals(pocket))
     throw badRequest("recovery home mismatch");
   const instructions: TransactionInstruction[] = [],
+    ends: number[] = [],
     signers: Keypair[] = [],
     created = new Set<string>();
   const resolved: {
@@ -96,7 +125,7 @@ export async function prepareRecoverySweep(
     frozen?: true;
   }[] = [];
   let rent = 0n;
-  if (!pairs.length) return { instructions, signers, rent, pairs: resolved };
+  if (!pairs.length) return { instructions, ends, signers, rent, pairs: resolved };
   const sources = await connection.getMultipleAccountsInfoAndContext(
     pairs.map((p) => p.source),
     { commitment: "confirmed", minContextSlot: floor },
@@ -134,6 +163,12 @@ export async function prepareRecoverySweep(
     return accountRent;
   };
   const automatic = new Map<string, PublicKey>();
+  const holdsValue = sources.value.map(
+    (info) => info!.data[108] !== FROZEN && info!.data.readBigUInt64LE(64) > 0n,
+  );
+  const receiving = new Set(
+    destinations.filter((_, i) => holdsValue[i]).map((d) => d.toBase58()),
+  );
   for (let i = 0; i < pairs.length; i++) {
     const pair = pairs[i]!,
       mint = mints[i]!,
@@ -148,6 +183,7 @@ export async function prepareRecoverySweep(
         mint,
         frozen: true,
       });
+      ends.push(instructions.length);
       continue;
     }
     let destination = destinations[i]!;
@@ -155,6 +191,10 @@ export async function prepareRecoverySweep(
       destination = automatic.get(mint.toBase58())!;
     else if (token(info, home, mint, true)) {
       /* Use an existing exclusively home-controlled account. */
+    } else if (!holdsValue[i] && !receiving.has(destination.toBase58())) {
+      throw badRequest(
+        `token source ${pair.source.toBase58()} is empty and the home has no account for it; leave it out`,
+      );
     } else if (absent(info) && destination.equals(canonical)) {
       if (!created.has(destination.toBase58())) {
         rent += BigInt(await cost());
@@ -191,6 +231,7 @@ export async function prepareRecoverySweep(
     }
     if (!pair.destination) automatic.set(mint.toBase58(), destination);
     resolved.push({ source: pair.source, destination, mint });
+    ends.push(instructions.length);
   }
-  return { instructions, signers, rent, pairs: resolved };
+  return { instructions, ends, signers, rent, pairs: resolved };
 }

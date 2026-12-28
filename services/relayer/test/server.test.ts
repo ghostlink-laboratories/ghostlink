@@ -7,7 +7,8 @@ import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, type VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
-import { POCKET_ACCOUNT_SIZE, POCKET, CENSUS, REGISTRY, censusConfigPda } from "@ghostlink/service-kit";
+import { POCKET_ACCOUNT_SIZE, POCKET, CENSUS, REGISTRY, TOKEN, ataAddress, censusConfigPda, encodePocketAccount, pocketPda } from "@ghostlink/service-kit";
+import { conservativePolicy } from "@ghostlink/common";
 import { readFileSync, readdirSync } from "node:fs";
 import { buildServer, relayerErrorCode, type RelayerDeps } from "../src/server.js";
 
@@ -74,7 +75,62 @@ const opening = () => ({
 const ownerAction = (action: string, extra: object = {}) => ({ action, pocket: Keypair.generate().publicKey.toBase58(), requestIdHex: randomBytes(32).toString("hex"),
   proofAHex: "00".repeat(64), proofBHex: "00".repeat(128), proofCHex: "00".repeat(64), registryRootHex: "00".repeat(32), ...extra });
 
+/** A pocket, and token accounts it owns, for the reads a sweep makes. */
+function sweepable(connection: ReturnType<typeof rpc>) {
+  const home = Keypair.generate().publicKey, appId = randomBytes(32), pocket = pocketPda(appId), accounts = new Map<string, unknown>();
+  const account = (owner: PublicKey, data: Buffer) => ({ owner, data, executable: false, lamports: 2_039_280 });
+  accounts.set(pocket.toBase58(), account(POCKET, encodePocketAccount({ appId, home, policy: conservativePolicy(), bump: 255 })));
+  const token = (owner: PublicKey, mint: PublicKey, amount: bigint) => {
+    const data = Buffer.alloc(165); mint.toBuffer().copy(data); owner.toBuffer().copy(data, 32); data.writeBigUInt64LE(amount, 64); data[108] = 1;
+    return account(TOKEN, data);
+  };
+  const read = (address: PublicKey) => accounts.get(address.toBase58()) ?? null, context = async () => (await connection.getLatestBlockhashAndContext()).context;
+  Object.assign(connection, { getSlot: async () => (await context()).slot,
+    getAccountInfoAndContext: async (address: PublicKey) => ({ context: await context(), value: read(address) }),
+    getMultipleAccountsInfoAndContext: async (addresses: PublicKey[]) => ({ context: await context(), value: addresses.map(read) }) });
+  connection.getMinimumBalanceForRentExemption.mockResolvedValue(2_039_280);
+  return { home, sweep: (tokenPairs: object[]) => ownerAction("sweep", { pocket: pocket.toBase58(), home: home.toBase58(), tokenPairs }),
+    source: (amount = 1n, mint = Keypair.generate().publicKey, homeAccount = false) => {
+      const address = Keypair.generate().publicKey; accounts.set(address.toBase58(), token(pocket, mint, amount));
+      if (homeAccount) accounts.set(ataAddress(home, mint).toBase58(), token(home, mint, 0n));
+      return { source: address.toBase58() };
+    } };
+}
+
 describe("relayer fee and creation boundary", () => {
+  it("refuses more sweep pairs than one transaction holds and names the real maximum", async () => {
+    const connection = rpc(), w = sweepable(connection);
+    await withServer({ connection: connection as unknown as Connection }, async (base, server) => {
+      const attempt = async (pairs: object[]) => { const r = await post(base, "owner-action", w.sweep(pairs)); return { status: r.status, ...(await r.json()) }; };
+      const many = Array.from({ length: 6 }, () => w.source()); // Every pair needs its own new home account.
+      const refused = await attempt(many);
+      expect(refused).toMatchObject({ status: 400, code: "bad_request", error: expect.stringMatching(/^only the first \d+ of 6 token pairs fit/) });
+      const maximum = Number(/first (\d+)/.exec(refused.error)![1]);
+      expect(await spent(base, server)).toBe("0"); expect(connection.sendRawTransaction).not.toHaveBeenCalled();
+      expect((await attempt(many.slice(0, maximum + 1))).status).toBe(400);
+      expect((await attempt(many.slice(0, maximum))).status).toBe(200);
+      const sent = connection.sendRawTransaction.mock.calls[0]![0] as Uint8Array;
+      expect(sent.length).toBeLessThanOrEqual(1232);
+      // More pairs fit when the home accounts already exist, so the maximum is worked out per request.
+      const ready = Array.from({ length: 6 }, () => w.source(1n, undefined, true));
+      expect((await attempt(ready)).status).toBe(200);
+      const mint = Keypair.generate().publicKey, shared = Array.from({ length: 16 }, () => w.source(1n, mint, true));
+      expect(await attempt(shared)).toMatchObject({ status: 400, error: "at most 15 token pairs per sweep" });
+      expect((await attempt(shared.slice(1))).status).toBe(200);
+    });
+  });
+  it("caps rent for new home accounts per day and leaves revoke and existing home accounts working", async () => {
+    const connection = rpc(), w = sweepable(connection);
+    await withServer({ connection: connection as unknown as Connection, dailyBudgetLamports: 100_000_000n,
+      limits: { ownerReserve: 20_000_000n, sweepRentBudget: 5_000_000n } }, async (base) => {
+      const attempt = async (pairs: object[]) => { const r = await post(base, "owner-action", w.sweep(pairs)); return [r.status, (await r.json()).code]; };
+      expect(await attempt([w.source(), w.source()])).toEqual([200, undefined]); // 4,078,560 lamports of rent.
+      expect(await attempt([w.source()])).toEqual([503, "budget_exhausted"]);
+      expect(await attempt([w.source(0n)])).toEqual([400, "bad_request"]); // Empty: refused, whatever is left.
+      expect(await attempt([w.source(1n, undefined, true)])).toEqual([200, undefined]);
+      expect((await post(base, "owner-action", ownerAction("revoke"))).status).toBe(200);
+    });
+  });
   it("still pays for revoke and cancel after new pockets have used everything they may use", async () => {
     const connection = rpc();
     // One pocket creation (rent plus fee) fits beside the reserve; nothing else does.

@@ -64,7 +64,7 @@ import {
   sweepHomeIx,
 } from "@ghostlink/service-kit";
 import { policyFromDtoBytes } from "./policy.js";
-import { prepareRecoverySweep } from "./recovery.js";
+import { MAX_TOKEN_PAIRS, MAX_TRANSACTION_BYTES, prepareRecoverySweep, signedSize } from "./recovery.js";
 import { RelayerJournal, type RelayerWork } from "./journal.js";
 import { RelayerSubmission, requestIdentity } from "./submission.js";
 import { RelayerOperations, type OperationsOptions } from "./operations.js";
@@ -89,7 +89,6 @@ export interface RelayerDeps {
   probe?: Pick<OperationsOptions, "probeIntervalMs" | "probeTimeoutMs" | "freshnessMs" | "progressTimeoutMs" | "clock">;
 }
 
-const MAX_TOKEN_PAIRS = 16;
 /** Owner actions that end or leave a pocket. Proposing a new home is ordinary work. */
 const RESERVED_ACTIONS: readonly unknown[] = ["revoke", "cancel", "sweep"];
 
@@ -331,18 +330,20 @@ export function buildServer(deps: RelayerDeps): Server & { drain(): void; readon
           };
         });
         const prepared = await prepareRecoverySweep(connection,payer.publicKey,pocket,home,parsed);
-        instructions.push(...prepared.instructions);cost=prepared.rent;extraSigners=prepared.signers;
+        cost=prepared.rent;extraSigners=prepared.signers;
         tokenPairs=prepared.pairs.map(p=>({source:p.source.toBase58(),destination:p.destination.toBase58(),mint:p.mint.toBase58(),
           ...(p.frozen ? { frozen: true as const } : {})}));
-        instructions.push(
-          sweepHomeIx({
-            payer: payer.publicKey,
-            pocket,
-            home,
-            auth: proof,
-            tokenPairs: prepared.pairs,
-          }),
-        );
+        const sweepOf = (count: number) => [
+          ...prepared.instructions.slice(0, prepared.ends[count - 1] ?? 0),
+          sweepHomeIx({ payer: payer.publicKey, pocket, home, auth: proof, tokenPairs: prepared.pairs.slice(0, count) }),
+        ];
+        const fits = (count: number) => signedSize(payer.publicKey, [...instructions, ...sweepOf(count)]) <= MAX_TRANSACTION_BYTES;
+        if (!fits(parsed.length)) {
+          let most = parsed.length - 1;
+          while (most > 0 && !fits(most)) most--;
+          throw badRequest(`only the first ${most} of ${parsed.length} token pairs fit in one transaction; sweep the others separately`);
+        }
+        instructions.push(...sweepOf(parsed.length));
         break;
       }
       case "revoke":
