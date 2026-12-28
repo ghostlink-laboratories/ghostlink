@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sha256 } from "@noble/hashes/sha256";
-import { SystemProgram } from "@solana/web3.js";
-import { BorshWriter, POCKET, POCKET_ACCOUNT_SIZE, encodePocketAccount, isPocketAccount, isPocketNonceUsed, readPocketAccount,
-  rollingWindowTotal, writePolicy } from "../src/index.js";
-import { pocketAuthorizationEpoch, type Policy } from "@ghostlink/common";
+import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
+import { BorshWriter, POCKET, POCKET_ACCOUNT_SIZE, encodePocketAccount, isPocketAccount, isPocketNonceUsed, proposedChange, readClusterClock, readPocketAccount,
+  rollingWindowTotal, writeChange, writePolicy, type ChangeFields } from "../src/index.js";
+import { SYSVAR_CLOCK_ID, pocketAuthorizationEpoch, type Policy } from "@ghostlink/common";
 
 const appId = new Uint8Array(32).fill(3);
 const policy: Policy = { dailyCapUsdE6: 1n, maxSlippageBps: 100, bigActionThresholdUsdE6: 2n, noOracleCapUsdE6: 0n,
@@ -88,5 +88,50 @@ describe("Pocket account decoding", () => {
     expect(encodePocketAccount(decoded).equals(data)).toBe(true);
     expect(() => encodePocketAccount({ ...state, speculativePositions: Array(9).fill(position) })).toThrow(/too many/);
     expect(() => encodePocketAccount({ ...state, spending: { latestBucket: 0n, amounts: [1n] } })).toThrow(/rolling window/);
+  });
+});
+
+/** A chain that holds one account, read at `slot`. */
+const holding = (value: { owner: PublicKey; data: Uint8Array; executable?: boolean } | null, slot: number) => ({ getAccountInfoAndContext: vi.fn(async (_address: PublicKey, _config: unknown) =>
+  ({ context: { slot }, value: value && { lamports: 1, executable: false, ...value, data: Buffer.from(value.data) } })) });
+
+describe("the change behind a proposal whose event is missing", () => {
+  const pocket = Keypair.generate().publicKey.toBase58(), home = Keypair.generate().publicKey, other = Keypair.generate().publicKey;
+  const args = (change: ChangeFields) => { const w = new BorshWriter(); writeChange(w, change); return Buffer.concat([w.out(), Buffer.alloc(296, 7)]); };
+  const pending = { id: 4n, change: { home }, executableAt: 1_800_086_400n, proposedSlot: 77n };
+  const read = (args: Uint8Array, slot = 77, held: typeof pending | undefined = pending, contextSlot = 90) =>
+    proposedChange(holding({ owner: POCKET, data: encodePocketAccount({ appId, home, policy, pending: held }) }, contextSlot) as any, pocket, args, "confirmed", slot);
+  it("comes from the pocket, with its id and both waits", async () => {
+    expect(await read(args({ home }))).toEqual(pending);
+    const change = { policy }, chain = holding({ owner: POCKET, data: encodePocketAccount({ appId, home, policy, pending: { ...pending, change } }) }, 77);
+    expect(await proposedChange(chain as any, pocket, args(change), "finalized", 77)).toMatchObject({ id: 4n, executableAt: 1_800_086_400n, proposedSlot: 77n });
+    expect(chain.getAccountInfoAndContext.mock.calls[0]![1]).toEqual({ commitment: "finalized", minContextSlot: 77 });
+  });
+  it("is missing once the pocket holds another change, or the same one proposed again later", async () => {
+    expect(await read(args({ home: other }))).toBeUndefined();
+    expect(await read(args({ home }), 77, { ...pending, id: 5n, proposedSlot: 78n })).toBeUndefined();
+    const gone = holding({ owner: POCKET, data: encodePocketAccount({ appId, home, policy }) }, 90);
+    expect(await proposedChange(gone as any, pocket, args({ home }), "confirmed", 77)).toBeUndefined();
+    expect(await proposedChange(holding(null, 90) as any, pocket, args({ home }), "confirmed", 77)).toBeUndefined();
+  });
+  it("is not read from an account older than the proposal", async () => {
+    await expect(read(args({ home }), 77, pending, 76)).rejects.toThrow(/stale/);
+  });
+});
+
+describe("the cluster's clock", () => {
+  const sysvar = new PublicKey("Sysvar1111111111111111111111111111111111111");
+  const data = (slot: bigint, time: bigint) => { const bytes = Buffer.alloc(40); bytes.writeBigUInt64LE(slot, 0); bytes.writeBigInt64LE(time, 32); return bytes; };
+  it("is read from the clock account at the slot asked for", async () => {
+    const chain = holding({ owner: sysvar, data: data(500n, 1_800_000_000n) }, 500);
+    expect(await readClusterClock(chain as any, "confirmed", 480)).toEqual({ slot: 500n, unixTimestamp: 1_800_000_000n });
+    expect(chain.getAccountInfoAndContext.mock.calls).toEqual([[new PublicKey(SYSVAR_CLOCK_ID), { commitment: "confirmed", minContextSlot: 480 }]]);
+  });
+  it("is refused when it is missing, older than asked for or not the runtime's own account", async () => {
+    const good = { owner: sysvar, data: data(500n, 1n) };
+    for (const [chain, reason] of [[holding(null, 500), /unavailable/], [holding(good, 479), /stale/], [holding({ ...good, data: data(479n, 1n) }, 500), /stale/],
+      [holding({ ...good, owner: SystemProgram.programId }, 500), /unavailable/], [holding({ ...good, data: Buffer.alloc(39) }, 500), /not a clock account/]] as const) {
+      await expect(readClusterClock(chain as any, "confirmed", 480)).rejects.toThrow(reason);
+    }
   });
 });

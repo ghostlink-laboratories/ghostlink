@@ -432,12 +432,19 @@ export type InstructionFacts =
   | { kind: "SnapshotTaken"; payer: string; wallet: string; holding: string; feeVault: string }
   | { kind: "SessionOpened"; pocket: string; appId: Uint8Array; sessionExpirySlot: bigint }
   | { kind: "Filled"; pocket: string; inMint: string; inMax: bigint; outMint: string }
-  | { kind: "ChangeProposed" | "SessionRevoked" | "ChangeExecuted" | "ChangeCanceled"; pocket: string }
-  | { kind: "SweptHome"; pocket: string; home: string };
+  /** `args`: the instruction's arguments, the change first (`proposedChange` looks up its id and time). */
+  | { kind: "ChangeProposed"; pocket: string; args: Uint8Array }
+  | { kind: "SessionRevoked" | "ChangeExecuted" | "ChangeCanceled"; pocket: string }
+  /** `sources`: every token account the sweep named. The program skips some without an error. */
+  | { kind: "SweptHome"; pocket: string; home: string; sources: string[]; byOwner: boolean };
 
 type FactReader = (accounts: string[], body: Buffer) => InstructionFacts | null;
-const pocketFact = (kind: "ChangeProposed" | "SessionRevoked" | "ChangeExecuted" | "ChangeCanceled"): [number, number, FactReader] =>
-  [2, 0, accounts => ({ kind, pocket: accounts[1]! })];
+const pocketFact = (kind: "SessionRevoked" | "ChangeExecuted" | "ChangeCanceled", accounts: number, bytes: number): [number, number, FactReader] =>
+  [accounts, bytes, a => ({ kind, pocket: a[1]! })];
+/** Proof 256, registry root 32, valid until 8. */
+const OWNER_PROOF = 296;
+/** `SessionOrOwner`: 0 and an optional passkey assertion, or 1 and an owner proof. */
+const SESSION_AUTH = 2;
 const silent: [number, number, FactReader] = [0, 0, () => null];
 /** Instruction name -> fewest accounts, fewest argument bytes, reader. Orders and offsets as in instructions.ts. */
 const FACTS: Record<string, Record<string, [number, number, FactReader]>> = {
@@ -454,9 +461,12 @@ const FACTS: Record<string, Record<string, [number, number, FactReader]>> = {
     // Proof 256, registry and census roots 64, domain hash 32, app id 32, mint 32, threshold and min slot 16, claim, kind, key 33, expiry.
     open_session_v2: [2, 475, (a, body) => ({ kind: "SessionOpened", pocket: a[1]!, appId: Uint8Array.from(body.subarray(352, 384)), sessionExpirySlot: body.readBigUInt64LE(467) })],
     fill_end: [2, 88, (a, body) => ({ kind: "Filled", pocket: a[1]!, inMint: bs58.encode(body.subarray(8, 40)), inMax: body.readBigUInt64LE(40), outMint: bs58.encode(body.subarray(48, 80)) })],
-    sweep_home: [3, 0, a => ({ kind: "SweptHome", pocket: a[1]!, home: a[2]! })],
-    propose_change: pocketFact("ChangeProposed"), execute_change: pocketFact("ChangeExecuted"),
-    cancel_change: pocketFact("ChangeCanceled"), revoke_session: pocketFact("SessionRevoked"),
+    // Payer, pocket, home, registry tree, token program, instructions; then pairs of source and destination.
+    sweep_home: [6, SESSION_AUTH, (a, body) => ({ kind: "SweptHome", pocket: a[1]!, home: a[2]!, sources: a.slice(6).filter((_, i) => i % 2 === 0), byOwner: body[0] === 1 })],
+    // The shortest change is a new home: 1 and 32.
+    propose_change: [3, 33 + OWNER_PROOF, (a, body) => ({ kind: "ChangeProposed", pocket: a[1]!, args: Uint8Array.from(body) })],
+    execute_change: pocketFact("ChangeExecuted", 2, 0), cancel_change: pocketFact("ChangeCanceled", 3, OWNER_PROOF),
+    revoke_session: pocketFact("SessionRevoked", 4, SESSION_AUTH),
   },
 };
 /**

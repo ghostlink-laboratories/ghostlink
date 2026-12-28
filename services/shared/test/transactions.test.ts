@@ -5,9 +5,9 @@ import { Keypair, PublicKey, SystemProgram, Transaction, TransactionMessage, Add
 import bs58 from "bs58";
 import { conservativePolicy } from "@ghostlink/common";
 import {
-  CENSUS, LOG_TRUNCATED, POCKET, REGISTRY, bindingPda, cancelChangeIx, censusFeeVaultPda, decodeLogs, eventDisc, executeChangeIx, fillBeginIx, fillEndIx,
+  BorshWriter, CENSUS, LOG_TRUNCATED, POCKET, REGISTRY, bindingPda, cancelChangeIx, censusFeeVaultPda, decodeLogs, eventDisc, executeChangeIx, fillBeginIx, fillEndIx,
   frameAsProgramLogs, ghostLinkInstructions, initializeIx, instructionFacts, openSessionIx, parseLogOverrides, pocketPda, proposeChangeIx, readBindingAccount,
-  UnreadableTransactionError, readListedTransaction, readTransaction, registerIx, revokeSessionIx, setSnapshotFeeIx, snapshotIx, sweepHomeIx, withdrawSnapshotFeesIx,
+  UnreadableTransactionError, readListedTransaction, readTransaction, registerIx, revokeSessionIx, setSnapshotFeeIx, snapshotIx, sweepHomeIx, withdrawSnapshotFeesIx, writeChange,
 } from "../src/index.js";
 
 /** The policies below need price feeds to be able to trade. */
@@ -79,7 +79,7 @@ it("names the transaction when a reply is absent, another one, failed or unreada
 
 describe("facts read from an instruction", () => {
   const read = (instruction: TransactionInstruction) => instructionFacts(ghostLinkInstructions(legacy([instruction]))[0]!);
-  const proof = { proofA: new Uint8Array(64), proofB: new Uint8Array(128), proofC: new Uint8Array(64), registryRoot: new Uint8Array(32) };
+  const proof = { proofA: new Uint8Array(64), proofB: new Uint8Array(128), proofC: new Uint8Array(64), registryRoot: new Uint8Array(32), validUntil: 1_800_001_800n };
   it("matches what the instruction builders wrote", () => {
     const wallet = key(), holding = key(), pocket = key(), home = key(), commitment = Uint8Array.from(randomBytes(32)), appId = Uint8Array.from(randomBytes(32));
     const name = pocket.toBase58();
@@ -93,8 +93,14 @@ describe("facts read from an instruction", () => {
     expect(read(fillBeginIx({ solver: payer, pocket, pocketIn: key(), solverIn: key(), pocketOut: key(), inPrice: key(), intent }))).toBeNull();
     expect(read(fillEndIx({ solver: payer, pocket, pocketOut: key(), intent }))).toEqual({ kind: "Filled", pocket: name,
       inMint: intent.inMint.toBase58(), inMax: 123n, outMint: intent.outMint.toBase58() });
-    expect(read(sweepHomeIx({ payer, pocket, home, auth: {}, tokenPairs: [] }))).toEqual({ kind: "SweptHome", pocket: name, home: home.toBase58() });
-    expect(read(proposeChangeIx({ payer, pocket, change: { home }, proof }))).toEqual({ kind: "ChangeProposed", pocket: name });
+    const swept = { kind: "SweptHome", pocket: name, home: home.toBase58() }, tokenPairs = [0, 1].map(() => ({ source: key(), destination: key() }));
+    expect(read(sweepHomeIx({ payer, pocket, home, auth: {}, tokenPairs: [] }))).toEqual({ ...swept, sources: [], byOwner: false });
+    expect(read(sweepHomeIx({ payer, pocket, home, auth: proof, tokenPairs }))).toEqual({ ...swept, sources: tokenPairs.map(pair => pair.source.toBase58()), byOwner: true });
+    for (const change of [{ home }, { policy: conservativePolicy({ oracleFeeds: FEEDS }) }]) {
+      const w = new BorshWriter(); writeChange(w, change); const bytes = w.out(), fact = read(proposeChangeIx({ payer, pocket, change, proof }));
+      expect(fact).toEqual({ kind: "ChangeProposed", pocket: name, args: expect.any(Uint8Array) });
+      if (fact?.kind !== "ChangeProposed") throw new Error("unreachable"); expect(fact.args).toHaveLength(bytes.length + 296); expect(fact.args.subarray(0, bytes.length)).toEqual(Uint8Array.from(bytes));
+    }
     expect(read(cancelChangeIx({ payer, pocket, proof }))).toEqual({ kind: "ChangeCanceled", pocket: name });
     expect(read(executeChangeIx(payer, pocket))).toEqual({ kind: "ChangeExecuted", pocket: name });
     expect(read(revoke(pocket))).toEqual({ kind: "SessionRevoked", pocket: name });
@@ -110,6 +116,10 @@ describe("facts read from an instruction", () => {
     expect(() => read(unknown)).toThrow(/unknown GhostLink instruction/);
     const short = registerIx(payer, key(), new Uint8Array(32)); short.data = short.data.subarray(0, 20);
     expect(() => read(short)).toThrow(/shorter than its layout/);
+    // An owner action without its expiry has the length of an earlier program's instruction.
+    for (const action of [proposeChangeIx({ payer, pocket: key(), change: { home: key() }, proof }), cancelChangeIx({ payer, pocket: key(), proof })]) {
+      expect(read(action)).not.toBeNull(); action.data = action.data.subarray(0, action.data.length - 8); expect(() => read(action)).toThrow(/shorter than its layout/);
+    }
   });
   it("reads a registration account and refuses anything else", () => {
     const commitment = randomBytes(32), data = Buffer.alloc(56);

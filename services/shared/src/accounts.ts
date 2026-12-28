@@ -1,8 +1,8 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { PublicKey, type AccountInfo, type Connection } from "@solana/web3.js";
-import { POCKET_ACCOUNT_SIZE, type ClusterClock, type Policy } from "@ghostlink/common";
+import { POCKET_ACCOUNT_SIZE, SYSVAR_CLOCK_ID, decodeClockAccount, type ClusterClock, type Policy } from "@ghostlink/common";
 import { BorshWriter } from "./borsh.js";
-import { CENSUS, POCKET, REGISTRY, writePolicy } from "./instructions.js";
+import { CENSUS, POCKET, REGISTRY, writeChange, writePolicy } from "./instructions.js";
 
 const POCKET_DISC = sha256(new TextEncoder().encode("account:PocketV4")).subarray(0, 8);
 const CENSUS_CONFIG_DISC = sha256(new TextEncoder().encode("account:Config")).subarray(0, 8);
@@ -122,12 +122,33 @@ export function isPocketAccount(info: AccountInfo<Uint8Array> | null, appId: Uin
   );
 }
 
-/** When a pocket's pending change can run; undefined once nothing is pending. For services that missed the event. */
-export async function pendingChangeSlot(chain: Pick<Connection, "getAccountInfoAndContext">, pocket: string,
-  commitment: "confirmed" | "finalized", minimumSlot: number): Promise<bigint | undefined> {
-  const { context, value } = await chain.getAccountInfoAndContext(new PublicKey(pocket), { commitment, minContextSlot: minimumSlot });
-  if (!Number.isSafeInteger(context.slot) || context.slot < minimumSlot) throw new Error("stale pocket context");
-  try { return value ? readPocketAccount(value).pending?.executableAfterSlot : undefined; } catch { return undefined; }
+/**
+ * The change a `propose_change` at `slot` staged, if the pocket still holds it. For services that missed the event:
+ * the id and the time are in no instruction. `args` are the instruction's arguments, which start with the change.
+ * Undefined once that change is gone: a later proposal, even of the same change, has another id and other waits.
+ */
+export async function proposedChange(chain: Pick<Connection, "getAccountInfoAndContext">, pocket: string, args: Uint8Array,
+  commitment: "confirmed" | "finalized", slot: number): Promise<PendingChangeState | undefined> {
+  const { context, value } = await chain.getAccountInfoAndContext(new PublicKey(pocket), { commitment, minContextSlot: slot });
+  if (!Number.isSafeInteger(context.slot) || context.slot < slot) throw new Error("stale pocket context");
+  let pending: PendingChangeState | undefined;
+  try { pending = value ? readPocketAccount(value).pending : undefined; } catch { return undefined; }
+  if (!pending || pending.proposedSlot !== BigInt(slot)) return undefined;
+  const w = new BorshWriter(); writeChange(w, pending.change); const change = w.out();
+  return change.every((b, i) => args[i] === b) ? pending : undefined;
+}
+
+const SYSVAR_OWNER = new PublicKey("Sysvar1111111111111111111111111111111111111");
+
+/** The cluster's slot and time, as programs see them, no older than `minimumSlot`. A server's own clock decides nothing. */
+export async function readClusterClock(chain: Pick<Connection, "getAccountInfoAndContext">, commitment: "confirmed" | "finalized",
+  minimumSlot = 0): Promise<ClusterClock> {
+  const { context, value } = await chain.getAccountInfoAndContext(new PublicKey(SYSVAR_CLOCK_ID), { commitment, minContextSlot: minimumSlot });
+  if (!Number.isSafeInteger(context.slot) || context.slot < minimumSlot) throw new Error("stale clock context");
+  if (!value || value.executable || !value.owner.equals(SYSVAR_OWNER)) throw new Error("clock account unavailable");
+  const clock = decodeClockAccount(value.data);
+  if (clock.slot < BigInt(minimumSlot)) throw new Error("stale clock account");
+  return clock;
 }
 
 /** Decode the Borsh fields, whose offsets depend on policy and pending vectors. */
