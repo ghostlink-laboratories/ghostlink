@@ -13,6 +13,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 TOOLS="${PLATFORM_TOOLS:-v1.52}"
 TARGET="${CARGO_TARGET_DIR:-target}"
+# Absolute, because cargo-build-sbf runs cargo from the program's own directory.
+case "$TARGET" in /*) ;; *) TARGET="$PWD/$TARGET" ;; esac
 OUT="$TARGET/mainnet-registry"
 
 echo "== host tests with the mainnet feature =="
