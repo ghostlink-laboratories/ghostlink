@@ -1,0 +1,47 @@
+# Dependabot opens grouped update pull requests: one a week for the pinned
+# actions and one for the npm packages this repository names in a package.json.
+#
+# Security updates for packages deeper in the tree usually fail with
+# "security_update_not_possible" (examples: ws, vite, uuid below jayson).
+# Dependabot can only raise what a package.json asks for, and it does not edit
+# "pnpm.overrides". Fix those by hand, usually with an override in the root
+# package.json; the dependency-audit workflow shows which ones matter.
+#
+# Cargo is left out: a new Solana, Anchor or cryptography crate changes the
+# programs' bytes, so those updates are made on purpose, with a rebuild.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # A few days for a bad release to be noticed. Security updates do not wait.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    open-pull-requests-limit: 5
+    groups:
+      runtime:
+        dependency-type: production
+        update-types: [minor, patch]
+      development:
+        dependency-type: development
+        update-types: [minor, patch]
+    ignore:
+      # The SDK's public API uses the 1.x classes; a new major is a project, not an update.
+      - dependency-name: "@solana/web3.js"
+        update-types: ["version-update:semver-major"]
