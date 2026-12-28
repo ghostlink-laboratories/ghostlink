@@ -3,10 +3,10 @@
  * revoke its session, sweep its funds home. Each proof is made here, for
  * that site's origin, with the owner circuit; the relayer submits it.
  */
-import { appId as deriveAppId, domainHash, pk, toBase58 } from "@ghostlink/common";
+import { TIMELOCK_MIN_SLOTS, appId as deriveAppId, domainHash, formatTokenAmount, pk, toBase58 } from "@ghostlink/common";
 import {
-  appIdToBase58, associatedTokenAddress, recoverPockets,
-  type DerivedIdentity, type GhostLink, type PocketState,
+  SweepIncompleteError, appIdToBase58, associatedTokenAddress, recoverPockets,
+  type DerivedIdentity, type GhostLink, type PendingChange, type PocketState,
 } from "@ghostlink/sdk";
 
 export interface PocketView {
@@ -35,6 +35,26 @@ export interface OwnerActionParams {
   origin: string;
 }
 
+/** When a staged change can take effect. It waits for a time and for a slot, and both have to pass. */
+export function pendingText(pending: Pick<PendingChange, "change" | "executableAt" | "executableFromSlot">): string {
+  const what = "home" in pending.change ? `new home ${toBase58(pending.change.home)}` : "new limits";
+  const time = new Date(Number(pending.executableAt) * 1_000).toISOString().slice(0, 16).replace("T", " ");
+  return `${what}, not before ${time} UTC (24 hours after it was proposed) and not before slot ${pending.executableFromSlot} ` +
+    `(${TIMELOCK_MIN_SLOTS.toLocaleString("en")} slots after it), whichever is later`;
+}
+
+/** What a sweep that is done left in the pocket, in the user's words. */
+export function sweepText(error: SweepIncompleteError): string {
+  const lines = error.notSwept.map(({ source, state, mint }) => state === "closed" || state === "empty"
+    ? `This pocket holds no ${mint ?? source}.`
+    : state === "frozen" ? `The issuer of ${mint} froze it in account ${source}: only the issuer can release it.`
+    : `Account ${source} is not this pocket's account for ${mint}.`);
+  if (error.lamportsKept > 0n) lines.push(`${formatTokenAmount(error.lamportsKept, 9)} SOL stays in the pocket: it is too little to open the home address, ` +
+    "which holds no SOL. Send some SOL there, then sweep again.");
+  const kept = error.lamportsKept > 0n || error.notSwept.some(({ state }) => state !== "closed" && state !== "empty");
+  return `${kept ? "Not everything was sent home" : "Funds sent home"}. Confirmed: ${error.receipt.signature ?? ""}. ${lines.join(" ")}`;
+}
+
 /** Ends the pocket's session now and invalidates every earlier session authorization. */
 export async function revokePocket(params: OwnerActionParams): Promise<string> {
   const { client, identity, wallet, origin } = params;
@@ -57,19 +77,26 @@ export interface OwnerActionResult {
  * the other; and a failed second read does not hide an action that is done.
  */
 export async function ownerActionThenLook(kind: "revoke" | "sweep", params: OwnerActionParams & { mints: readonly string[] }): Promise<OwnerActionResult> {
-  const signature = kind === "revoke" ? await revokePocket(params) : await sweepPocket(params);
-  const done = `${kind === "revoke" ? "Session ended" : "Funds sent home"}. Confirmed: ${signature}`;
+  let done: string;
+  try {
+    const signature = kind === "revoke" ? await revokePocket(params) : await sweepPocket(params);
+    done = `${kind === "revoke" ? "Session ended" : "Funds sent home"}. Confirmed: ${signature}.`;
+  } catch (error) {
+    if (!(error instanceof SweepIncompleteError)) throw error;
+    done = sweepText(error); // The sweep is done; say what it could not move.
+  }
   try {
     return { message: done, view: await lookupPocket(params.client, params.identity, params.origin) };
   } catch {
-    return { message: `${done}. The pocket could not be read again; look it up to see its new state.`, view: null };
+    return { message: `${done} The pocket could not be read again; look it up to see its new state.`, view: null };
   }
 }
 
 /**
  * Returns the pocket's surplus SOL and the full balance of each named
  * token's pocket account to the home stored on chain. At most two mints
- * per sweep fit a transaction; sweep again for more.
+ * per sweep fit a transaction; sweep again for more. Throws
+ * `SweepIncompleteError` when a named account could not be swept.
  */
 export async function sweepPocket(params: OwnerActionParams & { mints: readonly string[] }): Promise<string> {
   const { client, identity, wallet, origin } = params;

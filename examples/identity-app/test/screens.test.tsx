@@ -17,6 +17,7 @@ vi.mock("../lib/approve", async (original) => {
 
 const {
   HANDOFF_FAILURE_TEXT, HANDOFF_PROTOCOL, HANDOFF_VERSION, IndexerRequestError, OwnerActionUnconfirmedError, RelayerOperationExpiredError, RelayerOperationPendingError,
+  SweepIncompleteError,
 } = await import("@ghostlink/sdk");
 const { bytesToHex } = await import("@ghostlink/common");
 const { ed25519 } = await import("@noble/curves/ed25519");
@@ -189,7 +190,7 @@ describe("the sign-in window", () => {
 
 describe("the pocket screen", () => {
   const home = new Uint8Array(32).fill(8), pocketAddress = new Uint8Array(32).fill(6);
-  const state = (expiry: bigint) => ({ home, sessionExpirySlot: expiry, policy: { dailyCapUsdE6: 50_000_000n }, pending: null });
+  const state = (expiry: bigint, pending: unknown = null) => ({ home, sessionExpirySlot: expiry, policy: { dailyCapUsdE6: 50_000_000n }, pending });
 
   async function pockets(result: () => Promise<{ signature: string }>, reread: () => Promise<unknown> = async () => state(0n)) {
     const identity = await derive();
@@ -230,6 +231,33 @@ describe("the pocket screen", () => {
     await settle();
     expect(flat(t.show())).toMatch(/Funds sent home\. Confirmed: SIG-2\. The pocket could not be read again/);
     expect(t.page.errors).toEqual([]);
+  });
+
+  it("names both waits of a change that has not taken effect", async () => {
+    const pending = { id: 0n, change: { home: new Uint8Array(32).fill(3) }, borsh: new Uint8Array(33), executableAt: 1_800_086_400n, proposedSlot: 999n, executableFromSlot: 216_999n };
+    const t = await pockets(async () => ({ signature: "SIG-4" }), async () => state(0n, pending));
+    button(t.show(), "Revoke session").props.onClick!();
+    await settle();
+    expect(flat(t.show())).toMatch(/new home \S+, not before 2027-01-16 08:00 UTC \(24 hours after it was proposed\) and not before slot 216999 \(216,000 slots after it\)/);
+  });
+
+  it("never calls a sweep complete that had to leave something behind", async () => {
+    const swept = (notSwept: { state: string; mint?: string }[], lamportsKept = 0n) =>
+      new SweepIncompleteError({ signature: "SIG-5" } as never, notSwept.map((s) => ({ source: "ACCOUNT", ...s })) as never, lamportsKept);
+    const sweep = async (error: Error) => {
+      const t = await pockets(async () => { throw error; });
+      button(t.show(), "Sweep funds home").props.onClick!();
+      await settle();
+      expect(t.page.errors).toEqual([]);
+      expect(flat(t.show())).toContain("Confirmed: SIG-5");
+      return flat(t.show());
+    };
+    const frozen = await sweep(swept([{ state: "frozen", mint: "MINT" }, { state: "closed", mint: "OTHER" }]));
+    expect(frozen).toMatch(/Not everything was sent home\..*The issuer of MINT froze it in account ACCOUNT.*This pocket holds no OTHER\./);
+    expect(frozen).not.toContain("Funds sent home");
+    expect(await sweep(swept([], 500_000n))).toMatch(/Not everything was sent home\..*0\.0005 SOL stays in the pocket/);
+    // Nothing was left behind here, but the user learns that the token they named is not there.
+    expect(await sweep(swept([{ state: "closed", mint: "OTHER" }]))).toMatch(/Funds sent home\. Confirmed: SIG-5\. This pocket holds no OTHER\./);
   });
 
   it("sweeps the named tokens, two at most, and never says confirmed for an action the chain does not show", async () => {

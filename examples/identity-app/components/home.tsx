@@ -10,7 +10,7 @@ import {
 } from "@ghostlink/sdk";
 import { pk, toBase58 } from "@ghostlink/common";
 import { ASKED_MINTS, NATIVE_MINT, snapshotFor } from "../lib/approve";
-import { lookupPocket, ownerActionThenLook, type PocketView } from "../lib/owner";
+import { lookupPocket, ownerActionThenLook, pendingText, type PocketView } from "../lib/owner";
 import { s } from "../lib/styles";
 import { useIdentity } from "./identity";
 import { Button, Frame, PASSKEY_WARNING, WalletPanel } from "./ui";
@@ -195,7 +195,7 @@ export function Pockets() {
               <dt>Recovery home</dt><dd style={s.code}>{toBase58(view.state.home)}</dd>
               <dt>Session</dt><dd>{view.state.sessionExpirySlot === 0n ? "none (revoked or never opened)" : `expires at slot ${view.state.sessionExpirySlot}`}</dd>
               <dt>Daily limit</dt><dd>{(Number(view.state.policy.dailyCapUsdE6) / 1e6).toFixed(2)} USD</dd>
-              <dt>Pending change</dt><dd>{view.state.pending ? `executes after slot ${view.state.pending.executableAfterSlot}` : "none"}</dd>
+              <dt>Pending change</dt><dd>{view.state.pending ? pendingText(view.state.pending) : "none"}</dd>
             </> : <><dt>State</dt><dd>No pocket exists for this site.</dd></>}
           </dl>
           {view.state && (
