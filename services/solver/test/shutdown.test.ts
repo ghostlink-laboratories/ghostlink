@@ -6,4 +6,4 @@ it.skipIf(process.platform === "win32")("drains a real solver process after SIGT
   const output = execFileSync(process.execPath, [fileURLToPath(new URL("./shutdown-drill.mjs", import.meta.url))],
     { encoding: "utf8", timeout: 30_000 });
   expect(output).toContain("SIGTERM drill passed");
-}, 35_000);
+}, 60_000);

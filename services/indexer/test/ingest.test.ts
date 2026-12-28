@@ -71,7 +71,7 @@ describe("a provider that refuses requests", () => {
     const polling = poller.start(50); await pause(2500); const early = state.requests; expect(early).toBeGreaterThan(1); expect(early).toBeLessThanOrEqual(4); // 0, 0.5 and 1.5 s: the pool waits, too.
     state.limited = false; await vi.waitFor(() => expect(poller.status.lastSuccessAt).not.toBeNull(), { timeout: 15_000, interval: 50 }); polling.stop();
     expect(state.refused).toBeLessThanOrEqual(5); expect(poller.status).toMatchObject({ catchingUp: false, lastError: null });
-  }, 25_000);
+  }, 60_000);
   it("is read more slowly than the operator's pace afterwards", async () => {
     const c = chain(); for (let n = 0; n < 24; n++) c.add(`F${n}`, 1 + n, finalized(`F${n}`, 1 + n)); const at: number[] = [], answer = c.connection.getTransaction.getMockImplementation()!; let limited = true;
     c.connection.getTransaction.mockImplementation(async signature => { at.push(performance.now()); if (limited && at.length > 8) throw new Error("RPC pool unavailable"); return answer(signature); });

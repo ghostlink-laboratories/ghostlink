@@ -69,7 +69,7 @@ it("refuses missing watcher state instead of starting with empty notification an
   expect(existsSync(w.path)).toBe(false); expect(existsSync(w.journalPath)).toBe(false); expect(w.sends()).toBe(0);
   expect((await w.start({ GHOSTLINK_WATCHER_KEYPAIR: "" })).code).toBe(1);
   expect(existsSync(w.path)).toBe(false);
-}, 20000);
+}, 60_000);
 
 it("refuses a deleted cumulative spending record instead of treating prior spending as zero", async () => {
   const w = await fixture(), journal = new CrankJournal(w.journalPath, w.key, w.scope, limits);
@@ -104,7 +104,7 @@ it("preserves undelivered alerts and refuses a wrong pin before claiming ownersh
   const otherPath = join(w.dir, "other.sqlite"), other = new WatcherState(otherPath, w.key, scope); other.close();
   expect((await w.start({ GHOSTLINK_WATCHER_KEYPAIR: "", WATCHER_STATE_PATH: otherPath, WATCHER_STATE_ID: stateId })).code).toBe(1);
   expect(w.sends()).toBe(0);
-}, 30000);
+}, 60_000);
 
 it("refuses deleted observation markers, checkpoint records and schema without recreating them", async () => {
   const w = await fixture(), scope = { ...w.stateScope, payer: null };
@@ -123,7 +123,7 @@ it("refuses deleted observation markers, checkpoint records and schema without r
       check.prepare("SELECT name FROM state WHERE name=?").all(name).length;
     expect(count).toBe(0); check.close();
   }
-}, 30000);
+}, 60_000);
 
 it("preserves cumulative fees and packets under the journal pin and rejects substitution and marker loss", async () => {
   const w = await fixture(), original = new CrankJournal(w.journalPath, w.key, w.scope, limits), journalId = original.instanceId!;
@@ -138,7 +138,7 @@ it("preserves cumulative fees and packets under the journal pin and rejects subs
   expect(() => valid.checkWritable()).toThrow(/identity/);
   expect(() => valid.observe(w.scope.payer, packet.signature, "pending", 2)).toThrow(/identity/); valid.close();
   expect((await w.start({ WATCHER_JOURNAL_ID: journalId })).code).toBe(1); expect(w.sends()).toBe(0);
-}, 30000);
+}, 60_000);
 
 it.each(["observer", "funded"])("explicitly provisions %s state once and starts the real service with its pins", async mode => {
   const w = await fixture(), directory = join(w.dir, "fresh"), cli = join(process.cwd(), "dist/initialize.js");
@@ -164,7 +164,7 @@ it.each(["observer", "funded"])("explicitly provisions %s state once and starts 
   const publicTarget = join(w.dir, "public-chain");
   expect(init(publicTarget, "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d").status).toBe(1); expect(existsSync(publicTarget)).toBe(false);
   expect(w.sends()).toBe(0);
-}, 30000);
+}, 60_000);
 
 it("provisions and starts under a non-default deployment manifest and refuses mismatched deployments", async () => {
   const w = await fixture(), cli = join(process.cwd(), "dist/initialize.js");

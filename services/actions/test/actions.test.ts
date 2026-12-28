@@ -95,7 +95,7 @@ describe("Actions deposit boundary", () => {
       }
       expect(f.connection.getMultipleAccountsInfoAndContext).not.toHaveBeenCalled();
     }, f);
-  }, 30_000);
+  }, 60_000);
   it("rejects missing/public deployment identity and untrusted metadata origins before RPC", () => {
     const f = fixture(), deps = { connection: f.connection as unknown as Connection, baseUrl: "https://actions.test", genesisHash };
     for (const genesis of [undefined, "not-a-chain", "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"]) {

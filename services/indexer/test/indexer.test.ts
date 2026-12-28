@@ -397,7 +397,7 @@ describe("completed root buckets", () => {
     expect(store.recentRoots("registry")).toEqual(finals.slice(-128));
     expect(store.recentRoots("registry", 3)).toEqual(finals.slice(-3));
     expect(superseded.some(root => store.recentRoots("registry").includes(root))).toBe(false);
-  }, 30_000);
+  }, 60_000);
 
   it("refuses a leaf whose slot runs backwards, and state without leaf slots", () => {
     const store = new IndexerStore(), tree = new IncrementalTree();

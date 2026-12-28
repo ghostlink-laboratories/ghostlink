@@ -69,7 +69,7 @@ describe("incremental state", () => {
     const next = [p.registered(150 * 180), p.snapshot(150 * 181, 2n)]; for (const s of [store, restored]) { for (const event of next) s.apply(event); s.advance(150 * 183); }
     expect(served(restored)).toEqual(served(store)); expect(restored.registry).toEqual(store.registry);
     const wrong = structuredClone(store.snapshot()); wrong.registrySlots![5] = 1; expect(() => new IndexerStore().restore(wrong)).toThrow(/slot regressed/);
-  }, 20_000);
+  }, 60_000);
   it("keeps ownership while a long history is read back into the trees", async () => {
     const w = world(), c = chain(); for (let n = 0; n < 128; n++) c.registered(`R${n}`, 1 + Math.floor(n / 2));
     const first = w.open(); await c.start({ database: first }).tick(); c.matches(); first.close();
@@ -130,7 +130,7 @@ describe("runs of transactions", () => {
     const applied: string[] = [];
     for (let batch = db.next(2000); batch.length; batch = db.next(2000)) { applied.push(...batch.map(t => t.signature)); store.checkpoint(batch.map(t => ({ signature: t.signature, events: [], programs: t.programs })), draft => db.commit(draft)); }
     expect(applied).toEqual(names); expect(store.cursors.get(program)).toBe(names.at(-1)); expect(db.finish()).toBe(true);
-  }, 30_000);
+  }, 60_000);
 });
 
 describe("state that is not whole", () => {

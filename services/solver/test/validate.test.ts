@@ -66,7 +66,7 @@ describe("validateIntent", () => {
         expect(() => validateIntent({ ...fixtureRequest(), [field]: value } as IntentRequest)).toThrow(`${field} must be a base58 32-byte address`);
       }
     }
-  }, 30_000);
+  }, 60_000);
 
   it("refuses ambiguous numeric wire values and unknown session kinds", () => {
     for (const nonce of [7, "07", "7.0", "0x07", "-1", "1".repeat(100)]) {

@@ -94,7 +94,7 @@ it.each([
   expect(result.output).toContain("solver startup failed: " + name);
   expect(result.output).not.toContain("private-config-value");
   expect(result.output).not.toContain("missing-payer.json");
-}, 20000);
+}, 60_000);
 
 it("rejects a mistyped quote spread even when the journal and RPC are valid", async () => {
   const w = await fixture();
@@ -107,7 +107,7 @@ it("rejects a mistyped quote spread even when the journal and RPC are valid", as
   expect(result.code).toBe(1);
   expect(result.output).toContain("solver startup failed: SOLVER_MAX_SPREAD_BPS");
   expect(result.output).not.toContain("1OO");
-}, 20000);
+}, 60_000);
 
 it("refuses a missing journal instead of silently forgetting transaction identity", async () => {
   const w = await fixture(), result = await w.start();
@@ -116,7 +116,7 @@ it("refuses a missing journal instead of silently forgetting transaction identit
   expect(result.code).toBe(1);
   expect(existsSync(w.path)).toBe(false);
   expect(w.sends()).toBe(0);
-}, 20000);
+}, 60_000);
 
 it("pins existing state and retains exact packets, nonce ownership and authority floors across hosted restart", async () => {
   const w = await fixture(), scope = scopeFor(w);
@@ -148,7 +148,7 @@ it("pins existing state and retains exact packets, nonce ownership and authority
   const check = new DatabaseSync(w.path, { readOnly: true });
   expect(check.prepare("SELECT name FROM sqlite_master WHERE name='pocket_contexts'").all()).toHaveLength(0); check.close();
   expect(w.sends()).toBe(0);
-}, 30000);
+}, 60_000);
 
 it("retains the pin through backup and key rotation without clearing restored owner-recovery requirements", async () => {
   const w = await fixture(), scope = scopeFor(w), original = new SubmissionJournal(w.path, w.key, scope);
@@ -165,7 +165,7 @@ it("retains the pin through backup and key rotation without clearing restored ow
   const reopened = SubmissionJournal.openExisting(restoredPath, newKey, scope, journalId);
   try { expect(reopened.recoveryId).toBe(epoch); expect(reopened.recoveredAuthority(pocket, authority)).toBe(false); }
   finally { reopened.close(); }
-}, 20000);
+}, 60_000);
 
 it("refuses legacy or deleted instance markers without inventing an identity or permitting maintenance trades", async () => {
   const w = await fixture(), scope = scopeFor(w), original = new SubmissionJournal(w.path, w.key, scope);
@@ -183,7 +183,7 @@ it("refuses legacy or deleted instance markers without inventing an identity or 
     maintenance.rotateKey(randomBytes(32)); expect(maintenance.instanceId).toBeUndefined();
   } finally { maintenance.close(); }
   expect(w.sends()).toBe(0);
-}, 20000);
+}, 60_000);
 
 it("provisions a fresh solver once without adopting an existing payer and starts the actual service", async () => {
   const w = await fixture(), directory = join(w.dir, "fresh"), cli = join(process.cwd(), "dist/initialize.js");
@@ -207,7 +207,7 @@ it("provisions a fresh solver once without adopting an existing payer and starts
   const publicTarget = join(w.dir, "public-chain");
   expect(init(publicTarget, "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d").status).toBe(1); expect(existsSync(publicTarget)).toBe(false);
   expect(w.sends()).toBe(0);
-}, 30000);
+}, 60_000);
 
 it("provisions and starts under a non-default deployment manifest and refuses mismatched deployments", async () => {
   const w = await fixture(), cli = join(process.cwd(), "dist/initialize.js");

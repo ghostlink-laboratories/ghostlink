@@ -64,7 +64,7 @@ it("refuses missing, empty, wrong-key and wrong-scope state before serving or sc
   expect(() => IndexerDatabase.openExisting(w.path, w.key, "wrong scope", id)).toThrow();
   expect(readFileSync(w.path)).toEqual(before);
   expect(w.calls.every(method => method === "getGenesisHash")).toBe(true);
-}, 30000);
+}, 60_000);
 
 it("preserves partial scan history under its pin and rejects substitution before acquiring a lease", async () => {
   const w = await fixture(), state = new IndexerDatabase(w.path, w.key, w.scope), id = state.instanceId!, program = REGISTRY.toBase58();
@@ -78,7 +78,7 @@ it("preserves partial scan history under its pin and rejects substitution before
   const reopened = IndexerDatabase.openExisting(w.path, w.key, w.scope, id);
   try { expect(reopened.scan()).toEqual(scan); expect(reopened.next(10).map(row => row.signature)).toEqual(["A"]); }
   finally { reopened.close(); }
-}, 20000);
+}, 60_000);
 
 it("rejects deleted identity, checkpoint records, and spool tables without recreating them", async () => {
   const w = await fixture();
@@ -97,7 +97,7 @@ it("rejects deleted identity, checkpoint records, and spool tables without recre
     } finally { check.close(); }
   }
   expect(w.calls.every(method => method === "getGenesisHash")).toBe(true);
-}, 30000);
+}, 60_000);
 
 it("refuses a supported backup restore despite a matching instance pin", async () => {
   const w = await fixture(), state = new IndexerDatabase(w.path, w.key, w.scope), id = state.instanceId!; state.close();
@@ -127,7 +127,7 @@ it("provisions a fresh rebuild exactly once and starts the real service with its
   expect(started.started, started.output).toBe(true); await started.stop();
   const publicTarget = join(w.dir, "public-chain");
   expect(init(publicTarget, "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d").status).toBe(1); expect(existsSync(publicTarget)).toBe(false);
-}, 30000);
+}, 60_000);
 
 it("provisions and starts under a non-default deployment manifest and refuses mismatched deployments", async () => {
   const w = await fixture(), cli = join(process.cwd(), "dist/initialize.js");

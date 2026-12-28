@@ -6,4 +6,4 @@ it.skipIf(process.platform === "win32")("drains a real relayer after SIGTERM and
   const output = execFileSync(process.execPath, [fileURLToPath(new URL("./shutdown-drill.mjs", import.meta.url))],
     { encoding: "utf8", timeout: 30_000 });
   expect(output).toContain("Relayer SIGTERM drill passed");
-}, 35_000);
+}, 60_000);

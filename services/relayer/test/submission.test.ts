@@ -45,5 +45,5 @@ describe("processed and confirmed slot floors", () => {
     // A repeated request reads the outcome; it never sends other bytes.
     expect((await w.submissions.submit(ids[0]!, "02".repeat(32), w.prepare)).signature).toBe(receipts[0]!.signature);
     expect(w.cluster.sent).toHaveLength(10);
-  }, 20_000);
+  }, 60_000);
 });

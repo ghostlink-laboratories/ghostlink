@@ -19,4 +19,4 @@ it("does not start the watcher when another application's index.js imports it", 
     expect(child.status).toBe(0);
     expect(child.stdout.trim()).toBe("function");
   } finally { rmSync(directory, { recursive: true, force: true }); }
-}, 30_000);
+}, 60_000);

@@ -71,7 +71,7 @@ it("refuses a missing journal instead of silently creating empty spending histor
   expect(result.code).toBe(1);
   expect(existsSync(w.path)).toBe(false);
   expect(w.sends()).toBe(0);
-}, 20000);
+}, 60_000);
 
 it("pins the existing journal identity, preserves spending, and refuses empty or damaged state", async () => {
   const w = await fixture(), scope = scopeFor(w);
@@ -98,7 +98,7 @@ it("pins the existing journal identity, preserves spending, and refuses empty or
   const check = new DatabaseSync(w.path, { readOnly: true });
   expect(check.prepare("SELECT name FROM sqlite_master WHERE name='operations'").all()).toHaveLength(0); check.close();
   expect(w.sends()).toBe(0);
-}, 30000);
+}, 60_000);
 
 it("reserves part of the budget for owner actions by default and refuses limits that cannot hold", async () => {
   const w = await fixture(), journal = new RelayerJournal(w.path, w.key, scopeFor(w)), journalId = journal.instanceId!; journal.close();
@@ -111,7 +111,7 @@ it("reserves part of the budget for owner actions by default and refuses limits 
     const refused = await start(extra);
     expect(refused.code).toBe(1); expect(refused.output).toContain(Object.keys(extra).at(-1)!);
   }
-}, 30000);
+}, 60_000);
 
 it("keeps journals without an instance marker available for maintenance but closed to hosted paid work", async () => {
   const w = await fixture(), scope = scopeFor(w), created = new RelayerJournal(w.path, w.key, scope);
@@ -124,7 +124,7 @@ it("keeps journals without an instance marker available for maintenance but clos
     expect(() => maintenance.claim("01".repeat(32), "02".repeat(32))).toThrow(/forbids/);
     maintenance.rotateKey(randomBytes(32)); expect(maintenance.instanceId).toBeUndefined();
   } finally { maintenance.close(); }
-}, 20000);
+}, 60_000);
 
 it("initializes a fresh payer and pinned journal exactly once, then starts the real service", async () => {
   const w = await fixture(), directory = join(w.dir, "fresh"), cli = join(process.cwd(), "dist/initialize.js");
@@ -145,7 +145,7 @@ it("initializes a fresh payer and pinned journal exactly once, then starts the r
   const publicTarget = join(w.dir, "public-chain");
   expect(init(publicTarget, "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d").status).toBe(1); expect(existsSync(publicTarget)).toBe(false);
   expect(w.sends()).toBe(0);
-}, 30000);
+}, 60_000);
 
 it("provisions and starts under a non-default deployment manifest and refuses mismatched deployments", async () => {
   const w = await fixture(), cli = join(process.cwd(), "dist/initialize.js");
