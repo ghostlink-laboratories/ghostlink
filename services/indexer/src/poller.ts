@@ -1,7 +1,8 @@
 /** Bounded durable pagination, then transactions read in parallel and applied in chronological order. */
 import { randomBytes } from "node:crypto";
-import type { Connection, PublicKey } from "@solana/web3.js";
-import { CENSUS, POCKET, REGISTRY, RequestPace, UnreadableTransactionError, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
+import type { ConfirmedSignatureInfo, Connection, PublicKey } from "@solana/web3.js";
+import { CENSUS, DEFAULT_PAGE_SIZE, POCKET, PageSize, REGISTRY, RequestPace, UnreadableTransactionError, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
+import { isOversized } from "@ghostlink/service-kit/rpc";
 import { IndexerDatabase, type Pending, type Scan } from "./database.js";
 import { TreeMismatchError, type Draft, type IndexedEvent, type IndexerStore } from "./store.js";
 import { indexTransaction } from "./rebuild.js";
@@ -40,12 +41,13 @@ export class Poller {
   private readonly maximumTransactions: number;
   private readonly maximumTickMs: number;
   private readonly pace: RequestPace;
+  private readonly pageSize: PageSize;
   private readonly reader: TransactionReader;
   private readonly fetchConcurrency: number;
   /** The last tick moved a scan forward without finishing it. */
   private backlog = false;
   constructor(private readonly connection: Connection, private readonly store: IndexerStore,
-    private readonly programs: PublicKey[] = [REGISTRY, CENSUS, POCKET], private readonly pageSize = 1000,
+    private readonly programs: PublicKey[] = [REGISTRY, CENSUS, POCKET], pageSize = DEFAULT_PAGE_SIZE,
     private readonly commitment: "confirmed" | "finalized" = "confirmed", options: PollerOptions = {}) {
     this.maximumPages = options.maximumPages ?? 20; this.maximumTransactions = options.maximumTransactions ?? 1000;
     this.fetchConcurrency = options.fetchConcurrency ?? 24;
@@ -57,6 +59,7 @@ export class Poller {
     this.pace = new RequestPace(options.paceMs ?? 0); this.reader = this.pace.reader(connection, () => this.draining);
     for (const n of [pageSize, this.maximumPages, this.maximumTransactions, this.maximumTickMs, this.fetchConcurrency]) if (!Number.isSafeInteger(n) || n < 1) throw new Error("invalid indexer work limits");
     if (this.maximumPages > 100 || this.maximumTransactions > 10_000 || this.fetchConcurrency > 48 || this.maximumTickMs > 30_000 || pageSize > 1000 || !programs.length || new Set(programs.map(p => p.toBase58())).size !== programs.length) throw new Error("invalid indexer scan configuration");
+    this.pageSize = new PageSize(pageSize);
     // In-process fixtures remain ephemeral; the hosted entry always supplies scoped persistent storage.
     this.database = options.database ?? new IndexerDatabase(":memory:", randomBytes(32), JSON.stringify(["ephemeral", programs.map(p => p.toBase58()), commitment]));
     if (options.reconcileRoots) store.withhold();
@@ -91,13 +94,21 @@ export class Poller {
         const program = this.programs[scan.nextProgram]!;
         const position = scan.positions[program.toBase58()]!;
         if (!await this.pace.turn(available)) break;
-        // Deliberately include the saved cursor in the result so continuity can be checked.
-        const page = await this.connection.getSignaturesForAddress(program,
-          { limit: this.pageSize, before: position.before, minContextSlot: scan.upperSlot }, this.commitment);
-        this.database.page(program.toBase58(), position.before, page, this.pageSize); pages++; moved++; this.pace.answered();
+        const { limit } = this.pageSize; pages++;
+        let page: ConfirmedSignatureInfo[];
+        try {
+          // Deliberately include the saved cursor in the result so continuity can be checked.
+          page = await this.connection.getSignaturesForAddress(program,
+            { limit, before: position.before, minContextSlot: scan.upperSlot }, this.commitment);
+        } catch (error) {
+          if (isOversized(error) && this.pageSize.shrink()) continue; // The same place again, with a smaller page.
+          throw error;
+        }
+        this.database.page(program.toBase58(), position.before, page, limit); moved++; this.pageSize.answered(); this.pace.answered();
       }
-      while (moved - pages < this.maximumTransactions && available()) {
-        const round = this.database.next(Math.min(ROUND, this.maximumTransactions - (moved - pages))); if (!round.length) break;
+      const listed = moved;
+      while (moved - listed < this.maximumTransactions && available()) {
+        const round = this.database.next(Math.min(ROUND, this.maximumTransactions - (moved - listed))); if (!round.length) break;
         await this.ingest(round, available, draft => { moved += draft.signatures.length; applied += draft.applied; });
       }
       const scan = this.database.scan()!;

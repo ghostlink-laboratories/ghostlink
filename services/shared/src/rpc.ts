@@ -53,6 +53,8 @@ export class RpcPoolError extends Error {
     super(`RPC pool ${code}`); this.name = "RpcPoolError";
   }
 }
+/** Whether an operation failed only because its answer is larger than `maxResponseBytes`: asking for less can succeed. */
+export const isOversized = (error: unknown): boolean => error instanceof RpcPoolError && error.code === "oversized";
 class EndpointFailure extends Error {
   constructor(readonly reason: Reason) { super(reason); }
 }

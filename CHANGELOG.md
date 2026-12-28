@@ -93,6 +93,7 @@ Also changed:
 - The relayer decrypted its whole journal on every probe and request.
 - **A cut transaction log no longer stops the indexer and the watcher for good.** They rebuild what is missing from the transaction and from chain accounts, and the rebuilt trees must still match the chain. Transactions that only mention a GhostLink program are skipped. When something cannot be rebuilt, the message names the transaction and the way out.
 - The indexer and the watcher know Anchor's built-in interface (IDL) instruction. It holds no GhostLink event. An instruction they do not know still stops them.
+- The indexer and the watcher ask for 250 signatures at a time instead of 1,000, and for fewer when the provider's answer is too large. They used to repeat the same request.
 - An alert that the receiver refuses no longer holds back other alerts. It is retried with growing delays. When 10,000 alerts are waiting, the oldest one refused for at least 24 hours is written to the log in full and given up, so that it cannot stop the watcher for every pocket.
 - The watcher sends a dropped timelock transaction again and replaces an expired one. It used to wait for a finalized answer at a slot that was only processed.
 - A sign-in no longer fails because the indexer was checking its history for a moment.

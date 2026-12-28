@@ -4,7 +4,7 @@ The hosted indexer rebuilds registry/census trees and derived Pocket history fro
 
 ## Catch-up and consistency
 
-Each tick admits a bounded number of signature pages and transactions. While a scan has work left, the next tick starts at once. The poll interval applies only when a scan is complete or a tick failed. Pagination progress survives restart, including pages collected before the first event is applied. A saved cursor must actually appear in the provider's history: a short page that omits it fails closed. Repeated pages/signatures, descending-order violations, conflicting slots/status, malformed boundaries and contradictory same-slot ordering are refused. Transactions shared by several programs are processed once with the merged ordering constraints.
+Each tick admits a bounded number of signature pages and transactions. While a scan has work left, the next tick starts at once. The poll interval applies only when a scan is complete or a tick failed. Pagination progress survives restart, including pages collected before the first event is applied. A saved cursor must actually appear in the provider's history: a short page that omits it fails closed. A page holds at most 250 signatures. When the provider's answer is larger than the RPC pool accepts, the indexer asks for half as many at the same place, down to one, and for more again once pages arrive. Each page is judged by the size it was asked with. Repeated pages/signatures, descending-order violations, conflicting slots/status, malformed boundaries and contradictory same-slot ordering are refused. Transactions shared by several programs are processed once with the merged ordering constraints.
 
 Scanning completes for every configured program before application starts. Within ascending slots, the indexer topologically orders constraints from the program lists; a tick can stop partway through that ordered work. Up to 256 transactions are taken off the spool at a time, or one whole slot if it holds more. The whole backlog is not loaded into a JavaScript Map.
 
@@ -72,7 +72,7 @@ Use Node 22 and private paths outside version control:
 | `POLL_MS` | Poll interval, default 5,000 ms; accepted range 50–30,000 |
 | `INDEXER_MAX_SNAPSHOT_AGE_MS` | How old the served trees may get before reads answer 503. Default 300,000 (five minutes); accepted range 30,000–1,800,000 |
 | `INDEXER_FETCH_CONCURRENCY` | Transactions read from the provider at once, default 24, maximum 48. Each read is two requests, one of them the chain check of the [RPC pool](RPC-OPERATIONS.md) |
-| `INDEXER_PAGES_PER_TICK` | Default 20, maximum 100 |
+| `INDEXER_PAGES_PER_TICK` | Default 20, maximum 100. A page holds at most 250 signatures |
 | `INDEXER_TRANSACTIONS_PER_TICK` | Default 1,000, maximum 10,000 |
 | `INDEXER_TICK_BUDGET_MS` | Admission time budget, default 10,000 ms, maximum 30,000; already admitted RPC reads finish under the transport deadline |
 | `INDEXER_PACE_MS` | Least time between two reads, however many run at once. Default 120, maximum 1,000. The default allows about 8 reads a second, which is about 17 requests a second because the RPC pool checks the chain before each read. On a paid provider, or while catching up, lower it: 20 allows about 50 reads a second, and 0 sets no limit. Raise it for a provider that allows less. Solana's [public endpoints](https://solana.com/docs/references/clusters) allow less than the default: when this was written, 40 requests of one kind in 10 seconds for everything you run on one address. Set this and `WATCHER_PACE_MS` to 600 or more there |

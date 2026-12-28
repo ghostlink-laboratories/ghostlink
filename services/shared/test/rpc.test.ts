@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Connection, Keypair, SystemProgram, Transaction } from "@solana/web3.js";
 import bs58 from "bs58";
-import { createRpcPool, onOneEndpoint } from "../src/rpc.js";
+import { RpcPoolError, createRpcPool, isOversized, onOneEndpoint } from "../src/rpc.js";
 
 const genesisHash = Keypair.generate().publicKey.toBase58();
 const signature = bs58.encode(new Uint8Array(64).fill(1));
@@ -154,6 +154,13 @@ describe("operator HTTP RPC failover", () => {
     expect(p.status()).toMatchObject({ preferred: 0, endpoints: [{ failures: 0 }, {}] });
     expect(other.calls.filter(c => c.method === "getSlot").length).toBeLessThan(30); // Two questions at most each time, never one per request.
   }, 30_000);
+
+  it("tells callers that a list of signatures was too large, so that they can ask for less", async () => {
+    const p = pool([await provider((r, res) => reply(res, r, Array.from({ length: r.params[1].limit }, () => ({ signature, slot: 1, err: null, memo: "m".repeat(100), blockTime: null }))))], { maxResponseBytes: 2048 });
+    const list = (limit: number) => p.connection.getSignaturesForAddress(Keypair.generate().publicKey, { limit });
+    await expect(list(100)).rejects.toSatisfy(isOversized); expect(await list(5)).toHaveLength(5);
+    expect([new RpcPoolError("unavailable"), new Error("RPC pool oversized"), undefined].some(isOversized)).toBe(false);
+  });
 
   it("runs work that needs one provider on one endpoint at a time", async () => {
     const named = (slot: number) => provider((r, res) => r.method === "getBlockHeight" && slot === 21 ? res.destroy() : reply(res, r, r.method === "getSlot" ? slot : slot * 10));

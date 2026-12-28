@@ -37,12 +37,13 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
-import { DEFAULT_PACE_MS, DEPLOYMENT, POCKET, RequestPace, UnreadableTransactionError, parseLogOverrides, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
+import { Connection, Keypair, PublicKey, type ConfirmedSignatureInfo } from "@solana/web3.js";
+import { DEFAULT_PACE_MS, DEFAULT_PAGE_SIZE, DEPLOYMENT, POCKET, PageSize, RequestPace, UnreadableTransactionError, parseLogOverrides, type GhostLinkEvent, type TransactionReader } from "@ghostlink/service-kit";
 import {
   StartupError, checkDeploymentGenesis, describeStartupFailure, integerVariable, listen, openRpc, openState, portVariable, probeRpc,
   readKeypair, readStorageKey, requireGenesis, requirePin, requireVariable,
 } from "@ghostlink/service-kit/startup";
+import { isOversized } from "@ghostlink/service-kit/rpc";
 import { CrankJournal } from "./journal.js";
 import { DurableCranker } from "./crank.js";
 import { GIVE_UP_AFTER_MS, OUTBOX_CAPACITY, WatcherState, type QueuedAlert, type Step } from "./state.js";
@@ -216,6 +217,7 @@ export class Watcher {
   /** Failed attempts per alert, by sequence. Kept in memory only, so a restart tries every saved alert again soon. */
   private readonly retries = new Map<number, { failures: number; at: number; refusedFor: number }>();
   private readonly pace: RequestPace;
+  private readonly pageSize: PageSize;
   private readonly reader: TransactionReader;
   private readonly limits: Required<WatcherLimits>;
   private readonly logOverrides: ReadonlyMap<string, GhostLinkEvent[]>;
@@ -224,11 +226,12 @@ export class Watcher {
     this.logOverrides = logOverrides ?? new Map();
     this.pace = new RequestPace(paceMs ?? 0); this.reader = this.pace.reader(connection, () => this.stopping);
     if (largeFillUsdE6 < 0n || largeFillUsdE6 > 0xffffffffffffffffn) throw new Error("invalid watcher alert threshold");
-    this.limits = { maximumPages: 4, maximumTransactions: 1000, maximumDeliveries: 256, maximumTickMs: 10_000, pageSize: 1000, fetchConcurrency: 16, ...options };
+    this.limits = { maximumPages: 4, maximumTransactions: 1000, maximumDeliveries: 256, maximumTickMs: 10_000, pageSize: DEFAULT_PAGE_SIZE, fetchConcurrency: 16, ...options };
     for (const [name, maximum] of Object.entries({ maximumPages: 100, maximumTransactions: 10_000, maximumDeliveries: 1000, maximumTickMs: 30_000, pageSize: 1000, fetchConcurrency: 32 })) {
       const value = this.limits[name as keyof WatcherLimits];
       if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new Error("invalid watcher work limits");
     }
+    this.pageSize = new PageSize(this.limits.pageSize);
     if (cranker && (!state || !journal || state.scope.genesisHash !== journal.scope.genesisHash || state.scope.payer !== cranker.publicKey.toBase58())) throw new Error("funded watcher requires scoped durable state and crank journal");
     if (journal && !cranker) throw new Error("crank journal requires its payer");
     // Only in-process observer fixtures may omit storage. Hosted startup always supplies a durable scoped database.
@@ -275,8 +278,14 @@ export class Watcher {
       for (let n = 0; n < this.limits.maximumPages && available(); n++) {
         const scan = this.state.scan()!; if (scan.done) break;
         if (!await this.pace.turn(available)) break;
-        const page = await this.connection.getSignaturesForAddress(POCKET, { limit: this.limits.pageSize, before: scan.before, minContextSlot: scan.upperSlot }, "confirmed");
-        this.state.page(scan.before, page, this.limits.pageSize); this.pace.answered();
+        const { limit } = this.pageSize;
+        let page: ConfirmedSignatureInfo[];
+        try { page = await this.connection.getSignaturesForAddress(POCKET, { limit, before: scan.before, minContextSlot: scan.upperSlot }, "confirmed"); }
+        catch (error) {
+          if (isOversized(error) && this.pageSize.shrink()) continue; // The same place again, with a smaller page.
+          throw error;
+        }
+        this.state.page(scan.before, page, limit); this.pageSize.answered(); this.pace.answered();
       }
       let full = false;
       for (let processed = 0; processed < this.limits.maximumTransactions && available();) {
