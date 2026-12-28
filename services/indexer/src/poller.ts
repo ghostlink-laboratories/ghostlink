@@ -5,7 +5,7 @@ import { CENSUS, DEFAULT_PAGE_SIZE, FailedReads, POCKET, PageSize, REGISTRY, Req
 import { isOversized } from "@ghostlink/service-kit/rpc";
 import { IndexerDatabase, type Pending, type Scan } from "./database.js";
 import { TreeMismatchError, type Draft, type IndexedEvent, type IndexerStore } from "./store.js";
-import { indexTransaction } from "./rebuild.js";
+import { indexTransaction, placed } from "./rebuild.js";
 import { captureTreeAnchor, rootsUsable, storeHeads } from "./reconciliation.js";
 
 export interface PollerStatus {
@@ -187,7 +187,7 @@ export class Poller {
   private async read(info: Pending): Promise<IndexedEvent[]> {
     const supplied = this.logOverrides.get(info.signature);
     if (supplied) console.warn(`indexer used the operator-supplied log for transaction ${info.signature}`);
-    const { events, rebuilt } = supplied ? { events: supplied, rebuilt: true } : await indexTransaction(this.reader, info, this.commitment);
+    const { events, rebuilt } = supplied ? { events: placed(supplied, info.slot), rebuilt: true } : await indexTransaction(this.reader, info, this.commitment);
     if (!supplied) this.pace.answered();
     if (events.length > 256) throw new UnreadableTransactionError(info.signature, "it has more events than the ingestion work envelope");
     if (rebuilt) this.rebuilt.add(info.signature);

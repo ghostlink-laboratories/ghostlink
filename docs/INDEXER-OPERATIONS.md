@@ -24,15 +24,28 @@ Before accepting a completed scan, both rebuilt tree counts and roots must exact
 
 RPC pagination and account responses are still provider evidence. Matching roots verifies the reconstructed tree contents, not every Pocket event, historical binding field, provider honesty or complete business history. Fresh bootstrap needs an archival provider covering the deployment's complete history. Independent provider/business-history reconciliation remains a release gate. Do not reset cursors or delete state to conceal missing history.
 
+## Pocket records
+
+`GET /pockets/<app id hex>` returns the pocket and its newest activity. `pendingChange` is set from a proposal until the change is executed or cancelled:
+
+- `changeId`: the change's number in this pocket, never used twice. A cancelled change that is proposed again has a new one.
+- `executableAt`: unix seconds. The change cannot be executed before this time.
+- `proposedSlot`: the change must also wait 216,000 slots from this slot. Show both waits, because an outage uses up the time but not the slots.
+
+A `SweptHome` entry carries `notSwept`, the token accounts separated by commas, if some of the accounts the sweep named still held the pocket's tokens when the transaction ended. The program skips a frozen account, for example, and moves the rest. The list comes from the token balances the provider returns with the transaction. Without them the entry says nothing about skipped accounts, so its absence does not prove that everything was swept.
+
 ## Unreadable transactions
 
 The Solana runtime keeps about 10 KB of log per transaction and then writes the line `Log truncated`. Events after that line are lost from the log. The indexer rebuilds them:
 
 - A registration comes from the instruction's commitment and wallet, and from the on-chain binding account, which holds its leaf index and slot.
 - A census snapshot comes from the balances the RPC records with the transaction. A snapshot transaction may hold nothing else that moves funds, so a token balance is the same before and after it. For native SOL the snapshot fees are replayed in order and must end at the recorded balances.
-- Pocket activity comes from the instructions. A value only the log held is left out and the entry is marked `logTruncated`.
+- Pocket activity comes from the instructions. A value only the log held is left out and the entry is marked `logTruncated`. An owner's sweep is always marked, because only its log says whether it wrote off a position in a frozen account.
+- The id and the time of a proposed change are in no instruction. They come from the pocket account, and only while it still holds the change proposed in that slot. If the change has been cancelled, executed or replaced since, they are left out, even when the same change was proposed again.
 
 Any event that survived in the log must agree with the same method. The next event's root and the finalized tree accounts still have to match, so a wrong rebuild cannot be served.
+
+The census program keeps its own logs short. A snapshot's transaction holds nothing but compute-budget instructions and at most eight snapshots, which stay below the limit. Only a provider that keeps less log than usual can still cut one. Ask another provider then, because a token snapshot cannot always be rebuilt: a node records token balances only for a transaction that names a token program.
 
 Some transactions cannot be read or rebuilt: the RPC returns no metadata, balances that do not add up, an instruction this version does not know, or a transaction version its client library cannot parse. The indexer then stops there. `poller.lastError` in `/health` and the log name the signature and the reason. Nothing after it is applied, and reads continue until the served trees are too old.
 

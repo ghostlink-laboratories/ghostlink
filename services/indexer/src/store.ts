@@ -32,7 +32,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { FieldElement, IncrementalTree, ROOT_BUCKET_SLOTS, ROOT_HISTORY_SIZE, bytes32ToField, merkleNode, rootBucket } from "@ghostlink/common";
-import type { GhostLinkEvent, InstructionFacts, RegisteredEvent, SnapshotTakenEvent } from "@ghostlink/service-kit";
+import type { ChangeProposedEvent, GhostLinkEvent, InstructionFacts, RegisteredEvent, SnapshotTakenEvent, SweptHomeEvent } from "@ghostlink/service-kit";
 
 /**
  * What a transaction with a cut log did, read back from its instructions and accounts (rebuild.ts).
@@ -42,8 +42,10 @@ import type { GhostLinkEvent, InstructionFacts, RegisteredEvent, SnapshotTakenEv
 export type RebuiltEvent =
   | Omit<RegisteredEvent, "root"> & { root?: undefined }
   | Omit<SnapshotTakenEvent, "root" | "leafIndex"> & { root?: undefined; leafIndex?: undefined }
-  | Exclude<InstructionFacts, { kind: "Registered" | "SnapshotTaken" }> & { executableAfterSlot?: bigint };
-export type IndexedEvent = GhostLinkEvent | RebuiltEvent;
+  | Exclude<InstructionFacts, { kind: "Registered" | "SnapshotTaken" | "ChangeProposed" }>
+  | Pick<ChangeProposedEvent, "kind" | "pocket"> & Partial<ChangeProposedEvent>;
+/** Beside each event, what only its transaction shows: the slot of a proposal, and the accounts a sweep left full. */
+export type IndexedEvent = (GhostLinkEvent | RebuiltEvent) & { proposedSlot?: bigint; notSwept?: string[] };
 
 /** The indexed trees and the chain disagree: an event is missing or wrong. The message holds no provider text. */
 export class TreeMismatchError extends Error {
@@ -87,7 +89,17 @@ export interface PocketEntry {
   sessionExpirySlot: string;
   revoked: boolean;
   sweptHomeTo?: string;
-  pendingChangeAfterSlot?: string;
+  pendingChange?: PendingChangeEntry;
+}
+
+/** A proposed change, until it is executed or cancelled. A value is absent when no source the indexer reads still shows it. */
+export interface PendingChangeEntry {
+  /** A pocket never uses an id twice. */
+  changeId?: string;
+  /** Unix seconds: not executable before this time. */
+  executableAt?: string;
+  /** Nor before TIMELOCK_MIN_SLOTS slots after this one. */
+  proposedSlot?: string;
 }
 
 export interface ActivityEntry {
@@ -230,7 +242,7 @@ export class Draft {
           sessionExpirySlot: event.sessionExpirySlot.toString(),
           revoked: false,
           sweptHomeTo: existing?.sweptHomeTo,
-          pendingChangeAfterSlot: existing?.pendingChangeAfterSlot,
+          pendingChange: existing?.pendingChange,
         });
         this.note(event.pocket, "SessionOpened", {
           ...("created" in event ? { created: String(event.created) } : LOG_CUT),
@@ -254,7 +266,9 @@ export class Draft {
       }
       case "SweptHome": {
         this.update(event.pocket, { sweptHomeTo: event.home });
-        this.note(event.pocket, "SweptHome", { home: event.home });
+        // An owner's sweep may also have written off positions, which only its log says.
+        this.note(event.pocket, "SweptHome", { home: event.home, ...(event.notSwept ? { notSwept: event.notSwept.join(",") } : {}),
+          ...("byOwner" in event && event.byOwner ? LOG_CUT : {}) });
         return true;
       }
       case "SessionRevoked": {
@@ -263,15 +277,18 @@ export class Draft {
         return true;
       }
       case "ChangeProposed": {
-        this.update(event.pocket, { pendingChangeAfterSlot: event.executableAfterSlot?.toString() });
-        this.note(event.pocket, "ChangeProposed", event.executableAfterSlot === undefined ? LOG_CUT : {
-          executableAfterSlot: event.executableAfterSlot.toString(),
-        });
+        const change: PendingChangeEntry = {
+          ...(event.changeId === undefined ? {} : { changeId: event.changeId.toString() }),
+          ...(event.executableAt === undefined ? {} : { executableAt: event.executableAt.toString() }),
+          ...(event.proposedSlot === undefined ? {} : { proposedSlot: event.proposedSlot.toString() }),
+        };
+        this.update(event.pocket, { pendingChange: change });
+        this.note(event.pocket, "ChangeProposed", { ...change, ...(event.changeId === undefined ? LOG_CUT : {}) });
         return true;
       }
       case "ChangeExecuted":
       case "ChangeCanceled": {
-        this.update(event.pocket, { pendingChangeAfterSlot: undefined });
+        this.update(event.pocket, { pendingChange: undefined });
         this.note(event.pocket, event.kind, {});
         return true;
       }

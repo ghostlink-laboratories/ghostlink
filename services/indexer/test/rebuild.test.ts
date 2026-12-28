@@ -5,7 +5,7 @@ import bs58 from "bs58";
 import { Keypair, type PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import { conservativePolicy } from "@ghostlink/common";
 import {
-  CENSUS, POCKET, REGISTRY, bindingPda, censusFeeVaultPda, encodePocketAccount, eventDisc, executeChangeIx, fillEndIx, parseLogOverrides, proposeChangeIx, registerIx, revokeSessionIx, snapshotIx,
+  CENSUS, POCKET, REGISTRY, bindingPda, censusFeeVaultPda, encodePocketAccount, eventDisc, executeChangeIx, fillEndIx, parseLogOverrides, proposeChangeIx, registerIx, revokeSessionIx, snapshotIx, sweepHomeIx,
 } from "@ghostlink/service-kit";
 import { chain } from "./chain-fixture.js";
 import { finalized, frame, naming, payer, programData, withBalances } from "./transaction-fixture.js";
@@ -85,18 +85,74 @@ describe("snapshots with a cut log", () => {
   });
 });
 
+const pocket = Keypair.generate().publicKey, other = Keypair.generate().publicKey;
+const proof = { proofA: new Uint8Array(64), proofB: new Uint8Array(128), proofC: new Uint8Array(64), registryRoot: new Uint8Array(32), validUntil: 1_800_001_800n };
+type Change = { id: bigint; change: { home: PublicKey }; executableAt: bigint; proposedSlot: bigint };
+const pocketHolding = (pending: Change | undefined) => ({ owner: POCKET, executable: false, lamports: 1, data: encodePocketAccount({ appId: randomBytes(32), home: payer, policy: conservativePolicy({ oracleFeeds: FEEDS }), pending }) });
+/** Everything one pocket transaction made the indexer store, after its session was opened. */
+async function indexed(c: ReturnType<typeof chain>, slot: number, tx: any, options = {}) {
+  c.store.apply({ kind: "SessionOpened", pocket: pocket.toBase58(), appId: randomBytes(32), created: true, sessionExpirySlot: 900n });
+  c.add("A", slot, tx); c.connection.getSignaturesForAddress.mockImplementation(async program => program.equals(POCKET) ? [{ signature: "A", slot, err: null }] : [] as any);
+  const poller = c.start(options); await poller.tick(); expect(poller.status.lastError).toBeNull();
+  return { entry: c.store.pockets.get(pocket.toBase58())!, activity: c.store.activityFor(pocket.toBase58()).slice(0, -1).reverse().map(({ kind, detail }) => ({ kind, detail })) };
+}
+
+describe("a proposal", () => {
+  const u64 = (n: bigint) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(n); return b; }, waits = { executableAt: 1_800_086_400n, proposedSlot: 40n };
+  const propose = proposeChangeIx({ payer, pocket, change: { home: other }, proof });
+  const logged = frame(POCKET, programData("ChangeProposed", pocket.toBytes(), u64(7n), u64(waits.executableAt)));
+  const complete = { changeId: "7", executableAt: "1800086400", proposedSlot: "40" };
+  it("is stored with its id and both waits", async () => {
+    const c = chain(), { entry, activity } = await indexed(c, 40, finalized("A", 40, [propose], logged));
+    expect(entry.pendingChange).toEqual(complete); expect(activity).toEqual([{ kind: "ChangeProposed", detail: complete }]); expect(c.connection.getAccountInfoAndContext).not.toHaveBeenCalled();
+    c.store.apply({ kind: "ChangeCanceled", pocket: pocket.toBase58() }); expect(c.store.pockets.get(pocket.toBase58())!.pendingChange).toBeUndefined();
+  });
+  it("takes its slot from the transaction when an operator supplied its log", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {}); const signature = bs58.encode(randomBytes(64)), events = parseLogOverrides(JSON.stringify({ [signature]: logged })).get(signature)!;
+    expect((await indexed(chain(), 40, null, { logOverrides: new Map([["A", events]]) })).entry.pendingChange).toEqual(complete);
+  });
+  it("gets both from the pocket when its log was cut and the pocket still holds it", async () => {
+    const c = chain(); c.accounts.set(pocket.toBase58(), pocketHolding({ id: 7n, change: { home: other }, ...waits }));
+    const { entry, activity } = await indexed(c, 40, finalized("A", 40, [propose], cut(POCKET))); expect(entry.pendingChange).toEqual(complete); expect(activity).toEqual([{ kind: "ChangeProposed", detail: complete }]);
+  });
+  it.each(["the same change, proposed again later", "another change", "nothing"])("never takes them from a pocket that by now holds %s", async held => {
+    const c = chain(), later = { id: 8n, change: { home: held === "another change" ? payer : other }, executableAt: 1_800_099_999n, proposedSlot: 99n };
+    c.accounts.set(pocket.toBase58(), pocketHolding(held === "nothing" ? undefined : later)); const { entry, activity } = await indexed(c, 40, finalized("A", 40, [propose], cut(POCKET)));
+    expect(entry.pendingChange).toEqual({ proposedSlot: "40" }); expect(activity).toEqual([{ kind: "ChangeProposed", detail: { proposedSlot: "40", logTruncated: "true" } }]);
+  });
+});
+
+describe("a sweep", () => {
+  const [frozen, empty, foreign, moved] = Array.from({ length: 4 }, () => Keypair.generate().publicKey) as [PublicKey, PublicKey, PublicKey, PublicKey], mint = Keypair.generate().publicKey, home = payer.toBase58();
+  const swept = (auth: Parameters<typeof sweepHomeIx>[0]["auth"], logs: string[]) => withBalances(finalized("A", 5, [sweepHomeIx({ payer, pocket, home: payer, auth,
+    tokenPairs: [frozen, empty, foreign, moved].map(source => ({ source, destination: other })) })], logs), {}, {}, [{ account: frozen, mint, owner: pocket, amount: "77" }, { account: empty, mint, owner: pocket, amount: "0" },
+    { account: foreign, mint, owner: payer, amount: "5" }, { account: other, mint, owner: payer, amount: "9" }]);
+  const logged = frame(POCKET, programData("SweptHome", pocket.toBytes(), payer.toBytes()));
+  it("names the accounts that still hold the pocket's tokens after it", async () => {
+    const { entry, activity } = await indexed(chain(), 5, swept(proof, logged)); expect(entry.sweptHomeTo).toBe(home);
+    expect(activity).toEqual([{ kind: "SweptHome", detail: { home, notSwept: frozen.toBase58() } }]);
+  });
+  it("says nothing about skipped accounts when the provider left the balances out", async () => {
+    const tx = swept(proof, logged); delete tx.meta.postTokenBalances; expect((await indexed(chain(), 5, tx)).activity).toEqual([{ kind: "SweptHome", detail: { home } }]);
+  });
+  it("is marked when a cut log may have held positions that an owner's sweep wrote off", async () => {
+    expect((await indexed(chain(), 5, swept(proof, cut(POCKET)))).activity).toEqual([{ kind: "SweptHome", detail: { home, notSwept: frozen.toBase58(), logTruncated: "true" } }]);
+    expect((await indexed(chain(), 5, swept({}, cut(POCKET)))).activity).toEqual([{ kind: "SweptHome", detail: { home, notSwept: frozen.toBase58() } }]); // A session's sweep never writes one off.
+  });
+});
+
 describe("pocket transactions with a cut log", () => {
   it("records what their instructions show and marks what is unknown", async () => {
-    const c = chain(), pocket = Keypair.generate().publicKey, other = Keypair.generate().publicKey, proof = { proofA: new Uint8Array(64), proofB: new Uint8Array(128), proofC: new Uint8Array(64), registryRoot: new Uint8Array(32) };
+    const c = chain();
     const intent = { nonce: 1n, inMint: payer, inMax: 5n, outMint: other, outMin: 1n, deadlineSlot: 9n, policyHash: new Uint8Array(32) };
-    c.accounts.set(pocket.toBase58(), { owner: POCKET, executable: false, lamports: 1, data: encodePocketAccount({ appId: randomBytes(32), home: payer, policy: conservativePolicy({ oracleFeeds: FEEDS }), pending: { change: { home: payer }, executableAfterSlot: 777n } }) });
+    c.accounts.set(pocket.toBase58(), pocketHolding({ id: 3n, change: { home: payer }, executableAt: 777n, proposedSlot: 1n }));
     c.add("A", 1, finalized("A", 1, [fillEndIx({ solver: payer, pocket, pocketOut: payer, intent }), proposeChangeIx({ payer, pocket, change: { home: payer }, proof })], [...cut(POCKET)]));
     c.add("B", 2, finalized("B", 2, [revokeSessionIx({ payer, pocket, auth: {} }), executeChangeIx(payer, other)], [...cut(POCKET)]));
     c.connection.getSignaturesForAddress.mockImplementation(async program => program.equals(POCKET) ? [{ signature: "B", slot: 2, err: null }, { signature: "A", slot: 1, err: null }] : [] as any);
     const poller = c.start(); await poller.tick(); expect(poller.status.lastError).toBeNull();
     expect(c.store.activityFor(pocket.toBase58()).map(({ kind, detail }) => ({ kind, detail })).reverse()).toEqual([
       { kind: "Filled", detail: { inMint: payer.toBase58(), inMax: "5", outMint: other.toBase58(), logTruncated: "true" } },
-      { kind: "ChangeProposed", detail: { executableAfterSlot: "777" } }, { kind: "SessionRevoked", detail: {} } ]);
+      { kind: "ChangeProposed", detail: { changeId: "3", executableAt: "777", proposedSlot: "1" } }, { kind: "SessionRevoked", detail: {} } ]);
   });
 });
 
