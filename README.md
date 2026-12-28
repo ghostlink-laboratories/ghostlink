@@ -43,7 +43,7 @@ GhostLink lets people sign in to a site by proving something about their Solana 
 
 ## Quickstart
 
-Check a real zero-knowledge login proof in about a minute. You need Node 22.16 or newer (or Node 24) and pnpm 10; `corepack enable` installs the pinned version. On Windows, if `corepack enable` fails with `EPERM`, run it once in an administrator terminal, or install pnpm with `npm install -g pnpm@10.33.2`.
+Check a real zero-knowledge login proof. It takes a few minutes, nearly all of it installing and building. You need Node 22.16 or newer (or Node 24) and pnpm 10; `corepack enable` installs the pinned version. On Windows, if `corepack enable` fails with `EPERM`, run it once in an administrator terminal, or install pnpm with `npm install -g pnpm@10.33.2`.
 
 ```bash
 git clone https://github.com/Ghostlink-Labs/ghostlink.git
@@ -86,7 +86,7 @@ Next:
 
 | Word | What it means |
 | --- | --- |
-| **Identity** | A secret made on the user's device from two wallet signatures over a fixed text. A wallet registers one identity, once, for good. Only the user's **identity app** ever holds it. |
+| **Identity** | A secret made on the user's device from two wallet signatures over a fixed text, and a passkey if the user chose one. A wallet registers one identity, once, for good. Only the user's **identity app** ever holds it. |
 | **Identity app** | The page where the user approves sign-ins, on its own web address. Sites open it in a small window. One [reference app](examples/identity-app) is included. |
 | **Home** | The address a pocket's money goes back to. It is public, like everything in a pocket's record. |
 | **Pocket** | An on-chain account for one user at one app, with spending rules. |
