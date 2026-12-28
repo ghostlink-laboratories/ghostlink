@@ -138,7 +138,7 @@ describe("durable bounded indexer backfill", () => {
     db.page(program, undefined, [info("B"), info("A")], 2);
     expect(db.oldest().map(v => v.signature)).toEqual(["B"]);
   });
-  it("keeps readiness false while catching up, stale or draining and treats hosted webhooks only as hints", async () => {
+  it("keeps readiness false before the first scan, when stale or draining and treats hosted webhooks only as hints", async () => {
     const w = world(), db = w.open(), store = new IndexerStore();
     const chain = { getSlot: vi.fn(async () => 1), getSignaturesForAddress: vi.fn(async () => []), getTransaction: w.getTransaction };
     const poller = new Poller(chain as unknown as Connection, store, [REGISTRY], 2, "finalized", config(db));
@@ -149,9 +149,9 @@ describe("durable bounded indexer backfill", () => {
       expect((await fetch(`${base}/ready`)).status).toBe(200);
       expect((await fetch(`${base}/webhook`, { method: "POST", headers: { authorization: "synthetic" }, body: JSON.stringify({ logs: ["untrusted event"] }) })).status).toBe(202);
       expect(hint).toHaveBeenCalledOnce(); expect(store.pockets.size).toBe(0);
-      poller.status.lastHeadAdvancedAt = new Date(Date.now() - 31_000).toISOString();
+      poller.status.snapshotAt = new Date(Date.now() - 300_000).toISOString();
       expect((await fetch(`${base}/ready`)).status).toBe(503);
-      poller.status.lastHeadAdvancedAt = new Date().toISOString();
+      poller.status.snapshotAt = new Date().toISOString();
       expect((await fetch(`${base}/ready`)).status).toBe(200);
       const changed = new DatabaseSync(w.path); changed.exec("DELETE FROM state WHERE name='snapshot'"); changed.close();
       expect((await fetch(`${base}/ready`)).status).toBe(503);

@@ -1,47 +1,18 @@
 /** Transactions whose log is cut short, or that only name a program, must not stop indexing or change a tree. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import bs58 from "bs58";
-import { Keypair, type Connection, type PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { IncrementalTree, censusLeaf, conservativePolicy, bytes32ToField, fieldToBytes32, registryLeaf } from "@ghostlink/common";
+import { Keypair, type PublicKey, type TransactionInstruction } from "@solana/web3.js";
+import { conservativePolicy } from "@ghostlink/common";
 import {
   CENSUS, POCKET, REGISTRY, bindingPda, censusFeeVaultPda, encodePocketAccount, eventDisc, executeChangeIx, fillEndIx, parseLogOverrides, proposeChangeIx, registerIx, revokeSessionIx, snapshotIx,
 } from "@ghostlink/service-kit";
-import { Poller, type PollerOptions } from "../src/poller.js";
-import { IndexerStore } from "../src/store.js";
+import { chain } from "./chain-fixture.js";
 import { finalized, frame, naming, payer, programData, withBalances } from "./transaction-fixture.js";
-import { account } from "./tree-account.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
-const u64 = (n: number | bigint) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
-const bindingDisc = createHash("sha256").update("account:Binding").digest().subarray(0, 8);
 const vault = censusFeeVaultPda().toBase58(), NATIVE = "So11111111111111111111111111111111111111112", FEE = 100_000;
 
-/** The two trees and binding accounts as the programs keep them; every append returns the event line it logs. */
-function chain() {
-  const registry = new IncrementalTree(), census = new IncrementalTree(), accounts = new Map<string, any>(), transactions = new Map<string, any>(), history: any[] = [];
-  const add = (signature: string, slot: number, tx: any) => { transactions.set(signature, tx); history.unshift({ signature, slot, err: null, memo: null, blockTime: 0 }); };
-  const register = (slot: number) => {
-    const wallet = Keypair.generate().publicKey, commitment = Buffer.concat([Buffer.alloc(1), randomBytes(31)]), index = registry.nextIndex;
-    const leaf = registryLeaf(wallet.toBytes(), bytes32ToField(commitment)); registry.append(leaf);
-    accounts.set(bindingPda(wallet).toBase58(), { owner: REGISTRY, executable: false, lamports: 1, data: Buffer.concat([bindingDisc, u64(index), commitment, u64(slot)]) });
-    return { wallet, commitment, instruction: registerIx(payer, wallet, commitment), line: programData("Registered", u64(index), fieldToBytes32(leaf), fieldToBytes32(registry.root), wallet.toBytes(), commitment, u64(slot)) };
-  };
-  const snapshot = (slot: number, wallet: PublicKey, mint: Uint8Array, amount: bigint) => {
-    const index = census.nextIndex, leaf = censusLeaf(wallet.toBytes(), mint, amount, BigInt(slot)); census.append(leaf);
-    return programData("SnapshotTaken", u64(index), fieldToBytes32(leaf), fieldToBytes32(census.root), wallet.toBytes(), mint, u64(amount), u64(slot));
-  };
-  const connection = {
-    getSlot: vi.fn(async () => 100), getSignaturesForAddress: vi.fn(async (program: PublicKey) => program.equals(REGISTRY) ? history : []),
-    getTransaction: vi.fn(async (signature: string) => transactions.get(signature)),
-    getAccountInfoAndContext: vi.fn(async (address: PublicKey, _config?: unknown) => ({ context: { slot: 100 }, value: accounts.get(address.toBase58()) ?? null })),
-    getMultipleAccountsInfoAndContext: vi.fn(async () => ({ context: { slot: 100 }, value: [account(registry), account(census, CENSUS)] })),
-  };
-  const store = new IndexerStore(), start = (options: PollerOptions = {}) => new Poller(connection as unknown as Connection, store, undefined, undefined, "finalized", { paceMs: 0, reconcileRoots: true, ...options });
-  return { registry, census, accounts, connection, store, add, register, snapshot, start, matches: () => {
-    expect(store.registry.root).toBe(registry.root); expect(store.census.root).toBe(census.root);
-  } };
-}
 const cut = (program: PublicKey) => [`Program ${program.toBase58()} invoke [1]`, "Program log: Instruction: x", "Log truncated"];
 
 describe("transactions the indexer skips", () => {

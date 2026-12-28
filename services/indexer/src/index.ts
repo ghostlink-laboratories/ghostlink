@@ -29,6 +29,7 @@ async function main() {
   if (env.PERSIST_PATH) throw new StartupError("PERSIST_PATH is set: legacy indexer JSON needs an independently checked migration; unset it and rebuild from chain history");
   if (env.INGEST_COMMITMENT && env.INGEST_COMMITMENT !== "finalized") throw new StartupError("INGEST_COMMITMENT must be finalized (or unset) for the hosted indexer");
   const port = portVariable(env, "PORT", 8787), interval = integerVariable(env, "POLL_MS", 5000, 50, 30_000);
+  const maximumSnapshotAgeMs = integerVariable(env, "INDEXER_MAX_SNAPSHOT_AGE_MS", 300_000, 30_000, 1_800_000);
   const rpc = openRpc(env, genesisHash);
   let database: IndexerDatabase | undefined;
   try {
@@ -45,7 +46,7 @@ async function main() {
       maximumTickMs: Number(env.INDEXER_TICK_BUDGET_MS ?? 10_000),
       paceMs: Number(env.INDEXER_PACE_MS ?? 120) });
     const poll = () => { void poller.tick().catch(reportPollFailure); };
-    const server = buildServer(store, { poller: poller.status, database, webhookSecret: env.WEBHOOK_SECRET, onIngestionHint: poll });
+    const server = buildServer(store, { poller: poller.status, database, maximumSnapshotAgeMs, webhookSecret: env.WEBHOOK_SECRET, onIngestionHint: poll });
     await listen(server, port, "PORT");
     const timer = poller.start(interval), lease = setInterval(() => {
       try { database!.renew(); } catch { shutdown(true); }

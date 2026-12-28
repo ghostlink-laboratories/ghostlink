@@ -68,8 +68,8 @@ export function assertTreeMatch(anchor: TreeAnchor, heads: TreeHeads): void {
   }
 }
 /**
- * Confirms the roots the indexer serves (one per tree: the newest
- * completed bucket's root) still sit in the programs' rings. The ring
+ * Confirms the roots the indexer is about to serve (one per tree: the
+ * newest completed bucket's root) still sit in the programs' rings. The ring
  * keeps one entry per bucket with appends, so the served bucket's entry
  * must exist and equal the served root until 128 later buckets push it
  * out; anything else contradicts the indexed history.
@@ -80,8 +80,8 @@ export async function rootsUsable(connection: Connection, anchor: TreeAnchor, mi
   let usable = true;
   for (const kind of kinds) {
     const behind = current[kind].nextIndex - anchor[kind].nextIndex;
-    if (behind < 0) throw new Error("confirmed tree regressed behind finalized anchor");
-    if (behind === 0 && current[kind].root !== anchor[kind].root) throw new Error("confirmed tree contradicts finalized anchor");
+    if (behind < 0) throw new TreeMismatchError("confirmed tree regressed behind finalized anchor");
+    if (behind === 0 && current[kind].root !== anchor[kind].root) throw new TreeMismatchError("confirmed tree contradicts finalized anchor");
     const want = served[kind];
     if (!want) continue; // Nothing provable is served yet.
     const bucket = rootBucket(want.slot);
@@ -89,11 +89,11 @@ export async function rootsUsable(connection: Connection, anchor: TreeAnchor, mi
       .filter(entry => entry.root !== "0");
     const entry = entries.find(e => e.bucket === bucket);
     if (entry) {
-      if (entry.root !== want.root) throw new Error("confirmed ring contradicts an indexed bucket root");
+      if (entry.root !== want.root) throw new TreeMismatchError("confirmed ring contradicts an indexed bucket root");
       continue;
     }
     if (entries.length < ROOT_HISTORY_SIZE || entries.some(e => e.bucket < bucket)) {
-      throw new Error("confirmed ring has no entry for an indexed bucket");
+      throw new TreeMismatchError("confirmed ring has no entry for an indexed bucket");
     }
     usable = false; // Pushed out by later buckets.
   }

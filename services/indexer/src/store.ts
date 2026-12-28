@@ -9,6 +9,9 @@
  * completed buckets: buckets that end before the slot through which the
  * poller has applied all history (`advance`), or before the bucket of a
  * later leaf of the same tree. Newer entries wait in the pending lists.
+ * A poller that reconciles the trees with the chain withholds even those
+ * (`withhold`) until `advance`, so reads keep the last reconciled trees
+ * while the next scan appends to them.
  *
  * This derived state lives in memory. The hosted entry point persists it
  * through `saveCheckpoint` into the encrypted SQLite checkpoint
@@ -145,6 +148,8 @@ export class IndexerStore {
   /** Recent bucket roots per tree, oldest first, as the program's ring keeps them. */
   private buckets: Record<TreeKind, BucketEnd[]> = { registry: [], census: [] };
 
+  private withheld = false;
+
   private persistTimer: NodeJS.Timeout | null = null;
 
   constructor(private readonly persistPath?: string, private readonly saveCheckpoint?: (snapshot: Snapshot) => void) {}
@@ -183,6 +188,9 @@ export class IndexerStore {
     this.cursors = new Map(Object.entries(snap.cursors ?? {})); this.processedTransactions = new Set(snap.processedTransactions ?? []);
   }
 
+  /** From now on only `advance` makes leaves servable. */
+  withhold(): void { this.withheld = true; }
+
   /** One transaction's events and cursor updates commit together; failure restores the last complete state. */
   checkpointTransaction(signature: string, events: IndexedEvent[], programs: string[], commit: (snapshot: Snapshot) => void): number {
     const before = JSON.stringify(this.snapshot());
@@ -218,7 +226,7 @@ export class IndexerStore {
           commitmentHex: Buffer.from(event.commitment).toString("hex"),
           slot: event.slot.toString(),
         } });
-        this.settle("registry");
+        if (!this.withheld) this.settle("registry");
         break;
       }
       case "SnapshotTaken": {
@@ -231,7 +239,7 @@ export class IndexerStore {
           amount: event.amount.toString(),
           slot: event.slot.toString(),
         });
-        this.settle("census");
+        if (!this.withheld) this.settle("census");
         break;
       }
       case "SessionOpened": {
@@ -320,7 +328,7 @@ export class IndexerStore {
    * Monotonic and idempotent; returns true when more became servable.
    */
   advance(throughSlot: number): boolean {
-    const boundary = rootBucket(slotValue(throughSlot) + 1) * ROOT_BUCKET_SLOTS;
+    const boundary = boundaryAfter(throughSlot);
     const before = this.completed.registry + this.completed.census;
     for (const kind of ["registry", "census"] as const) {
       if (boundary > this.completeBefore[kind]) { this.completeBefore[kind] = boundary; this.settle(kind); }
@@ -340,7 +348,10 @@ export class IndexerStore {
 
   /** The root over the served prefix: the newest completed bucket's root (the empty root if none). */
   completedRoot(kind: TreeKind): FieldElement {
-    const size = this.completed[kind];
+    return this.rootOf(kind, this.completed[kind]);
+  }
+
+  private rootOf(kind: TreeKind, size: number): FieldElement {
     const ends = this.buckets[kind];
     for (let i = ends.length - 1; i >= 0; i--) {
       if (ends[i]!.size === size) return ends[i]!.root;
@@ -349,12 +360,11 @@ export class IndexerStore {
     return (kind === "registry" ? this.registry : this.census).rootAt(size);
   }
 
-  /** The served root and the slot of its last leaf, or null while nothing is served. */
-  servedRoot(kind: TreeKind): { root: string; slot: number } | null {
-    const size = this.completed[kind];
-    if (size === 0) return null;
+  /** The root `advance(throughSlot)` would serve and the slot of its last leaf, or null if that is nothing. */
+  rootThrough(kind: TreeKind, throughSlot: number): { root: string; slot: number } | null {
     const slots = kind === "registry" ? this.registrySlots : this.censusSlots;
-    return { root: this.completedRoot(kind).toString(), slot: slots[size - 1]! };
+    const size = this.sizeBefore(kind, Math.max(this.completeBefore[kind], boundaryAfter(throughSlot)));
+    return size === 0 ? null : { root: this.rootOf(kind, size).toString(), slot: slots[size - 1]! };
   }
 
   /** A path for a served leaf against `completedRoot`. */
@@ -385,21 +395,24 @@ export class IndexerStore {
 
   /** Extends a tree's served prefix to its boundary and moves newly completed entries to the served maps. */
   private settle(kind: TreeKind): void {
+    const size = this.sizeBefore(kind, this.completeBefore[kind]);
+    this.completed[kind] = size;
+    const ended = (index: (i: number) => number, length: number) => { let n = 0; while (n < length && index(n) < size) n++; return n; };
+    if (kind === "registry") {
+      const pending = this.pendingBindings;
+      for (const { wallet, entry } of pending.splice(0, ended(i => pending[i]!.entry.leafIndex, pending.length))) this.bindings.set(wallet, entry);
+    } else {
+      const pending = this.pendingCensus;
+      for (const entry of pending.splice(0, ended(i => pending[i]!.leafIndex, pending.length))) this.latestCensus.set(`${entry.wallet}:${entry.mint}`, entry);
+    }
+  }
+
+  /** How many leaves were appended before `slot`; never fewer than are served already. */
+  private sizeBefore(kind: TreeKind, slot: number): number {
     const slots = kind === "registry" ? this.registrySlots : this.censusSlots;
     let size = this.completed[kind];
-    while (size < slots.length && slots[size]! < this.completeBefore[kind]) size++;
-    this.completed[kind] = size;
-    if (kind === "registry") {
-      while (this.pendingBindings.length && this.pendingBindings[0]!.entry.leafIndex < size) {
-        const { wallet, entry } = this.pendingBindings.shift()!;
-        this.bindings.set(wallet, entry);
-      }
-    } else {
-      while (this.pendingCensus.length && this.pendingCensus[0]!.leafIndex < size) {
-        const entry = this.pendingCensus.shift()!;
-        this.latestCensus.set(`${entry.wallet}:${entry.mint}`, entry);
-      }
-    }
+    while (size < slots.length && slots[size]! < slot) size++;
+    return size;
   }
 
   private checkSlot(kind: TreeKind, slot: number): void {
@@ -422,7 +435,7 @@ export class IndexerStore {
       if (ends.length > ROOT_HISTORY_SIZE * 2) ends.splice(0, ends.length - ROOT_HISTORY_SIZE);
     }
     // A leaf at this slot proves every earlier bucket of this tree has ended.
-    this.completeBefore[kind] = Math.max(this.completeBefore[kind], bucket * ROOT_BUCKET_SLOTS);
+    if (!this.withheld) this.completeBefore[kind] = Math.max(this.completeBefore[kind], bucket * ROOT_BUCKET_SLOTS);
   }
 
   private note(pocket: string, kind: string, detail: Record<string, string>): void {
@@ -528,6 +541,11 @@ export class IndexerStore {
     store.restore(snap);
     return store;
   }
+}
+
+/** The first slot whose bucket has not ended once every transaction through `throughSlot` is applied. */
+function boundaryAfter(throughSlot: number): number {
+  return rootBucket(slotValue(throughSlot) + 1) * ROOT_BUCKET_SLOTS;
 }
 
 function slotValue(value: number): number {

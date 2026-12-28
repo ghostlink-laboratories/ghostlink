@@ -76,7 +76,7 @@ it("retains its original anchor across a bounded scan and database reopen", asyn
   expect(w.connection.getSlot).not.toHaveBeenCalled();
 });
 
-it("withholds paths while a new scan is in flight and when root checks expire", async () => {
+it("keeps serving while a new scan is in flight and withholds paths once the trees are too old", async () => {
   const w = world(); await w.poller.tick();
   const server = buildServer(w.store, { database: w.database, poller: w.poller.status });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -87,9 +87,9 @@ it("withholds paths while a new scan is in flight and when root checks expire", 
   w.connection.getMultipleAccountsInfoAndContext.mockImplementationOnce(async (...args) => { await held; return original(...args); });
   const tick = w.poller.tick();
   try {
-    expect((await fetch(url)).status).toBe(503);
+    expect((await fetch(url)).status).toBe(200);
     release(); await tick; expect((await fetch(url)).status).toBe(200);
-    w.poller.status.rootsCheckedAt = new Date(Date.now() - 31_000).toISOString();
+    w.poller.status.snapshotAt = new Date(Date.now() - 300_000).toISOString();
     expect((await fetch(url)).status).toBe(503);
   } finally { release(); await tick; server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
@@ -143,7 +143,7 @@ function servedWorld(later: number, tamper?: "root" | "missing") {
 
 it.each([127, 128])("reports usable roots only while the served bucket survives %i later buckets", async later => {
   const w = servedWorld(later);
-  await w.poller.tick(); expect(w.database.through()).toBe(400); expect(w.store.completedSize("registry")).toBe(1);
+  await w.poller.tick(); expect(w.database.through()).toBe(400); expect(w.store.completedSize("registry")).toBe(later < 128 ? 1 : 0);
   expect(w.poller.status.rootsUsable).toBe(later < 128);
   const server = buildServer(w.store, { database: w.database, poller: w.poller.status });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -165,7 +165,7 @@ it("preserves a reconciled checkpoint on probe outage and rejects regressing con
   });
   await w.poller.tick(); expect(w.poller.status.rootsUsable).toBe(true);
   confirmed = -1; await expect(w.poller.tick()).rejects.toThrow(/outage/);
-  expect(w.database.through()).toBe(10); expect(w.poller.status.rootsUsable).toBe(false);
+  expect(w.database.through()).toBe(10); expect(w.poller.status).toMatchObject({ rootsUsable: true, snapshotSlot: 10, lastError: expect.any(String) });
   confirmed = 19; await expect(w.poller.tick()).rejects.toThrow(/regressed/);
   expect(w.connection.getMultipleAccountsInfoAndContext.mock.calls.at(-1)![1]).toMatchObject({ minContextSlot: 20 });
   confirmed = 21; await w.poller.tick(); expect(w.poller.status.rootsUsable).toBe(true);

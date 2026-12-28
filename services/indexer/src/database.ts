@@ -5,7 +5,9 @@ import type { ConfirmedSignatureInfo } from "@solana/web3.js";
 import { IndexerStore, type Snapshot } from "./store.js";
 import { assertAnchor, assertTreeMatch, type TreeAnchor, type TreeHeads } from "./reconciliation.js";
 
-export interface Scan { upperSlot: number; programs: string[]; nextProgram: number;
+export interface Scan { upperSlot: number;
+  /** When the chain was first seen at `upperSlot` (ms): how old the trees are once this scan completes. */
+  seenAt: number; programs: string[]; nextProgram: number;
   treeAnchor?: TreeAnchor;
   counts: Record<SpoolTable, number>;
   positions: Record<string, { until?: string; before?: string; previous?: { signature: string; slot: number }; done: boolean }> }
@@ -87,7 +89,7 @@ export class IndexerDatabase {
     slotValue(through);
     if (scan !== null && (!scan.counts || !Array.isArray(scan.programs) || !scan.programs.length ||
       !Number.isInteger(scan.nextProgram) || scan.nextProgram < 0 || scan.nextProgram > scan.programs.length ||
-      slotValue(scan.upperSlot) < through || !scan.positions || scan.programs.some(program => !scan.positions[program]))) throw new Error("invalid indexer scan checkpoint");
+      slotValue(scan.upperSlot) < through || !Number.isSafeInteger(scan.seenAt) || !scan.positions || scan.programs.some(program => !scan.positions[program]))) throw new Error("invalid indexer scan checkpoint");
     if (scan?.treeAnchor !== undefined) { assertAnchor(scan.treeAnchor); if (scan.treeAnchor.slot !== scan.upperSlot) throw new Error("indexer anchor slot mismatch"); }
     for (const table of spoolTables) {
       const expected = scan === null ? 0 : scan.counts[table];
@@ -114,6 +116,8 @@ export class IndexerDatabase {
     if (!Number.isSafeInteger(now) || !lease || lease.token !== this.#token || lease.until <= now) throw new Error("indexer ownership lease lost");
   }
   assertOwned(): void { this.#owned(); this.#verifySpool(); }
+  /** Cheap enough for every public read: this worker still holds the pinned state and its checkpoint. */
+  assertLease(): void { this.#owned(); }
   renew(): void { this.#storage.transaction(() => { this.assertOwned(); this.#put("lease", { token: this.#token, until: this.clock() + 90_000 }); }); }
   close(): void {
     if (this.#closed) return;
@@ -125,13 +129,13 @@ export class IndexerDatabase {
   scan(): Scan | undefined { this.#owned(); return this.#get<Scan | null>("scan") ?? undefined; }
   through(): number { this.#owned(); return slotValue(this.#get<number>("through")!); }
   pending(): number { this.#owned(); return Number(this.#storage.db.prepare("SELECT COUNT(*) AS n FROM pending").get()!.n); }
-  begin(upperSlot: number, programs: string[], cursors: Map<string, string>, treeAnchor?: TreeAnchor): void {
+  begin(upperSlot: number, programs: string[], cursors: Map<string, string>, treeAnchor?: TreeAnchor, seenAt = this.clock()): void {
     this.#storage.transaction(() => {
       this.assertOwned(); slotValue(upperSlot);
       if (this.scan() || this.pending()) throw new Error("indexer scan already active");
       if (upperSlot < this.through()) throw new Error("indexer chain head regressed");
       if (treeAnchor) { assertAnchor(treeAnchor); if (treeAnchor.slot !== upperSlot) throw new Error("indexer anchor slot mismatch"); }
-      this.#put("scan", { upperSlot, programs, treeAnchor, nextProgram: 0, counts: emptyCounts(),
+      this.#put("scan", { upperSlot, seenAt, programs, treeAnchor, nextProgram: 0, counts: emptyCounts(),
         positions: Object.fromEntries(programs.map(p => [p, { until: cursors.get(p), done: false }])) } satisfies Scan);
     });
   }

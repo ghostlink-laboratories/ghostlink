@@ -2,7 +2,8 @@
  * HTTP surface of the indexer (wire shapes in @ghostlink/common api.ts).
  * Roots, paths, leaves, bindings and census snapshots cover completed
  * root-history buckets only (see store.ts): a leaf whose bucket has not
- * ended answers 404 with the slot after which to retry.
+ * ended answers 404 with the slot after which to retry. While a scan runs
+ * they stay on the trees the last completed scan reconciled with the chain.
  */
 import type { Server } from "node:http";
 import { timingSafeEqual } from "node:crypto";
@@ -22,6 +23,8 @@ export interface ServerOptions {
   chainRoots?: ChainRoots;
   poller?: PollerStatus;
   database?: IndexerDatabase;
+  /** Reconciled trees older than this are no longer served. */
+  maximumSnapshotAgeMs?: number;
   /** Hosted webhooks only wake the ordered poller; they never mutate checkpoint state. */
   onIngestionHint?: () => void;
 }
@@ -30,21 +33,23 @@ export function buildServer(store: IndexerStore, options: ServerOptions = {}): S
   // Webhook batches can be large; everything else is tiny.
   const router = new Router({ maxBodyBytes: 1024 * 1024 });
   let draining = false, active = 0;
+  const maximumAgeMs = options.maximumSnapshotAgeMs ?? 300_000;
+  /** The served trees: every transaction through `slot`, as the chain stood `ageMs` ago. */
+  const snapshot = () => {
+    const { snapshotSlot: slot, snapshotAt: at } = options.poller ?? { snapshotSlot: null, snapshotAt: null };
+    return slot === null || at === null ? null : { slot, at, ageMs: Date.now() - Date.parse(at), maximumAgeMs };
+  };
   const ready = () => {
-    const status = options.poller;
-    const fresh = (value: string | null) => value !== null && Date.now() - Date.parse(value) >= 0 && Date.now() - Date.parse(value) < 30_000;
-    // Refuse known catch-up before counting a potentially large spool on a public read.
-    if (draining || !status || status.catchingUp || status.lastError !== null ||
-      !fresh(status.lastSuccessAt) || !fresh(status.lastHeadAdvancedAt) ||
-      (status.rootReconciliationRequired && (!status.rootsUsable || !fresh(status.rootsCheckedAt)))) return false;
-    try { options.database?.assertOwned(); return Boolean(options.database); }
+    const served = snapshot();
+    if (draining || !served || !(served.ageMs >= 0 && served.ageMs < maximumAgeMs)) return false;
+    try { options.database?.assertLease(); return Boolean(options.database); }
     catch { return false; } // Keep storage diagnostics private.
   };
   const requireReconciled = () => {
     if (options.poller?.rootReconciliationRequired && !ready()) throw new HttpError(503, "indexer is not ready; reconciled history and usable roots are required");
   };
   router.get("/ready", async () => {
-    const available = ready(); return { status: available ? 200 : 503, json: { ready: available } };
+    const available = ready(); return { status: available ? 200 : 503, json: { ready: available, snapshot: snapshot() } };
   });
 
   router.get("/health", async () => ({
@@ -53,6 +58,7 @@ export function buildServer(store: IndexerStore, options: ServerOptions = {}): S
       registryLeaves: store.registryLeaves.length,
       censusLeaves: store.censusLeaves.length,
       servedLeaves: { registry: store.completedSize("registry"), census: store.completedSize("census") },
+      snapshot: snapshot(),
       webhook: Boolean(options.webhookSecret),
       poller: options.poller ?? null,
     },
