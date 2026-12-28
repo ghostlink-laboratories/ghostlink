@@ -24,7 +24,7 @@ Before any reservation, the relayer simulates the complete transaction it is abo
 
 GET `/submissions/:requestIdHex` reconciles the saved operation and returns its receipt; 404 means that this journal has no such ID, including a settled record removed by [retention](#operator-configuration). A failed response or missing record is not proof that a different/older service never submitted it. Validate the reviewed on-chain account and permission state independently before enabling a bot. A `confirmed` result can still be reorganized; final settlement policy is the caller's responsibility.
 
-A retry can rebroadcast only the original signed bytes while confirmation is unresolved and the saved blockhash remains within its last valid height. Once confirmed, disappearance of a receipt does not trigger a new transaction. 
+A retry can rebroadcast only the original signed bytes while confirmation is unresolved and the saved blockhash remains within its last valid height. Once confirmed, disappearance of a receipt does not trigger a new transaction.
 When a saved packet's blockhash has expired and no signature is found, the receipt stays `unknown` and its `reason` says how much is proven:
 
 - `expired_without_landing`: the packet never landed and cannot land any more. The finalized chain has passed its last valid height, its blockhash is invalid at finalized commitment, the provider's history reaches back to before it was signed, and a signature lookup made after all of that found nothing. The relayer releases the charge and the reservation.
