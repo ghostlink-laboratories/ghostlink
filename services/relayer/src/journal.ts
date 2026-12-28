@@ -50,8 +50,10 @@ interface Entry {
   sweepRent: bigint;
   /** A balance read at or after this slot already includes the packet's final effect. */
   finalSlot?: number;
-  /** Set until the packet is seen confirmed or proven expired. */
+  /** Set unless the packet is proven expired. */
   exclusive?: string;
+  /** Where the packet was seen confirmed or finalized. */
+  landedSlot?: number;
 }
 function entryOf(record: RelayerRecord): Entry {
   const owner = record.work === "owner";
@@ -60,7 +62,7 @@ function entryOf(record: RelayerRecord): Entry {
   const { confirmationStatus, slot } = record.observation, rent = BigInt(record.packet.rentLamports);
   return { cost: BigInt(record.packet.feeLamports) + rent, chargedAt: record.chargedAt, owner, sweepRent: owner ? rent : 0n,
     finalSlot: confirmationStatus === "finalized" && Number.isSafeInteger(slot) ? slot : undefined,
-    exclusive: confirmationStatus ? undefined : record.packet.exclusive };
+    exclusive: record.packet.exclusive, landedSlot: confirmationStatus && Number.isSafeInteger(slot) ? slot : undefined };
 }
 const inWindow = (entry: Entry, now: number) => entry.chargedAt !== undefined && now - entry.chargedAt < SPENDING_WINDOW_MS;
 /**
@@ -285,7 +287,8 @@ export class RelayerJournal {
       if (!funding || !Number.isSafeInteger(funding.slot) || funding.slot < packet.minContextSlot || funding.balanceLamports < 0n ||
         funding.minimumReserveLamports < 0n) throw new Error("invalid relayer funding evidence");
       if (packet.exclusive !== undefined) for (const entry of this.#index().values()) {
-        if (entry.exclusive === packet.exclusive) throw new HttpError(409, "an equivalent request is still in progress; retry it under its original request ID");
+        // A packet built before the first one landed may have simulated without seeing its result.
+        if (entry.exclusive === packet.exclusive && (entry.landedSlot === undefined || entry.landedSlot > packet.minContextSlot)) throw new HttpError(409, "an equivalent request is still in progress; retry it under its original request ID");
       }
       const budget = this.inspect(funding.slot, now), owner = record.work === "owner", held = owner ? 0n : budget.ownerHeld;
       if (cost > this.dailyBudget - budget.spent - held) throw new HttpError(503, "relayer daily budget exhausted");

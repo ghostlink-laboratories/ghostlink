@@ -321,6 +321,18 @@ describe("durable relayer submissions", () => {
     chain.getBlockHeight.mockResolvedValue(101); expect((await service.status(winner)).reason).toBe("expired_without_landing");
     await service.submit(loser, digest, make); expect(j.inspect(50)).toMatchObject({ records: 3, spent: 10100n });
   });
+  it("refuses an equivalent request that was simulated before the first one landed", async () => {
+    const w = world(), chain = expired(w.chain, 50), j = w.open(), service = new RelayerSubmission(chain as unknown as Connection, j);
+    chain.getSignatureStatuses.mockResolvedValue({ context: { slot: 60 }, value: [{ slot: 55, confirmationStatus: "confirmed", err: null }] });
+    chain.simulateTransaction.mockResolvedValue({ context: { slot: 60 }, value: { err: null, logs: [] } });
+    chain.getBalanceAndContext.mockResolvedValue({ context: { slot: 60 }, value: 1_000_000_000 });
+    const make = (minContextSlot: number) => async () => ({ ...await w.make(), exclusive: "pocket", minContextSlot });
+    expect((await service.submit(id, digest, make(50))).state).toBe("confirmed");
+    // It passed simulation, but only because the account was not there yet.
+    await expect(service.submit("0b".repeat(32), digest, make(54))).rejects.toMatchObject({ status: 409 });
+    expect(j.inspect(60)).toMatchObject({ spent: 10100n }); expect(j.get("0b".repeat(32))?.packet).toBeUndefined();
+    expect((await service.submit("0c".repeat(32), digest, make(55))).state).toBe("confirmed"); // Simulated with the result in view.
+  });
   it("prunes only settled records and frees capacity, never an unresolved packet or a restored journal", async () => {
     const w = world(); let now = 1_800_000_000_000;
     const j = new RelayerJournal(w.path, w.key, w.scope, 100000n, () => now, 2); cleanup.push(() => j.close());

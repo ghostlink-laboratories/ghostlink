@@ -8,7 +8,7 @@ POST `/register`, `/snapshot`, `/open-session` or `/owner-action` with the exist
 
 `/snapshot` requires an explicit ID: a fresh observation needs a fresh ID, while a retry keeps its original ID. The other routes default a missing ID to the exact content digest for compatibility. Regenerating a proof or selecting a new ID creates a distinct operation and can reserve another fee.
 
-Only one unresolved packet may create a given pocket or registration at a time, or carry out a given owner action. Another request for the same thing under a different ID returns 409 with the code `duplicate_request` and reserves nothing: retry under the original request ID. This is not semantic deduplication across new authorizations.
+Only one unresolved packet may create a given pocket or registration at a time, or carry out a given owner action. Another request for the same thing under a different ID returns 409 with the code `duplicate_request` and reserves nothing: retry under the original request ID. The same answer is given when the first packet has landed but the other request was prepared before that, because its simulation could not see the result. This is not semantic deduplication across new authorizations.
 
 Responses include `requestIdHex`, `state`, and the local `signature` once prepared. Confirmed/finalized outcomes also include their on-chain `slot` and `confirmationStatus`. Sweep receipts preserve the original `tokenPairs`, including any auxiliary home accounts generated during preparation. No signed packet, proof input, payer key or provider diagnostic is returned.
 
