@@ -239,6 +239,9 @@ importers:
         specifier: workspace:*
         version: link:../sdk
     devDependencies:
+      '@types/node':
+        specifier: ^22
+        version: 22.20.8
       '@types/react':
         specifier: ^19.3.4
         version: 19.3.4
