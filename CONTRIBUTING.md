@@ -71,6 +71,8 @@ Known advisories in our dependencies are checked apart from that, by the `depend
 3. Open the pull request with the template. Start with one plain-language paragraph, then **What changed**, **How it was tested** and **Risks**.
 4. Add a regression test for anything that could move funds, weaken authorization or lose persisted state.
 
+**"Closed" can mean your work is in.** Your commits often reach `main` through a maintainer's pull request, with you as the author. GitHub then shows yours as closed, not merged, so we add the label [`landed`](https://github.com/Ghostlink-Labs/ghostlink/pulls?q=label%3Alanded) and link the commits.
+
 Changes to authorization rules, account layouts, proof public inputs or the trust model need a short decision record in [`docs/adr/`](docs/adr/). Read the [threat model](docs/THREAT-MODEL.md) first. A maintainer can help you write it.
 
 ### Files CI refuses

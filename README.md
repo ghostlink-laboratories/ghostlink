@@ -17,9 +17,12 @@
   <a href="#words-you-will-meet">Concepts</a> ·
   <a href="#packages">Packages</a> ·
   <a href="#documentation">Docs</a> ·
-  <a href="https://app.ghostlink.software">Devnet app</a> ·
+  <a href="https://app.ghostlink.software">Devnet demo (V1)</a> ·
   <a href="https://ghostlink.software">Website</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="https://github.com/Ghostlink-Labs/ghostlink/discussions">Discussions</a> ·
+  <a href="https://x.com/Ghostlink_labs">X</a> ·
+  <a href="https://t.me/ghostlink_labs">Telegram</a>
 </p>
 
 ---
