@@ -11,8 +11,8 @@ By default the V2 candidate runs on a disposable local validator with the commit
 | Node | 22, as in `.nvmrc` |
 | pnpm | 10.33.2, as in `package.json` |
 | Rust | 1.97.1, as in `rust-toolchain.toml` |
-| Agave/Solana | 3.0.x; CI installs published 3.0.14 with an archive checksum |
-| SBF platform tools | v1.52 |
+| Agave/Solana | 4.4.x: releases before 4.3 cannot build or check the program format Solana requires, and 4.5 no longer includes `cargo-build-sbf`; CI installs published 4.4.2 with an archive checksum |
+| SBF platform tools | v1.57 |
 | circom | 2.2.3 |
 | snarkjs | Resolved by `pnpm-lock.yaml` |
 

@@ -10,13 +10,13 @@
 # removed, since on-chain program data is padded to its allocated size.
 #
 # For a reproducible build a third party can match, build in Docker:
-#   solana-verify build --library-name ghostlink_pocket
+#   solana-verify build --library-name ghostlink_pocket --arch v3
 # solana-verify picks its build image from [workspace.metadata.cli] in the
 # root Cargo.toml or from --base-image; pin the Agave release CI builds with.
 # Publish the commit; anyone then runs:
 #   solana-verify verify-from-repo -u <rpc> --program-id <id> \
 #     https://github.com/Ghostlink-Labs/ghostlink --commit-hash <commit> \
-#     --library-name ghostlink_pocket --mount-path programs/pocket
+#     --library-name ghostlink_pocket --mount-path programs/pocket --arch v3
 #
 # A match says nothing about who may upgrade the program next; check its
 # upgrade authority with `solana program show <program-id>`.

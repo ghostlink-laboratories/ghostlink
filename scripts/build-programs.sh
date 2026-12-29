@@ -19,12 +19,14 @@
 # give the same bytes. docs/DEPLOYMENTS.md shows how to get the IDL.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-TOOLS="${PLATFORM_TOOLS:-v1.52}"
+TOOLS="${PLATFORM_TOOLS:-v1.57}"
+# Solana accepts only sBPF v3 programs since SIMD-0500 (December 2026).
+ARCH=v3
 
 if [ "$#" -eq 0 ]; then
   for program in registry census pocket cpi-caller; do
     cargo-build-sbf --manifest-path "programs/$program/Cargo.toml" \
-      --tools-version "$TOOLS"
+      --tools-version "$TOOLS" --arch "$ARCH"
   done
   exit 0
 fi
@@ -42,6 +44,6 @@ for program in registry census pocket; do
   if [ "$program" = registry ] && [ "$CLUSTER" = mainnet-beta ]; then features=(--features mainnet); fi
   CARGO_TARGET_DIR="$WORK/target" cargo-build-sbf \
     --manifest-path "$WORK/src/programs/$program/Cargo.toml" \
-    --tools-version "$TOOLS" --sbf-out-dir "$WORK/deploy" "${features[@]}"
+    --tools-version "$TOOLS" --arch "$ARCH" --sbf-out-dir "$WORK/deploy" "${features[@]}"
 done
 node scripts/deployment.mjs stamp "$MANIFEST"

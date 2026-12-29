@@ -12,7 +12,7 @@
 # programs/itests/tests/builds.rs then runs the mainnet build, so run this first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-TOOLS="${PLATFORM_TOOLS:-v1.52}"
+TOOLS="${PLATFORM_TOOLS:-v1.57}"
 TARGET="${CARGO_TARGET_DIR:-target}"
 # Absolute, because cargo-build-sbf runs cargo from the program's own directory.
 case "$TARGET" in /*) ;; *) TARGET="$PWD/$TARGET" ;; esac
@@ -26,7 +26,7 @@ for cluster in devnet mainnet-beta; do
   features=()
   [ "$cluster" = devnet ] || features=(--features mainnet)
   CARGO_TARGET_DIR="$OUT/build" cargo-build-sbf --manifest-path programs/registry/Cargo.toml \
-    --tools-version "$TOOLS" --sbf-out-dir "$OUT/$cluster" ${features[@]+"${features[@]}"}
+    --tools-version "$TOOLS" --arch v3 --sbf-out-dir "$OUT/$cluster" ${features[@]+"${features[@]}"}
 done
 
 # Program bytes in which <text> occurs?

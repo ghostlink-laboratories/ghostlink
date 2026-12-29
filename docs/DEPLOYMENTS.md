@@ -75,7 +75,7 @@ This creates `registry.keypair.json`, `census.keypair.json` and `pocket.keypair.
 bash scripts/build-programs.sh --deployment ~/ghostlink-keys/my-devnet/manifest.json
 ```
 
-This command never edits your checkout. It validates the manifest, checks its verifying-key digests against `circuits/keys`, copies the Rust workspace to `${CARGO_TARGET_DIR:-target}/deployments/<pocket program ID>/src`, writes the three IDs into the five places they are compiled in (each program's `declare_id!` and the registry and census IDs the Pocket program checks), confirms no built-in ID remains in the program sources, builds there and leaves `ghostlink_registry.so`, `ghostlink_census.so` and `ghostlink_pocket.so` in `.../deploy` beside a copy of the manifest. It prints each program's executable hash. `node scripts/deployment.mjs artifacts <manifest>` prints that directory after checking it was built for exactly that manifest.
+This command never edits your checkout. It validates the manifest, checks its verifying-key digests against `circuits/keys`, copies the Rust workspace to `${CARGO_TARGET_DIR:-target}/deployments/<pocket program ID>/src`, writes the three IDs into the five places they are compiled in (each program's `declare_id!` and the registry and census IDs the Pocket program checks), confirms no built-in ID remains in the program sources, builds there and leaves `ghostlink_registry.so`, `ghostlink_census.so` and `ghostlink_pocket.so` in `.../deploy` beside a copy of the manifest. It prints each program's executable hash. The programs are built as sBPF v3, the only version Solana accepts for a deploy or an upgrade since [SIMD-0500](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0500-disable-deployment-of-sbpf-v0-v1-v2.md) (December 2026); this needs Agave 4.3 or later, see [setup](SETUP.md#toolchain). `node scripts/deployment.mjs artifacts <manifest>` prints that directory after checking it was built for exactly that manifest.
 
 The plain `bash scripts/build-programs.sh` still builds the committed IDs, which the repository's fixtures, vectors and LiteSVM tests use. `node scripts/deployment.mjs check` and `packages/common/test/program-ids.test.ts` fail when any committed place disagrees with the built-in deployment.
 
@@ -97,7 +97,7 @@ bash scripts/deploy-programs.sh --deployment ~/ghostlink-keys/my-devnet/manifest
   --payer ~/ghostlink-keys/my-devnet/payer.json --confirm devnet
 ```
 
-Before sending anything the script refuses a manifest naming any built-in program ID, keypairs that are not the manifest's, a key directory or payer inside the checkout, a payer that is a program key, programs not built for exactly this manifest, and an RPC whose genesis does not match. On `devnet` and `mainnet-beta` it prints the plan and stops unless `--confirm <cluster>` is given. It then runs `solana program deploy` for each program, checks each deployed program against the local build with `scripts/verify-program.sh`, and creates the registry and census trees (`initialize` is permissionless and records nothing about the caller). The payer becomes the programs' upgrade authority and needs about 7 SOL; [what it costs](#what-it-costs) shows why.
+Before sending anything the script refuses a manifest naming any built-in program ID, keypairs that are not the manifest's, a key directory or payer inside the checkout, a payer that is a program key, programs not built for exactly this manifest or not built as sBPF v3, and an RPC whose genesis does not match. On `devnet` and `mainnet-beta` it prints the plan and stops unless `--confirm <cluster>` is given. It then runs `solana program deploy` for each program, checks each deployed program against the local build with `scripts/verify-program.sh`, and creates the registry and census trees (`initialize` is permissionless and records nothing about the caller). The payer becomes the programs' upgrade authority and needs about 2.5 SOL; [what it costs](#what-it-costs) shows why.
 
 On a busy cluster, add `--priority-fee <micro-lamports per compute unit>` so that the many small transactions of a program deployment land before they expire. Every one of them then costs a little more, so start low, for example with `10000`, and look up the going rate at your RPC provider.
 
@@ -162,31 +162,31 @@ Its `address` is the program ID in that source. For your own deployment, run it 
 
 Test SOL on devnet is free. The figures below are for the programs as they were in December 2026; every change to the programs moves them a little.
 
-**Deploying, once.** Solana keeps a deposit for every account, called rent. It is locked, not spent: `(128 + bytes) × 6,960` lamports, at 1,000,000,000 lamports to the SOL. A program is stored in one account of 45 bytes plus the program file, and in a second one of 36 bytes.
+**Deploying, once.** Solana keeps a deposit for every account, called rent. It is locked, not spent: `(128 + bytes) × 2,575` lamports on devnet and mainnet-beta in late December 2026, at 1,000,000,000 lamports to the SOL. It was 6,960 for years and may change again. A program is stored in one account of 45 bytes plus the program file, and in a second one of 36 bytes.
 
 | Account | Bytes | Deposit in lamports | SOL |
 | --- | --- | --- | --- |
-| Registry program | 45 + 186,176 | 186,349 × 6,960 = 1,296,989,040 | 1.30 |
-| Census program | 45 + 275,376 | 275,549 × 6,960 = 1,917,821,040 | 1.92 |
-| Pocket program | 45 + 430,832 | 431,005 × 6,960 = 2,999,794,800 | 3.00 |
-| The three program IDs | 36 each | 3 × 164 × 6,960 = 3,424,320 | 0.003 |
-| Registry and census trees | 5,976 each | 2 × 6,104 × 6,960 = 84,967,680 | 0.085 |
-| **Total locked** | | **6,302,996,880** | **6.30** |
+| Registry program | 45 + 160,160 | 160,333 × 2,575 = 412,857,475 | 0.41 |
+| Census program | 45 + 238,664 | 238,837 × 2,575 = 615,005,275 | 0.62 |
+| Pocket program | 45 + 367,792 | 367,965 × 2,575 = 947,509,875 | 0.95 |
+| The three program IDs | 36 each | 3 × 164 × 2,575 = 1,266,900 | 0.001 |
+| Registry and census trees | 5,976 each | 2 × 6,104 × 2,575 = 31,435,600 | 0.031 |
+| **Total locked** | | **2,008,075,125** | **2.01** |
 
-Transaction fees come on top: the programs are written in pieces of about 1,000 bytes, so about 900 transactions at 5,000 lamports, or 0.005 SOL, plus your priority fee. The census program's settings and fee vault add less than 0.01 SOL. **Have 7 SOL ready.** For your own build, add up the sizes with `stat -c '%n %s' "$(node scripts/deployment.mjs artifacts <manifest>)"/*.so`, and ask the cluster for the current deposit with `solana rent <bytes> --url <rpc>`: there are proposals to lower it.
+Transaction fees come on top: the programs are written in pieces of about 1,000 bytes, so about 800 transactions at 5,000 lamports, or 0.004 SOL, plus your priority fee. The census program's settings and fee vault add less than 0.01 SOL. **Have 2.5 SOL ready.** For your own build, add up the sizes with `stat -c '%n %s' "$(node scripts/deployment.mjs artifacts <manifest>)"/*.so`, and ask the cluster for the current deposit with `solana rent <bytes> --url <rpc>`.
 
-**Upgrading, each time.** Only for a version that keeps the pocket account; see the top of this page. The new version is first stored in a buffer as large as the program, so the payer needs the program's deposit again (up to 3 SOL for Pocket) until the upgrade finishes. Then it comes back.
+**Upgrading, each time.** Only for a version that keeps the pocket account; see the top of this page. The new version is first stored in a buffer as large as the program, so the payer needs the program's deposit again (up to 1 SOL for Pocket) until the upgrade finishes. Then it comes back.
 
 **Running it.**
 
 | What | Who pays | About |
 | --- | --- | --- |
-| Each new pocket | the relayer, or the user without one | 0.027 SOL locked: (128 + 3,721) × 6,960 = 26,789,040 lamports |
-| Each registration | the relayer, or the user without one | 0.0013 SOL locked: (128 + 56) × 6,960 = 1,280,640 lamports |
+| Each new pocket | the relayer, or the user without one | 0.01 SOL locked: (128 + 3,721) × 2,575 = 9,911,175 lamports |
+| Each registration | the relayer, or the user without one | 0.0005 SOL locked: (128 + 56) × 2,575 = 473,800 lamports |
 | Each census snapshot | the relayer, or the user without one | the snapshot fee, 0.0001 SOL at first, into your fee vault |
 | Each transaction | whoever sends it | 5,000 lamports per signature, plus any priority fee |
 
-At those rates 1,000 users with one pocket each lock about 28 SOL. Set the relayer's daily budget with that in mind ([relayer operations](RELAYER-OPERATIONS.md#operator-configuration)).
+At those rates 1,000 users with one pocket each lock about 10.4 SOL. Set the relayer's daily budget with that in mind ([relayer operations](RELAYER-OPERATIONS.md#operator-configuration)).
 
 **RPC requests.** The services poll the chain all day, also with no users. With the default 5-second poll an idle indexer makes five calls per poll, and checks the chain's identity before each, so ten requests: 17,280 polls × 10, or about 173,000 a day. For all five services plan for more than half a million a day. These are estimates; measure yours and compare them with your provider's plan before you choose one. A longer `INDEXER_POLL_MS` lowers the number and makes new registrations and snapshots appear later. The public devnet and mainnet RPC servers are not meant for this load.
 

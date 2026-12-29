@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  PLATFORM_TOOLS: v1.52
+  PLATFORM_TOOLS: v1.57
 
 jobs:
   source-scope:
@@ -109,7 +109,7 @@ jobs:
       - name: build programs
         run: |
           for p in registry census pocket cpi-caller; do
-            cargo-build-sbf --manifest-path programs/$p/Cargo.toml --tools-version ${PLATFORM_TOOLS}
+            cargo-build-sbf --manifest-path programs/$p/Cargo.toml --tools-version ${PLATFORM_TOOLS} --arch v3
           done
       - name: unit, vector and proof tests
         run: cargo test --workspace --exclude ghostlink-itests

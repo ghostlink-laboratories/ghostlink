@@ -15,7 +15,7 @@ Thanks for helping build GhostLink. The project is early, so now is a good time 
 | Area | You need |
 | --- | --- |
 | TypeScript packages and services | Node 22.16 or newer, or Node 24 (see `.nvmrc`), and pnpm 10.33.2. `corepack enable` picks up the pinned version; on Windows, if it fails with `EPERM`, run it once in an administrator terminal or use `npm install -g pnpm@10.33.2` |
-| Solana programs | Linux, WSL or the [development container](#development-container), Rust 1.97.1 (pinned in `rust-toolchain.toml`), Agave/Solana CLI 3.0.x, SBF platform tools v1.52 |
+| Solana programs | Linux, WSL or the [development container](#development-container), Rust 1.97.1 (pinned in `rust-toolchain.toml`), Agave/Solana CLI 4.4.x, SBF platform tools v1.57 |
 | Circuits | circom 2.2.3 and the TypeScript setup above |
 
 ```bash

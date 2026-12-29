@@ -16,7 +16,8 @@
 # - a mainnet-beta deployment with development verifying keys
 #   (docs/CEREMONY.md);
 # - programs not built for exactly this manifest
-#   (scripts/build-programs.sh --deployment <manifest.json>);
+#   (scripts/build-programs.sh --deployment <manifest.json>), or built in an
+#   sBPF version that Solana no longer accepts;
 # - an RPC whose genesis is not the manifest's cluster and genesis;
 # - on devnet or mainnet-beta, a run without --confirm <cluster>.
 #

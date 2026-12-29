@@ -17,10 +17,11 @@
 # file), and scripts/build-programs.sh for platform-tools.
 set -euo pipefail
 
-AGAVE_VERSION=v3.0.14
-AGAVE_SHA256=65614325423316a48f57f1ceeaa91ca78f4516e165e305b38c01873cf8c6b8b4
-PLATFORM_TOOLS_VERSION=v1.52
-PLATFORM_TOOLS_SHA256=8b3861e93daf085ec12b65c4fac374d9bec4587a3de16871da6b08ab0c1d907e
+# 4.4 is the last Agave line whose release includes cargo-build-sbf.
+AGAVE_VERSION=v4.4.2
+AGAVE_SHA256=165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b
+PLATFORM_TOOLS_VERSION=v1.57
+PLATFORM_TOOLS_SHA256=b0f7af104adf726fff2a6a09ea2eb2f2d2965c92295f4d7388c08d140e0c2b00
 CIRCOM_VERSION=v2.2.3
 CIRCOM_SHA256=85342c7ff332d948df7c0c50ecf201e6129349aef550ce873f3c811b79fe53a3
 GITHUB="${GHOSTLINK_TOOLS_MIRROR:-https://github.com}" # the checksums apply to a mirror too

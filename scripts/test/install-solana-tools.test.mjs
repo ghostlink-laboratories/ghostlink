@@ -11,8 +11,8 @@ import { fileURLToPath } from "node:url";
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "../install-solana-tools.sh");
 const linux = { skip: !(process.platform === "linux" && process.arch === "x64") && "the tools are Linux x86-64 builds" };
 const FILES = {
-  AGAVE: "anza-xyz/agave/releases/download/v3.0.14/solana-release-x86_64-unknown-linux-gnu.tar.bz2",
-  PLATFORM_TOOLS: "anza-xyz/platform-tools/releases/download/v1.52/platform-tools-linux-x86_64.tar.bz2",
+  AGAVE: "anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2",
+  PLATFORM_TOOLS: "anza-xyz/platform-tools/releases/download/v1.57/platform-tools-linux-x86_64.tar.bz2",
   CIRCOM: "iden3/circom/releases/download/v2.2.3/circom-linux-amd64",
 };
 let work, script, target;
@@ -50,7 +50,7 @@ test("installs each tool where the build looks for it, once", linux, () => {
   const first = install(script);
   assert.equal(first.status, 0, first.output);
   assert.equal(readFileSync(join(target, "solana-release/bin/solana"), "utf8"), "agave");
-  assert.equal(readFileSync(join(work, "home/.cache/solana/v1.52/platform-tools/rust/bin/rustc"), "utf8"), "rustc");
+  assert.equal(readFileSync(join(work, "home/.cache/solana/v1.57/platform-tools/rust/bin/rustc"), "utf8"), "rustc");
   assert.equal(existsSync(join(target, "bin/circom")), false);
   assert.equal(install(script, "circom").status, 0);
   assert.equal(readFileSync(join(target, "bin/circom"), "utf8"), "circom");
@@ -66,5 +66,5 @@ test("a file with another digest is not installed", linux, () => {
     assert.match(refused.output, /does not match the SHA-256/);
   }
   assert.deepEqual(readdirSync(target), []);
-  assert.equal(existsSync(join(work, "home/.cache/solana/v1.52/platform-tools")), false);
+  assert.equal(existsSync(join(work, "home/.cache/solana/v1.57/platform-tools")), false);
 });

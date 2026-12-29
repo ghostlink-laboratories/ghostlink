@@ -282,6 +282,12 @@ function stripZeros(bytes) {
   return bytes.subarray(0, end);
 }
 
+/** The sBPF version of a program file: the e_flags field of its 64-bit little-endian ELF header. */
+function sbpfVersion(elf) {
+  if (elf.length < 64 || elf.readUInt32BE(0) !== 0x7f454c46) fail("a built program is not an ELF file; rebuild");
+  return elf.readUInt32LE(48);
+}
+
 function artifactsFor(manifest) {
   const deploy = join(buildRoot(manifest), "deploy");
   let stamped;
@@ -290,7 +296,11 @@ function artifactsFor(manifest) {
   }
   if (stamped !== canonical(manifest)) fail(`${deploy} holds programs built for a different manifest; rebuild`);
   for (const role of ROLES) {
-    if (!existsSync(join(deploy, `ghostlink_${NAMES[role]}.so`))) fail(`${deploy} is missing ghostlink_${NAMES[role]}.so; rebuild`);
+    const so = join(deploy, `ghostlink_${NAMES[role]}.so`);
+    if (!existsSync(so)) fail(`${deploy} is missing ghostlink_${NAMES[role]}.so; rebuild`);
+    // Since SIMD-0500 a cluster refuses any other version, but only after the whole program was paid for and uploaded.
+    const version = sbpfVersion(readFileSync(so));
+    if (version !== 3) fail(`${so} is an sBPF v${version} program and Solana only accepts v3; rebuild with scripts/build-programs.sh`);
   }
   return deploy;
 }

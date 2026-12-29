@@ -106,6 +106,27 @@ test("devnet still works with development keys, and mainnet-beta with other keys
   }
 });
 
+test("only programs built as sBPF v3 count as built", async () => {
+  const { manifest } = await newManifest("localnet", "versions");
+  const prepared = await deployment(["prepare-build", manifest]);
+  assert.equal(prepared.status, 0, prepared.output);
+  const deploy = join(prepared.output.trim(), "deploy");
+  mkdirSync(deploy, { recursive: true });
+  const build = version => {
+    const elf = Buffer.alloc(64);
+    elf.writeUInt32BE(0x7f454c46, 0);
+    elf.writeUInt32LE(version, 48);
+    for (const name of ["registry", "census", "pocket"]) writeFileSync(join(deploy, `ghostlink_${name}.so`), elf);
+  };
+  build(3);
+  assert.equal((await deployment(["stamp", manifest])).status, 0);
+  assert.equal((await deployment(["artifacts", manifest])).status, 0);
+  build(0);
+  const refused = await deployment(["artifacts", manifest]);
+  assert.equal(refused.status, 1);
+  assert.match(refused.output, /is an sBPF v0 program and Solana only accepts v3/);
+});
+
 test("recording a new development setup makes mainnet-beta refuse it", async () => {
   const manifest = join(work, "after-ceremony.json");
   const first = await deployment(["record-development-keys"], checkout);

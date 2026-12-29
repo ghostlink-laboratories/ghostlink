@@ -6,6 +6,7 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 
 ### Fixed
 
+- The programs can be deployed again. In December 2026 Solana stopped accepting programs in sBPF versions before v3 on every cluster ([SIMD-0500](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0500-disable-deployment-of-sbpf-v0-v1-v2.md)), and 0.2.0 builds v0: its deploy fails with `Detected sbpf_version required by the executable which are not enabled`, after the program bytes were uploaded. The scripts now build v3, and need Agave 4.3 or later and platform tools v1.57. `deploy-programs.sh` refuses an older build before it sends anything. The program source did not change. If a deploy of 0.2.0 failed this way, close its buffer to get the SOL back ([deployments](docs/DEPLOYMENTS.md#4-deploy)).
 - The services answer 400 to a request whose address cannot be read, such as `GET //`. They answered 500 and logged a failure.
 
 ## 0.2.0 — 2026-12-29

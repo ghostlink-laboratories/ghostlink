@@ -61,7 +61,9 @@ Historical record through 2026-10-15. [ADR 0002](0002-open-source-review.md) sup
 10. **Solana platform-tools pinned to v1.52** (`--tools-version`): the
     toolchain bundled with Agave 3.0.15 (rust 1.84) cannot parse current
     crates.io manifests (edition2024). Host toolchain pinned to 1.97.1
-    (litesvm's MSRV).
+    (litesvm's MSRV). Superseded in December 2026: the programs are built
+    as sBPF v3 with platform-tools v1.57, because Solana accepts no other
+    version since SIMD-0500.
 11. **The indexer stores in memory with a JSON snapshot**, not Postgres as
     the plan sketched. The store is rebuildable from chain events by
     design and self-checks that every event chains (index + root). A
