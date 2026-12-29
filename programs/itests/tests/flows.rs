@@ -627,6 +627,28 @@ fn fill_flow_and_refusals() {
     let err = w.ctx.h.send_expect_err(&txi, &[&solver]);
     assert!(err.contains("Custom(6040)") || err.contains("FillAccountMismatch"), "{err}");
     assert_eq!(w.ctx.h.token_balance(&w.pocket_in), Some(25_000_000), "nothing left the pocket");
+
+    // A token for itself, through a second account of the pocket: within the
+    // slippage limit, but a gift and not a trade.
+    let (second, change) = (Pubkey::new_unique(), Pubkey::new_unique());
+    w.ctx.h.svm.set_account(second, token_account(&w.ctx.usdc, &w.ctx.pocket, 0)).unwrap();
+    w.ctx.h.svm.set_account(change, token_account(&w.ctx.usdc, &solver_pk, 25_000_000)).unwrap();
+    let mut same = fixture_intent(&w);
+    same.nonce = 16;
+    same.out_mint = w.ctx.usdc;
+    same.out_min = 24_900_000;
+    let digest16 = intent_hash_of(&w, &same);
+    let saved_out = std::mem::replace(&mut w.pocket_out, second);
+    let txi = vec![
+        session_sig_ix(&w, &digest16),
+        fill_begin_ix(&w, &same, &w.usdc_price.clone(), None),
+        spl_transfer(&change, &second, &solver_pk, 24_900_000),
+        fill_end_ix(&w, &same, &second, Some(&w.usdc_price.clone())),
+    ];
+    let err = w.ctx.h.send_expect_err(&txi, &[&solver]);
+    assert!(err.contains("Custom(6024)") || err.contains("OutMintNotAllowed"), "{err}");
+    assert_eq!(w.ctx.h.token_balance(&w.pocket_in), Some(25_000_000), "nothing left the pocket");
+    w.pocket_out = saved_out;
 }
 
 #[test]

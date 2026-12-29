@@ -16,6 +16,7 @@ What is different on chain:
 - After a revoke the next session may have any length the policy allows. An executed policy change shortens a live session that is longer than the new limit, and sessions must be authorized again.
 - The policy has a new required field, the oldest price a fill may use (10 to 300 seconds). The policy hash changes for every policy.
 - One fill can no longer move the nonce window by more than 1,048,576 values.
+- An intent must buy another token than it spends. `fill_begin` refuses the same mint twice with `OutMintNotAllowed`, and the SDK, the solver and the bot refuse it before that.
 - A sweep no longer fails because one listed account was closed or replaced before it landed, or because the remaining lamports are too few to open an empty home account. It skips every source that is not a token account of the pocket, a mistyped one included, so check afterwards which accounts were swept.
 - A census snapshot of native SOL needs a wallet that the system program owns and that holds no data, and a transaction holds at most eight snapshots.
 - The registry and census trees can only be created by a top-level instruction, and the all-zero value is never accepted as a root.

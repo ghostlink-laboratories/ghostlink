@@ -359,6 +359,9 @@ pub mod ghostlink_pocket {
         if let Some(allowed) = non_empty(&pocket.policy.allowed_out_mints) {
             require!(allowed.contains(&args.out_mint), PocketError::OutMintNotAllowed);
         }
+        // A token exchanged for itself is not a trade: all it can do is give
+        // away what the slippage limit allows.
+        require!(args.out_mint != args.in_mint, PocketError::OutMintNotAllowed);
 
         // Classification is fixed by the owner-bound policy. A provider's
         // quote never becomes an oracle or changes these permissions.

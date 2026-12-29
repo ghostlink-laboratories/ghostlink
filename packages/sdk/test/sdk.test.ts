@@ -226,6 +226,9 @@ describe("intents", () => {
     expect(
       ed25519.verify(signed.signature.signature, signed.hash, session.key32),
     ).toBe(true);
+    // The program refuses a token bought with itself.
+    const params = { nonce: 1n, inMint: label("usdc mint"), inMax: 1n, outMint: label("usdc mint"), outMin: 1n, deadlineSlot: 1n };
+    await expect(signIntent(pocket, session, params)).rejects.toThrow(/another token/);
   });
 });
 

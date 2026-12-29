@@ -102,6 +102,11 @@ describe("validateIntent", () => {
     expect(() => validateIntent(req)).toThrow(/does not verify/);
   });
 
+  it("refuses a token bought with itself", () => {
+    const req = fixtureRequest();
+    expect(() => validateIntent({ ...req, outMint: req.inMint })).toThrow("inMint and outMint must differ");
+  });
+
   it("refuses an over-long address in any field without decoding it", () => {
     // Base58 decoding is quadratic: this is what decoding the same text once costs on this machine.
     const long = "z".repeat(40_000), started = performance.now();

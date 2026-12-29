@@ -108,6 +108,7 @@ describe("durable bot authorization", () => {
     const restoredPath = BotKeyStore.restoreBackup(archive, w.path + "-restored", w.key);
     const restored = w.manager(w.store(restoredPath));
     expect(restored.status(initData(), old.id).state).toBe("cancelled");
+    await expect(restored.signIntent(old.id, USER, { ...w.intent, outMint: w.intent.inMint })).rejects.toThrow(/invalid intent amounts, mints/);
     await expect(restored.signIntent(old.id, USER, w.intent)).rejects.toThrow(/not active/);
     await expect(restored.confirm(initData(), old.id)).rejects.toThrow(/no longer pending/);
     const { consent: fresh } = await restored.create(initData(), { ...w.input, requestKey: "dc".repeat(16), sessionExpirySlot: "1100" });

@@ -41,7 +41,7 @@ export function copyParams(params: BotIntentParams): BotIntentParams {
     outMin: params.outMin, deadlineSlot: params.deadlineSlot };
   if (copy.inMint.length !== 32 || copy.outMint.length !== 32 ||
       [copy.inMax, copy.outMin, copy.deadlineSlot].some(n => typeof n !== "bigint" || n < 0n || n > U64_MAX) ||
-      copy.inMax === 0n || copy.outMin === 0n) throw new Error("invalid intent amounts, mints or deadline");
+      copy.inMax === 0n || copy.outMin === 0n || bytesToHex(copy.inMint) === bytesToHex(copy.outMint)) throw new Error("invalid intent amounts, mints or deadline");
   return copy;
 }
 export function orderFingerprint(consent: BotConsent, params: BotIntentParams, explicitNonce?: bigint): string {

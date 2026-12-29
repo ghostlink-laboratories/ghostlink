@@ -93,6 +93,7 @@ export async function signIntent(
   session: SessionSigner,
   params: IntentParams,
 ): Promise<SignedIntent> {
+  if (bytesToHex(params.inMint) === bytesToHex(params.outMint)) throw new Error("an intent must buy another token than it spends");
   const intent: Intent = {
     pocket: pocket.address.slice(),
     nonce: params.nonce,

@@ -40,6 +40,7 @@ export function validateIntent(req: IntentRequest): ValidatedIntent {
     deadlineSlot: BigInt(req.deadlineSlot),
     policyHash: hexToBytes(req.policyHashHex),
   };
+  if (req.inMint === req.outMint) throw new Error("inMint and outMint must differ");
   const hash = intentHash(intent);
   const signature = hexToBytes(req.signatureHex);
   const sessionKey = hexToBytes(req.sessionKeyHex);
