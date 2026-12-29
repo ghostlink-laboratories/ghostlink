@@ -158,7 +158,7 @@ service_env() {
     relayer) pattern='^(RELAYER_.*|TRUST_PROXY)$' ;;
     solver) pattern='^(SOLVER_.*|JUPITER_.*|PRICE_ACCOUNTS|TRUST_PROXY)$' ;;
     actions) pattern='^(ACTIONS_.*|TRUST_PROXY)$' ;;
-    watcher) pattern='^(WATCHER_.*|NOTIFY_WEBHOOK|LARGE_FILL_USD_E6)$' ;;
+    watcher) pattern='^(WATCHER_.*|NOTIFY_WEBHOOK|NOTIFY_WEBHOOK_SECRET|LARGE_FILL_USD_E6)$' ;;
   esac
   for key in "${!CFG[@]}"; do [[ "$key" =~ $pattern ]] && ENV_ARGS+=("$key=${CFG[$key]}"); done
   ENV_ARGS+=("$(genesis_variable "$svc")=$GENESIS")

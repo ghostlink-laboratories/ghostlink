@@ -82,7 +82,7 @@ before(async () => {
   writeFileSync(join(work, "manifest.json"), '{"cluster":"localnet"}');
   writeFileSync(config, [`GHOSTLINK_DEPLOYMENT=${work}/manifest.json`, `RPC_URL=${rpcUrl}`, `GHOSTLINK_STATE_DIR=${state}`,
     ...SERVICES.map((service, i) => `${service.toUpperCase()}_PORT=${base + i}`), "GHOSTLINK_LOG_MAX_MB=1", "GHOSTLINK_LOG_KEEP=2",
-    "GHOSTLINK_STARTUP_SECONDS=20", "WEBHOOK_SECRET=canary webhook=with 'quotes'", "NOTIFY_WEBHOOK=https://alerts.invalid/canary-notify",
+    "GHOSTLINK_STARTUP_SECONDS=20", "WEBHOOK_SECRET=canary webhook=with 'quotes'", "NOTIFY_WEBHOOK=https://alerts.invalid/canary-notify", `NOTIFY_WEBHOOK_SECRET=canary-signing-${"k".repeat(32)}`,
     "SOLVER_MAX_SPREAD_BPS=0"].join("\n") + "\n");
 });
 
@@ -106,9 +106,10 @@ test("services get their own settings, and no value appears on a command line", 
       assert.equal(env.PARENT_ONLY, undefined);
       assert.equal(env.WEBHOOK_SECRET, service === "indexer" ? "canary webhook=with 'quotes'" : undefined);
       assert.equal(env.NOTIFY_WEBHOOK, service === "watcher" ? "https://alerts.invalid/canary-notify" : undefined);
+      assert.equal(env.NOTIFY_WEBHOOK_SECRET, service === "watcher" ? `canary-signing-${"k".repeat(32)}` : undefined);
       assert.equal(env.SOLVER_MAX_SPREAD_BPS, service === "solver" ? "0" : undefined);
       // PWD, SHLVL and _ come from bash (here, the recording wrappers); nothing else is from the operator's shell.
-      const own = /^(PATH|HOME|GHOSTLINK_DEPLOYMENT|RPC_URL|PORT|OPERATIONS_PORT|POLL_MS|BASE_URL|GHOSTLINK_(RELAYER|SOLVER)_KEYPAIR|WEBHOOK_SECRET|NOTIFY_WEBHOOK|(INDEXER|RELAYER|SOLVER|ACTIONS|WATCHER)_[A-Z_]+|PWD|_|SHLVL)$/;
+      const own = /^(PATH|HOME|GHOSTLINK_DEPLOYMENT|RPC_URL|PORT|OPERATIONS_PORT|POLL_MS|BASE_URL|GHOSTLINK_(RELAYER|SOLVER)_KEYPAIR|WEBHOOK_SECRET|NOTIFY_WEBHOOK(_SECRET)?|(INDEXER|RELAYER|SOLVER|ACTIONS|WATCHER)_[A-Z_]+|PWD|_|SHLVL)$/;
       assert.deepEqual(Object.keys(env).filter(name => !own.test(name)), []);
     }
   }

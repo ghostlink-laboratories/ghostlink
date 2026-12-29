@@ -51,6 +51,7 @@ it("signs webhook payloads with HMAC-SHA256 and a timestamp when a secret is set
     await new WebhookNotifier(receiver.url).notify("unsigned alert", { pocket: "p1" });
     expect(received[0]!.headers["x-ghostlink-timestamp"]).toBeUndefined();
     expect(received[0]!.headers["x-ghostlink-signature"]).toBeUndefined();
+    expect(Object.keys(received[0]!.headers).filter((name) => name.startsWith("x-"))).toEqual([]);
 
     // With a >=32-byte secret, X-GhostLink-Timestamp and X-GhostLink-Signature: v1=<hex> are sent.
     const secret = "s".repeat(32);
@@ -62,7 +63,8 @@ it("signs webhook payloads with HMAC-SHA256 and a timestamp when a secret is set
     const sig = signed.headers["x-ghostlink-signature"];
     expect(ts).toBe("1700000123");
     expect(sig).toMatch(/^v1=[0-9a-f]{64}$/);
-    expect(signed.headers["x-ghostlink-delivery"]).toBe("evt-123");
+    // The ID a receiver tells repeats by is inside what is signed.
+    expect(JSON.parse(signed.rawBody)).toMatchObject({ eventId: "evt-123" });
 
     const expected = Buffer.from(createHmac("sha256", secret).update(`${ts}.${signed.rawBody}`).digest("hex"), "utf8");
     const actual = Buffer.from(String(sig).slice(3), "utf8");
@@ -111,8 +113,6 @@ it("keeps the same delivery ID across retries while signing each attempt", async
     const first = attempts[0]!, second = attempts[1]!;
     expect(typeof first.parsed.eventId).toBe("string");
     expect(second.parsed.eventId).toBe(first.parsed.eventId);
-    expect(first.headers["x-ghostlink-delivery"]).toBe(first.parsed.eventId);
-    expect(second.headers["x-ghostlink-delivery"]).toBe(first.parsed.eventId);
     expect(first.rawBody).toBe(second.rawBody);
 
     for (const attempt of attempts) {

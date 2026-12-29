@@ -79,6 +79,7 @@ Also fixed with it:
 - The solver settles and removes finished journal records after 24 hours, once they can no longer lead to a trade.
 - The receipt reason `expired_without_landing`, the error code `duplicate_request` and the reconcile outcome `verified-expired` on the relayer.
 - **The watcher warns when a session is opened** on a pocket, so that an owner sees one they did not open.
+- **Signed watcher alerts.** With `NOTIFY_WEBHOOK_SECRET` the watcher signs every alert with HMAC-SHA256 and a timestamp, so the receiver can tell it is real ([watcher](docs/WATCHER-OPERATIONS.md)). By @moaedsamer.
 - `INDEXER_LOG_OVERRIDES_PATH` and `WATCHER_LOG_OVERRIDES_PATH` take a file with the complete logs of transactions that no provider returns whole ([indexer](docs/INDEXER-OPERATIONS.md#unreadable-transactions), [watcher](docs/WATCHER-OPERATIONS.md#unreadable-transactions)).
 - `INDEXER_MAX_SNAPSHOT_AGE_MS`, `INDEXER_FETCH_CONCURRENCY` and `WATCHER_FETCH_CONCURRENCY`.
 - `WATCHER_PACE_MS`: the watcher now leaves 120 ms between reads by default, like the indexer.

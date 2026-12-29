@@ -106,9 +106,6 @@ export class WebhookNotifier implements Notifier {
   async notify(subject: string, body: Record<string, unknown>): Promise<void> {
     const payload = JSON.stringify({ ...body, subject });
     const headers: Record<string, string> = { "content-type": "application/json" };
-    if (typeof body.eventId === "string" && body.eventId.length > 0) {
-      headers["X-GhostLink-Delivery"] = body.eventId;
-    }
     if (this.secret) {
       const timestamp = String(this.now());
       headers["X-GhostLink-Timestamp"] = timestamp;
@@ -557,6 +554,7 @@ async function main() {
       state = openState("WATCHER_STATE_PATH", statePath,
         "check WATCHER_STATE_KEY_PATH, WATCHER_STATE_ID, NOTIFY_WEBHOOK, LARGE_FILL_USD_E6, WATCHER_GENESIS_HASH and GHOSTLINK_DEPLOYMENT against its deployment.json",
         () => WatcherState.openExisting(statePath, key, { genesisHash, pocketProgram: POCKET.toBase58(), payer: cranker?.publicKey.toBase58() ?? null,
+          // Without the signing secret: it can change without a new state.
           receiver: createHash("sha256").update(env.NOTIFY_WEBHOOK ?? "console").digest("hex"), threshold: threshold.toString() }, stateId));
     } finally { key.fill(0); }
     const watcher = new Watcher(rpc.connection, notifier, threshold, cranker, state, journal, {

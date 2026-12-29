@@ -10,7 +10,7 @@ The watcher reads confirmed Pocket events, forwards notifications about opened s
 - `WATCHER_STATE_ID`: required independently retained 64-character lowercase hex observation-state instance ID. Startup must match it before acquiring the worker lease.
 - `RPC_ENDPOINTS_PATH` or `RPC_URL`: approved providers, as described in [RPC operations](RPC-OPERATIONS.md).
 - `NOTIFY_WEBHOOK`: optional HTTPS receiver. Only local fixtures may use loopback HTTP. Without it, events are printed to the process console; that does not deliver them to an owner.
-- `NOTIFY_WEBHOOK_SECRET`: optional shared HMAC-SHA256 signing secret for `NOTIFY_WEBHOOK` (at least 32 bytes; shorter values are refused at startup and never logged). When set, each POST includes `X-GhostLink-Timestamp` and `X-GhostLink-Signature: v1=<hex>`.
+- `NOTIFY_WEBHOOK_SECRET`: optional shared HMAC-SHA256 signing secret for `NOTIFY_WEBHOOK` (at least 32 bytes, for example from `openssl rand -hex 32`; a shorter one is refused at startup and never logged). When set, each POST includes `X-GhostLink-Timestamp` and `X-GhostLink-Signature: v1=<hex>`. It is not part of the state's scope, so you can change it with a restart.
 - `GHOSTLINK_WATCHER_KEYPAIR`: optional fee-payer file outside the repository. Omitting it disables execution of pending changes.
 - `WATCHER_JOURNAL_PATH` and `WATCHER_JOURNAL_KEY_PATH`: required when a payer is configured. The first is a persistent SQLite path, the second a private file of 32 raw random encryption-key bytes. Keep both outside the repository, preserve the database and its WAL, and use the same database for every funded worker with this payer.
 - `WATCHER_JOURNAL_ID`: independently retained crank-journal instance ID, required in funded mode. It is separate from the observation-state ID and both encryption keys.
@@ -80,9 +80,8 @@ When `NOTIFY_WEBHOOK_SECRET` is set (at least 32 random bytes), the watcher sign
 
 - `X-GhostLink-Timestamp`: unix seconds when the request was signed.
 - `X-GhostLink-Signature`: `v1=<hex>` lowercase hex digest.
-- `X-GhostLink-Delivery`: the alert's stable `eventId` (matching `body.eventId` across retries, for deduplication).
 
-Receivers should verify the signature over the raw request body using constant-time comparison and reject timestamps outside a short window (for example, 5 minutes) to prevent replay:
+A receiver checks the signature over the raw body, before parsing it, compares in constant time and refuses timestamps outside a short window, such as five minutes. Inside that window the same request can still arrive twice, and a retry is signed again with a new time. So remember each `eventId` from the verified body and ignore the ones you have seen. It stays the same across retries.
 
 ```js
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -100,6 +99,8 @@ function verifyWatcherWebhook(rawBody, headers, secret, maxAgeSecs = 300) {
   return expected.length === received.length && timingSafeEqual(expected, received);
 }
 ```
+
+To change the secret without losing an alert, let the receiver accept the old and the new one, restart the watcher with the new one, and then remove the old one.
 
 The watcher stages at most 1,000,000 transactions at a time. A scan with more is processed in parts, the oldest first. The list arrives newest first, so the watcher sets the newer part aside, goes on to the older ones, processes them, and then lists the newer part again. Until the last part is done, `catchingUp` stays true and `pendingTransactions` counts only the part being read. A derived pending snapshot holds at most 100,000 proposals and each encrypted state record is capped at 16 MiB. State saved by an earlier version is converted when it is opened. It has no record of what was processed, so the search for late transactions starts with those of the next scan. Transactions are limited to 2048 log lines, 64 KiB of logs and 256 decoded events/alerts. Capacity exhaustion refuses progress without discarding history. Pending snapshots are still materialized/serialized; crank-journal inventory, storage scaling, actual throughput and retention need pilot load/soak validation.
 
