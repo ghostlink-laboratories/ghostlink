@@ -18,8 +18,9 @@
 # manifest in GHOSTLINK_DEPLOYMENT, a localnet manifest) and
 # `pnpm install --frozen-lockfile && pnpm -r build`. Ports: the validator RPC
 # GHOSTLINK_TEST_RPC_PORT (default 18899, plus the next two) and the services
-# from GHOSTLINK_TEST_PORT_BASE (default 28787, plus the next four, and each
-# plus 10000 for the operator ports).
+# from GHOSTLINK_TEST_PORT_BASE (default 21787, plus the next four, and each
+# plus 10000 for the operator ports). Stay below 22768: from port 32768 on,
+# Linux may already use a port for an outgoing connection.
 set -euo pipefail
 WORK="$(realpath -m "${1:-$HOME/.ghostlink-selfhost-proof}")"
 if [ -n "${GHOSTLINK_DEPLOYMENT:-}" ]; then GHOSTLINK_DEPLOYMENT="$(realpath "$GHOSTLINK_DEPLOYMENT")"; fi
@@ -29,7 +30,7 @@ case "$WORK/" in "$(pwd)/"*) echo "the work directory must be outside this check
 
 PORT="${GHOSTLINK_TEST_RPC_PORT:-18899}"
 URL="http://127.0.0.1:$PORT"
-BASE="${GHOSTLINK_TEST_PORT_BASE:-28787}"
+BASE="${GHOSTLINK_TEST_PORT_BASE:-21787}"
 CONFIG="$WORK/selfhost.env"
 mkdir -p "$WORK"
 chmod 700 "$WORK"

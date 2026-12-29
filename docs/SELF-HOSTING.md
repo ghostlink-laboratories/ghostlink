@@ -130,7 +130,7 @@ bash scripts/selfhost-proof.sh            # work directory ~/.ghostlink-selfhost
 bash scripts/selfhost-proof.sh            # again: restarts the validator and reuses the state
 ```
 
-It starts a validator (RPC port 18899, services from 28787, so it does not disturb a stack on the default ports), writes a configuration, runs `selfhost.sh start`, funds the payers, waits for readiness and then, through the services' public HTTP APIs only: registers a fresh wallet through the relayer, takes a census snapshot through the relayer and checks that the fee vault gained exactly the snapshot fee, and waits until the indexer serves the binding and the snapshot. It shows the fee with the fee tool and stops everything. Delete the work directory for a clean start.
+It starts a validator (RPC port 18899, services from 21787, so it does not disturb a stack on the default ports), writes a configuration, runs `selfhost.sh start`, funds the payers, waits for readiness and then, through the services' public HTTP APIs only: registers a fresh wallet through the relayer, takes a census snapshot through the relayer and checks that the fee vault gained exactly the snapshot fee, and waits until the indexer serves the binding and the snapshot. It shows the fee with the fee tool and stops everything. Delete the work directory for a clean start.
 
 Against your own deployment, check by hand: `status` shows every service ready, `curl http://<host>:8787/health` shows the indexer following your programs, and `node scripts/deployment.mjs fee show <manifest> --url <rpc>` reads your census. The full user journey (prove, verify, open, fund, fill, sweep) is exercised on a local validator by `bash scripts/localnet-e2e.sh` ([setup](SETUP.md)), with the services in-process.
 
