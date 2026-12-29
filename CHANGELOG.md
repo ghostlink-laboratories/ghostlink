@@ -141,6 +141,8 @@ Also changed:
 
 ### Fixed
 
+- **The SDK asked a relayer for a transaction's status so often that it was refused.** It could send about 240 requests in a minute of waiting, while the reference relayer allows 30 per address, so a transaction that took longer than about 8 seconds could be reported as unconfirmed although it had landed. The checks now slow down by themselves. A `pollMs` you set is used as it is.
+- `localWitness` hashes each tree node once instead of 26 times per leaf, so a private lookup in a large tree is about 25 times faster.
 - The local stack that `GHOSTLINK_KEEP_RUNNING=1` leaves running stopped following the chain after a minute, because the local validator kept too little history. It now keeps about three hours.
 - The relayer could save and charge a transaction without sending it when the confirmed chain lagged behind the processed one, which is normal on a public cluster.
 - A relayed transaction that was finalized as failed stayed charged for rent it never paid. Only its network fee stays charged now.

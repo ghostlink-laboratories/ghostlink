@@ -135,9 +135,18 @@ export interface SettleOptions {
    * Default 60 000. Zero submits once and never polls.
    */
   timeoutMs?: number;
-  /** Delay between status checks; default 500 ms. */
+  /**
+   * A fixed delay between status checks, in milliseconds. By default the
+   * first check comes after 500 ms and later ones up to 6 seconds apart, so
+   * that a minute of waiting stays below the 30 requests a minute that the
+   * reference relayer allows one address. One check can take two requests:
+   * keep that in mind when you set this.
+   */
   pollMs?: number;
 }
+
+/** The first default delay between status checks, how it grows, and its limit. */
+const FIRST_POLL_MS = 500, POLL_GROWTH = 1.6, LONGEST_POLL_MS = 6_000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -198,7 +207,8 @@ export class RelayerClient {
    * with the same operation after a crash or a lost reply.
    */
   async settle(operation: PreparedRelayerOperation, options: SettleOptions = {}): Promise<RelayerReceipt> {
-    const timeoutMs = options.timeoutMs ?? 60_000, pollMs = options.pollMs ?? 500;
+    const timeoutMs = options.timeoutMs ?? 60_000;
+    let pollMs = options.pollMs ?? FIRST_POLL_MS;
     if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || !Number.isFinite(pollMs) || pollMs < 0) throw new Error("invalid settle timing");
     const deadline = Date.now() + timeoutMs;
     const saved = JSON.parse(JSON.stringify(operation)) as PreparedRelayerOperation;
@@ -209,6 +219,7 @@ export class RelayerClient {
       if (neverLanded(receipt)) throw new RelayerOperationExpiredError(saved, receipt, false);
       if (Date.now() >= deadline) throw new RelayerOperationPendingError(saved, receipt, failure);
       await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+      if (options.pollMs === undefined) pollMs = Math.min(pollMs * POLL_GROWTH, LONGEST_POLL_MS);
       try {
         receipt = await this.status(saved.requestIdHex);
         failure = undefined;

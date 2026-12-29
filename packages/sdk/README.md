@@ -438,7 +438,7 @@ const proposeTransactionInstructions = toWeb3(client.ownerActionInstructions(tig
 
 ## Relayer calls
 
-`register`, `snapshot`, `openSession` and `submitOwnerAction` submit through the relayer and settle: they reconcile a pending operation, resubmitting only the same request, until it is confirmed, it fails, it is proved never to have landed, or `timeoutMs` passes (default 60 000; `0` submits once). Each takes `{ save, requestIdHex, timeoutMs, pollMs }`. `save(operation)` is called before anything is sent: persist the operation (encrypted) so that after a crash you finish it instead of sending another:
+`register`, `snapshot`, `openSession` and `submitOwnerAction` submit through the relayer and settle: they reconcile a pending operation, resubmitting only the same request, until it is confirmed, it fails, it is proved never to have landed, or `timeoutMs` passes (default 60 000; `0` submits once). Each takes `{ save, requestIdHex, timeoutMs, pollMs }`. Leave `pollMs` out unless you need a fixed delay: by default status checks start quickly and slow down, so that a minute of waiting stays below the reference relayer's limit of 30 requests a minute per address. `save(operation)` is called before anything is sent: persist the operation (encrypted) so that after a crash you finish it instead of sending another:
 
 ```ts
 import { RelayerClient, RelayerOperationPendingError, type PreparedRelayerOperation } from "@ghostlink/sdk";

@@ -98,6 +98,28 @@ describe("relayer errors and settlement", () => {
     await expect(client.settle(operation())).rejects.toBeInstanceOf(RelayerRequestError);
   });
 
+  it("waits a whole minute by default without using up a relayer's 30 requests a minute", async () => {
+    vi.useFakeTimers();
+    try {
+      // The worst case: every check is followed by a repeat of the request.
+      const sentAt: number[] = [], start = Date.now(), slow = Response.json.bind(Response, { requestIdHex: id, state: "pending", signature: "1".repeat(64) }, { status: 202 });
+      const send = vi.fn(async () => { sentAt.push(Date.now() - start); return slow(); });
+      const waiting = new RelayerClient("https://relayer.test", send).settle(operation()).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await waiting).toBeInstanceOf(RelayerOperationPendingError);
+      expect(sentAt.length).toBeLessThan(30);
+      const checks = [...new Set(sentAt)];
+      expect(checks.slice(0, 3)).toEqual([0, 500, 1_300]); // quick while most operations confirm
+      expect(Math.max(...checks.slice(1).map((at, i) => at - checks[i]!))).toBeLessThanOrEqual(6_000);
+      // A delay the caller chose stays as it is.
+      send.mockClear(); sentAt.length = 0;
+      const chosen = new RelayerClient("https://relayer.test", send).settle(operation(), { timeoutMs: 1_000, pollMs: 100 }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await chosen).toBeInstanceOf(RelayerOperationPendingError);
+      expect(new Set(sentAt).size).toBe(11);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("keeps a sent operation when status checks fail, whatever the failure", async () => {
     const pendingReceipt = { requestIdHex: id, state: "pending", signature: "1".repeat(64) };
     const failures: (() => Response)[] = [
