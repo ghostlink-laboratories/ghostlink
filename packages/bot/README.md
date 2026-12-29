@@ -20,10 +20,10 @@ Copy the `common`, `sdk`, `service-kit` and `bot` archives and `SHA256SUMS` from
 {
   "pnpm": {
     "overrides": {
-      "@ghostlink/common": "file:./ghostlink-common-0.1.0.tgz",
-      "@ghostlink/sdk": "file:./ghostlink-sdk-0.1.0.tgz",
-      "@ghostlink/service-kit": "file:./ghostlink-service-kit-0.1.0.tgz",
-      "@ghostlink/bot": "file:./ghostlink-bot-0.1.0.tgz",
+      "@ghostlink/common": "file:./ghostlink-common-0.2.0.tgz",
+      "@ghostlink/sdk": "file:./ghostlink-sdk-0.2.0.tgz",
+      "@ghostlink/service-kit": "file:./ghostlink-service-kit-0.2.0.tgz",
+      "@ghostlink/bot": "file:./ghostlink-bot-0.2.0.tgz",
       "@solana/web3.js>jayson": "5.0.0"
     }
   }
@@ -31,7 +31,7 @@ Copy the `common`, `sdk`, `service-kit` and `bot` archives and `SHA256SUMS` from
 ```
 
 ```sh
-pnpm add ./ghostlink-common-0.1.0.tgz ./ghostlink-sdk-0.1.0.tgz ./ghostlink-service-kit-0.1.0.tgz ./ghostlink-bot-0.1.0.tgz
+pnpm add ./ghostlink-common-0.2.0.tgz ./ghostlink-sdk-0.2.0.tgz ./ghostlink-service-kit-0.2.0.tgz ./ghostlink-bot-0.2.0.tgz
 ```
 
 The install check uses a temporary project outside the workspace and exercises imports, declarations and encrypted storage. It does not publish packages or send a transaction.

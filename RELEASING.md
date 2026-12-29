@@ -87,7 +87,7 @@ npm view @solana/web3.js@1 version dependencies.jayson
 
 ## GitHub release and proving files
 
-Each tagged release carries the package archives (`pnpm pack:bot` writes them and `SHA256SUMS` to `artifacts/sdk/`) and the development proving files that match the committed verifying keys: `login.wasm`, `login_dev.zkey`, `owner.wasm` and `owner_dev.zkey`. `circuits/keys/proving-artifacts.json` pins their release, sizes and SHA-256 digests, and `node scripts/proving-artifacts.mjs fetch` downloads and checks them.
+Each tagged release carries the package archives (`pnpm pack:bot` writes them and `SHA256SUMS` to `artifacts/sdk/`). A release that changes the verifying keys also carries the development proving files that match them: `login.wasm`, `login_dev.zkey`, `owner.wasm` and `owner_dev.zkey`. Other releases keep using the files of the release the pins name. `circuits/keys/proving-artifacts.json` pins their release, sizes and SHA-256 digests, and `node scripts/proving-artifacts.mjs fetch` downloads and checks them.
 
 When the verifying keys change (a new development setup or a ceremony), the proving files change with them. In the same pull request, update the pins to the new files and the release that will carry them, then attach the files to that release:
 

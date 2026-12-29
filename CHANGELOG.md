@@ -4,6 +4,10 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 
 ## Unreleased
 
+## 0.2.0 — 2026-12-29
+
+The second tagged release. A full review of the repository found flaws in the programs, the services and the SDK; this release fixes them, and it needs new program IDs. New is that a site can ask for a spending pocket in the sign-in window. Still experimental: development proving keys, no external audit, not for real funds, and not on npm yet.
+
 ### Protocol change: the `PocketV4` account
 
 This changes the programs, the pocket account and the shared encodings together ([ADR 0009](docs/adr/0009-cluster-time-and-owner-actions.md)). **It needs new program IDs.** An upgrade in place would lock existing pockets, and `PocketV3` and older pockets are not migrated: their owners sweep them home with the programs and the SDK version that made them. There is no official deployment of it, and it is not independently audited.

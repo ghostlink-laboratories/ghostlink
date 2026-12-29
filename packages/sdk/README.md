@@ -19,7 +19,7 @@ The archives and SHA-256 checksums are written to `artifacts/sdk/`. Copy the `@g
 For npm, install the archives you need together:
 
 ```sh
-npm install ./ghostlink-common-0.1.0.tgz ./ghostlink-sdk-0.1.0.tgz
+npm install ./ghostlink-common-0.2.0.tgz ./ghostlink-sdk-0.2.0.tgz
 ```
 
 For pnpm, set the unpublished dependency's local resolution in the bot project's `package.json`, then install the archives:
@@ -27,13 +27,13 @@ For pnpm, set the unpublished dependency's local resolution in the bot project's
 ```json
 {
   "pnpm": {
-    "overrides": { "@ghostlink/common": "file:./ghostlink-common-0.1.0.tgz" }
+    "overrides": { "@ghostlink/common": "file:./ghostlink-common-0.2.0.tgz" }
   }
 }
 ```
 
 ```sh
-pnpm add ./ghostlink-common-0.1.0.tgz ./ghostlink-sdk-0.1.0.tgz
+pnpm add ./ghostlink-common-0.2.0.tgz ./ghostlink-sdk-0.2.0.tgz
 ```
 
 ES modules use `import`. CommonJS applications can use `await import('@ghostlink/sdk')` inside an async function. TypeScript declarations are included. The package check installs into a separate temporary project, checks imports/types, verifies a real intent signature and compiles every TypeScript example in this README; it does not send a transaction.

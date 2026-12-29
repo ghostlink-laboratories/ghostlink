@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/service-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared plumbing for the GhostLink services: anchor instruction encoding, event decoding, precompile builders and a tiny HTTP router. Byte layouts mirror the ones the program integration tests prove on-chain.",
   "license": "Apache-2.0",
   "repository": {
