@@ -467,10 +467,10 @@ export class GhostLink {
    * minutes. For showing times, and for turning a duration into slots
    * (`durationToSlots(ms, await client.slotLengthMs())`). Without a chain
    * reader that can measure it, or on a validator too young to have samples,
-   * this is `SLOT_MS_ESTIMATE`.
+   * this is `unmeasured`, by default `SLOT_MS_ESTIMATE`.
    */
-  async slotLengthMs(): Promise<number> {
-    if (!this.config.chain?.getRecentPerformanceSamples) return SLOT_MS_ESTIMATE;
+  async slotLengthMs(unmeasured: number = SLOT_MS_ESTIMATE): Promise<number> {
+    if (!this.config.chain?.getRecentPerformanceSamples) return unmeasured;
     const samples = await (await this.#chain()).getRecentPerformanceSamples!(5);
     let slots = 0, seconds = 0;
     for (const s of Array.isArray(samples) ? samples : []) {
@@ -478,7 +478,7 @@ export class GhostLink {
       slots += s.numSlots;
       seconds += s.samplePeriodSecs;
     }
-    return slots > 0 ? seconds * 1_000 / slots : SLOT_MS_ESTIMATE;
+    return slots > 0 ? seconds * 1_000 / slots : unmeasured;
   }
 
   /** With a chain reader: refuses a root the program does not hold. */

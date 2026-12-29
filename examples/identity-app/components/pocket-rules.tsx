@@ -50,10 +50,10 @@ export function PocketRules({ policy, sessionSlots, facts, tokens, onRecord }: P
           <li>Spend at most <strong>{dollars(day)}</strong> in any 24 hours{trade < day
             ? <>, and at most <strong>{dollars(trade)}</strong> in one trade.</> : <>. One trade may use all of it.</>}</li>
           {buys.length > 0 && <li>Buy only <Tokens list={buys} />{unpriced ? ", and the tokens without a price described below" : ""}.</li>}
-          {buys.length > 0 && (
-            <li>Accept a price up to <strong>{percent(policy.maxSlippageBps)}</strong> worse than the reported one, in every trade.
-              {policy.maxSlippageBps >= 1_000 && " That is a lot: a few trades like that could cost most of the money."}</li>
-          )}
+          {/* Every limit that is signed is on the screen, whatever the rules allow. */}
+          {unpriced && facts.priced.length === 1 && <li>Trade <Tokens list={facts.priced} /> only for the tokens without a price described below, and back.</li>}
+          <li>Accept a price up to <strong>{percent(policy.maxSlippageBps)}</strong> worse than the reported one, in every trade{unpriced ? " between tokens that have one" : ""}.
+            {policy.maxSlippageBps >= 1_000 && " That is a lot: a few trades like that could cost most of the money."}</li>
           <li>Use a reported price that is up to {policy.maxPriceAgeSecs} seconds old.</li>
           <li>Trade for <strong>{lasts}</strong> without asking you again. After that it must ask you
             again{longest === lasts ? "." : <>, and no approval of this pocket can last longer than {longest}.</>}</li>

@@ -36,8 +36,14 @@ describe("what the user is told before approving", () => {
     expect(slotsToText(9_000n)).toBe("about 30 minutes");
     expect(slotsToText(9_000n, 400)).toBe("about 60 minutes");
     expect(slotsToText(216_000n)).toBe("about 12 hours");
+    // Never shorter than it is: 2 h 29 min, 14.4 h, and a little over an hour and a half.
+    expect(slotsToText(44_700n)).toBe("about 2 hours 30 minutes");
+    expect(slotsToText(216_000n, 240)).toBe("about 15 hours");
+    expect(slotsToText(27_010n)).toBe("about 1 hour 40 minutes");
+    expect(slotsToText(36_000n)).toBe("about 2 hours");
+    expect(slotsToText(179_990n)).toBe("about 10 hours");
     expect(slotsToText(100n)).toBe("about a minute");
-    expect(text({ claim: undefined, sessionSlots: 9_000n, facts: { decimals: null, slotMs: 216 } })).toContain("A sign-in that lasts about 32 minutes.");
+    expect(text({ claim: undefined, sessionSlots: 9_000n, facts: { decimals: null, slotMs: 216 } })).toContain("A sign-in that lasts about 33 minutes.");
   });
 
   it("takes decimals only from an account a token program owns", async () => {

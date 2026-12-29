@@ -53,6 +53,7 @@ describe("a request for a new pocket", () => {
     expect(find(t.show(), (p) => p.id === "home")!.props).toMatchObject({ value: "", "aria-describedby": "home-help home-status" });
     expect(t.approve().props["aria-disabled"]).toBe(true);
     expect(flat(t.show())).toContain("Enter a home address first.");
+    expect(flat(t.show())).toContain("You cannot take the approval back until the site has opened the pocket.");
     t.approve().props.onClick!();
     await long();
     expect(t.w.proofs).toBe(0);
@@ -156,7 +157,7 @@ describe("a request from a site that has a pocket", () => {
     const w = await world();
     w.chain.state = record({ maxSessionExpirySlot: NOW + 100_000n });
     const t = await open({ w });
-    expect(flat(t.show())).toContain("You approved this site before, and that approval still lasts about 6 hours");
+    expect(flat(t.show())).toContain("You approved this site before, and that approval still lasts about 5 hours 40 minutes");
     expect(t.sent()).toEqual([]);
     const after = flat(await t.press("Give up"));
     expect(after).toContain("was told that the approval was not completed. It was not told why");

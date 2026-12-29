@@ -141,6 +141,8 @@ export async function openBudget(context: BudgetContext, body: unknown): Promise
       await new RelayerClient(budget.relayer).settle(prepareRelayerOperation(error.operation.route, error.operation.request), { timeoutMs: OPEN_TIMEOUT_MS });
     }
   } catch (error) {
+    // An earlier try of this opening may still land.
+    if (error instanceof RelayerRequestError && error.code === "duplicate_request") return refuse(503, "not_confirmed");
     if (error instanceof RelayerRequestError) return refuse(error.status === 429 || error.status === 503 ? 503 : 502, "relayer_refused");
     if (error instanceof RelayerOperationFailedError) return refuse(502, "not_opened");
     return refuse(503, "not_confirmed");

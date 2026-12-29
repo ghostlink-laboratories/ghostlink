@@ -191,7 +191,7 @@ const client = await GhostLink.init({
 
 **Time limits.** Every request gives up after a while. Reads get 10 seconds per answer and are repeated after a 429 or 503 for up to 10 seconds, with growing random pauses: an indexer answers 503 while it checks its history, which is routine. Change that with `requests: { timeoutMs, retryForMs, retryDelayMs }`.
 
-**Slots and time.** Solana promises no slot length, and it changes. Never convert with a constant of your own: `await client.slotLengthMs()` measures the cluster from its recent performance samples (without them it returns a cautious 200 ms), and `durationToSlots(ms, slotMs)` and `slotsToDuration(slots, slotMs)` in `@ghostlink/common` convert.
+**Slots and time.** Solana promises no slot length, and it changes. Never convert with a constant of your own: `await client.slotLengthMs()` measures the cluster from its recent performance samples. Without them it returns 200 ms, which is cautious for a deadline; to tell a person how long something lasts, pass the longest a slot can take instead: `slotLengthMs(400)`. `durationToSlots(ms, slotMs)` and `slotsToDuration(slots, slotMs)` in `@ghostlink/common` convert.
 
 ### 2. Derive the identity and register once
 

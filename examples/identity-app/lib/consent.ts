@@ -3,20 +3,25 @@ import { SOL_DECIMALS, SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, SLOT_MS_ESTI
 import type { ChainReader, GhostLink } from "@ghostlink/sdk";
 import { NATIVE_MINT } from "./approve";
 
-/** A slot count the way a person reads it. */
+/** The longest a slot takes by design. Where a time must not look shorter than it is, use this while the real length is unknown. */
+export const LONGEST_SLOT_MS = 400;
+
+/** A slot count the way a person reads it. It rounds up: a permission must not look shorter than it is. */
 export function slotsToText(slots: bigint, slotMs: number = SLOT_MS_ESTIMATE): string {
-  const minutes = slotsToDuration(slots, slotMs) / 60_000;
-  if (minutes < 1.5) return "about a minute";
-  if (minutes < 90) return `about ${Math.round(minutes)} minutes`;
-  return `about ${Math.round(minutes / 60)} hours`;
+  const exact = slotsToDuration(slots, slotMs) / 60_000, up = (step: number) => Math.ceil(exact / step - 1e-9) * step;
+  if (up(1) < 2) return "about a minute";
+  if (up(1) < 90) return `about ${up(1)} minutes`;
+  if (up(10) >= 600) return `about ${up(60) / 60} hours`;
+  const hours = Math.floor(up(10) / 60), minutes = up(10) % 60;
+  return `about ${hours} ${hours === 1 ? "hour" : "hours"}${minutes ? ` ${minutes} minutes` : ""}`;
 }
 
-/** The mint's decimals from its account on chain; null when there is no such mint. */
-export async function readDecimals(chain: ChainReader, mint: Uint8Array): Promise<number | null> {
+/** The mint's decimals from its account on chain; null when there is no such mint, or it belongs to another token program than `programs`. */
+export async function readDecimals(chain: ChainReader, mint: Uint8Array, programs = [SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]): Promise<number | null> {
   if (toBase58(mint) === NATIVE_MINT) return SOL_DECIMALS;
   const account = await chain.getAccount(mint);
   // Any program can write bytes that look like a mint.
-  if (!account || ![SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID].includes(toBase58(account.owner))) return null;
+  if (!account || !programs.includes(toBase58(account.owner))) return null;
   return mintDecimals(account.data);
 }
 

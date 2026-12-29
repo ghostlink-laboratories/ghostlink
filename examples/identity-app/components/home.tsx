@@ -201,7 +201,7 @@ export function Pockets() {
               <dt>Session</dt><dd>{session}</dd>
               <dt>Daily limit</dt><dd>{(Number(view.state.policy.dailyCapUsdE6) / 1e6).toFixed(2)} USD</dd>
               <dt>Pending change</dt><dd>{view.state.pending ? pendingText(view.state.pending) : "none"}</dd>
-            </> : <><dt>State</dt><dd>No pocket exists for this site.</dd></>}
+            </> : <><dt>State</dt><dd>No pocket exists for this site. If you approved one, the site can still open it until that approval ends.</dd></>}
           </dl>
           {view.state && (
             config.owner ? (

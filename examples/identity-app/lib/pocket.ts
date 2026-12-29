@@ -7,10 +7,10 @@
  * signals, the expiry, the home address and the rules. The identity, the
  * wallet address and the witness stay here.
  */
-import { bytesToHex, policyCanTrade, policyHash, toBase58, type Policy } from "@ghostlink/common";
+import { SPL_TOKEN_PROGRAM_ID, bytesToHex, policyCanTrade, policyHash, toBase58, type Policy } from "@ghostlink/common";
 import type { DerivedIdentity, GhostLink, HandoffFailureCode, HandoffPocketRequest, PocketState } from "@ghostlink/sdk";
 import { explainFailure, type ApproveParams, type Failure } from "./approve";
-import { readDecimals, slotsToText } from "./consent";
+import { LONGEST_SLOT_MS, readDecimals, slotsToText } from "./consent";
 import { checkHome } from "./home";
 import { lookupPocket, type PocketView } from "./owner";
 import { knownToken, mispricedToken, type KnownToken } from "./tokens";
@@ -62,11 +62,12 @@ export async function pocketFacts(client: Pick<GhostLink, "config" | "slotLength
   whenWrong: HandoffFailureCode = "request_refused"): Promise<PocketFacts> {
   const chain = client.config.chain;
   if (!chain) throw new PocketStop("This app has no connection to the chain, so it cannot check a pocket.", "unavailable");
-  const [slotMs, ...decimals] = await Promise.all([client.slotLengthMs(), ...policy.oracleFeeds.map((feed) => readDecimals(chain, feed.mint))]);
+  const [slotMs, ...decimals] = await Promise.all([client.slotLengthMs(LONGEST_SLOT_MS),
+    ...policy.oracleFeeds.map((feed) => readDecimals(chain, feed.mint, [SPL_TOKEN_PROGRAM_ID]))]); // a pocket can hold no Token-2022
   const priced = policy.oracleFeeds.map((feed, i) => {
     const mint = toBase58(feed.mint);
     if (decimals[i] !== feed.decimals) {
-      throw new PocketStop(decimals[i] === null ? `The rules name a token that does not exist on this chain: ${mint}.`
+      throw new PocketStop(decimals[i] === null ? `The rules name a token that does not exist on this chain, or that no pocket can hold: ${mint}.`
         : `The rules count the units of token ${mint} wrongly, so the limits in dollars would be wrong.`, whenWrong);
     }
     return { mint, symbol: knownToken(feed.mint, known)?.symbol ?? null };

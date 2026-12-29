@@ -224,7 +224,8 @@ export function PocketHandoff({ request }: { request: HandoffPocketRequest }) {
       )}
       {shown && (
         <p style={s.muted}>If you approve, the site receives your ID there, the address of the pocket, your home address and these rules. It
-          does not receive your wallet address{state ? "" : ", unless you enter it as your home address"}. The pocket&apos;s record is public.</p>
+          does not receive your wallet address{state ? "" : ", unless you enter it as your home address"}. The pocket&apos;s record is public.{!state &&
+          " You cannot take the approval back until the site has opened the pocket. After that you can end it on this app's home page. If you approve twice, the site can use either one."}</p>
       )}
 
       {phase.kind === "failed" && (

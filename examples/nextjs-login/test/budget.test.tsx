@@ -295,6 +295,9 @@ describe("opening", () => {
     rpcUp = true;
     answer = () => Response.json({ error: "not a partner" }, { status: 403 });
     expect(await code(await post(openRoute, cookie, approval()))).toEqual({ status: 502, code: "relayer_refused" });
+    // An earlier try is still on its way, so nobody can say yet that nothing happened.
+    answer = () => Response.json({ error: "an equivalent request is still in progress; retry it under its original request ID, or this one later", code: "duplicate_request" }, { status: 409 });
+    expect(await code(await post(openRoute, cookie, approval()))).toEqual({ status: 503, code: "not_confirmed" });
     answer = (request) => receipt(request, { state: "failed" });
     expect(await code(await post(openRoute, cookie, approval()))).toEqual({ status: 502, code: "not_opened" });
     // "Confirmed" with nothing on chain is not a budget.

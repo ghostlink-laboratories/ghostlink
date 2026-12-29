@@ -75,7 +75,7 @@ describe("a site that has a pocket already", () => {
   it("is not told that its request failed because of what is on record", async () => {
     const w = await world(), site = await asked();
     const unusable: [Partial<PocketState>, RegExp][] = [
-      [{ maxSessionExpirySlot: NOW + 100_000n }, /that approval still lasts about 6 hours, longer than the new one would.*end it on this app's home page/],
+      [{ maxSessionExpirySlot: NOW + 100_000n }, /that approval still lasts about 5 hours 40 minutes, longer than the new one would.*end it on this app's home page/],
       [{ policy: { ...proposal(), oracleFeeds: [feed(SOL)] } }, /allow this site no trade/],
       [{ policy: { ...proposal(), bigActionThresholdUsdE6: 0n } }, /allow this site no trade/],
       [{ policy: proposal({ oracleFeeds: [feed(SOL), feed({ ...USDC, feedIdHex: "0b".repeat(32) })] }) }, /price of USDC from another place/],
@@ -183,9 +183,11 @@ describe("a request this app does not take", () => {
   });
 
   it("counts a token's units wrongly, or names one that does not exist", async () => {
-    const w = await world(), policy = (token: typeof STRANGE) => proposal({ oracleFeeds: [feed(SOL), feed(token)] });
+    const w = await world(), policy = (token: typeof STRANGE) => proposal({ oracleFeeds: [feed(SOL), feed(token)] }), newer = freshAddress();
+    w.chain.accounts.set(newer, { ...mintAccount(STRANGE.decimals), owner: pk(TOKEN_2022_PROGRAM_ID) });
     await expect(pocketFacts(w.client, policy(STRANGE), tokens)).resolves.toEqual({ slotMs: 200, priced: [{ mint: SOL.mint, symbol: "SOL" }, { mint: STRANGE.mint, symbol: null }] });
-    const wrong: [typeof STRANGE, RegExp][] = [[{ ...STRANGE, decimals: 0 }, /units of token .* wrongly/], [{ ...STRANGE, mint: freshAddress() }, /does not exist on this chain/]];
+    const wrong: [typeof STRANGE, RegExp][] = [[{ ...STRANGE, decimals: 0 }, /units of token .* wrongly/], [{ ...STRANGE, mint: freshAddress() }, /does not exist on this chain/],
+      [{ ...STRANGE, mint: newer }, /no pocket can hold/]];
     for (const [token, message] of wrong) {
       expect(await stopped(pocketFacts(w.client, policy(token), tokens))).toMatchObject({ code: "request_refused", message: expect.stringMatching(message) });
     }

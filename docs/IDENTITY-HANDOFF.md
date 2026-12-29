@@ -147,8 +147,9 @@ The site is not trusted with any of this. An identity app that offers pockets mu
 - ask the user for the home of a new pocket. Recommend a fresh address, and say that the home and the user's ID at this site become public together. Refuse the pocket itself, the session key, a program and an address that is not a wallet when it can be told. Warn when it is the wallet the identity was registered with;
 - let the user lower the daily limit and never raise it;
 - refuse a session longer than its own limit;
-- compare the decimals in the rules with the token's own account. The program takes them from the rules, so a wrong number makes every dollar limit wrong. For tokens the app knows, compare the price feed as well. Name a token by its symbol only from the app's own list, and show the address of every other;
-- show, in dollars, percent, hours and minutes: the daily limit, the most in one trade, the tokens, the worst price, how old a price may be, how long the session lasts, and what the site can and cannot do;
+- compare the decimals in the rules with the token's own account. The program takes them from the rules, so a wrong number makes every dollar limit wrong. Refuse a Token-2022 mint, which no pocket can hold. For tokens the app knows, compare the price feed as well. Name a token by its symbol only from the app's own list, and show the address of every other;
+- show, in dollars, percent, hours and minutes: the daily limit, the most in one trade, the tokens, the worst price, how old a price may be, how long the session lasts, and what the site can and cannot do. Show every limit that is signed, for every set of rules, and round a time up, never down;
+- say that an approval for a new pocket cannot be taken back until the site has opened the pocket. Until then there is nothing on chain to end. The approval runs out by itself, and a second one does not replace the first;
 - mark tokens it does not know and tokens without a price as separate risks, with their own totals;
 - say that trades inside the rules can lose money.
 

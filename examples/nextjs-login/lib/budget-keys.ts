@@ -18,7 +18,7 @@ import { softwareSession, type SessionSigner } from "@ghostlink/sdk";
 /** How long a key waits for the user's approval. */
 export const KEY_TTL_MS = 15 * 60_000;
 /** Keys kept for one user: the one in use, and any whose opening was sent and not seen to finish. */
-const MAX_KEYS = 5;
+const MAX_KEYS = 20;
 
 interface StoredKey {
   key32Hex: string;

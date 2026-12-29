@@ -164,6 +164,7 @@ describe("slot length", () => {
     expect(await (await withSamples([{ numSlots: 278, samplePeriodSecs: 60 }, { numSlots: 277, samplePeriodSecs: 60 }])).slotLengthMs()).toBeCloseTo(216.2, 1);
     for (const none of [undefined, [], null, [{ numSlots: 0, samplePeriodSecs: 60 }], [{ numSlots: 10, samplePeriodSecs: -1 }]]) {
       expect(await (await withSamples(none)).slotLengthMs()).toBe(SLOT_MS_ESTIMATE);
+      expect(await (await withSamples(none)).slotLengthMs(400)).toBe(400);
     }
     expect(await (await GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", origin })).slotLengthMs()).toBe(SLOT_MS_ESTIMATE);
   });

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { pk, toBase58, type Policy } from "@ghostlink/common";
 import { PocketRules, type PocketRulesProps } from "../components/pocket-rules";
+import { pendingText } from "../lib/owner";
 import { builtInTokens, parseTokens } from "../lib/tokens";
 import { dollars, dollarsInput, parseDollars, percent } from "../lib/words";
 import { SOL, STRANGE, USDC, feed, proposal } from "./pocket-fixtures";
@@ -47,6 +48,41 @@ describe("the rules in words", () => {
     expect(words).toContain(`Buy only USDC and the token ${STRANGE.mint}.`);
     expect(words).toMatch(/Risk: a token this app does not know The site chose where the price of the token \S+ comes from/);
     expect(text(proposal())).not.toContain("does not know");
+  });
+});
+
+describe("every number that is signed", () => {
+  const only = { oracleFeeds: [feed(USDC)], noOracleCapUsdE6: 5_000_000n, speculative: { ...speculative, baseMints: [pk(USDC.mint)] } };
+  const shapes: [string, Partial<Policy>][] = [
+    ["two tokens with a price", {}],
+    ["two, and others without", { noOracleCapUsdE6: 10_000_000n, speculative }],
+    ["one token with a price, any other", only],
+    ["one token with a price, one other", { ...only, allowedOutMints: [pk(USDC.mint), pk(STRANGE.mint)] }],
+  ];
+  it.each(shapes)("is on the screen: %s", (_name, shape) => {
+    const before = text(proposal(shape)), { speculative: spec } = proposal(shape);
+    const changes: Partial<Policy>[] = [{ dailyCapUsdE6: 99_000_000n }, { bigActionThresholdUsdE6: 3_000_000n }, { maxSlippageBps: 10_000 }, { maxPriceAgeSecs: 299 },
+      { sessionMaxSlots: 100_000n }, ...(spec ? [{ noOracleCapUsdE6: 1_000_000n }, { speculative: { ...spec, dailyBuyCapUsdE6: 2_000_000n } },
+        { speculative: { ...spec, maxCostExposureUsdE6: 4_000_000n } }, { speculative: { ...spec, maxPositions: 8 } }] : [])];
+    for (const change of changes) expect(text(proposal({ ...shape, ...change })), Object.keys(change)[0]).not.toBe(before);
+    expect(text(proposal({ ...shape, maxSlippageBps: 10_000 }))).toMatch(/up to 100% worse than the reported one, .* That is a lot/);
+  });
+
+  it("says what one token with a price can be traded for", () => {
+    const words = text(proposal(only));
+    expect(words).toContain("Trade USDC only for the tokens without a price described below, and back.");
+    expect(words).not.toContain("Buy only");
+  });
+});
+
+describe("a change that is waiting", () => {
+  it("says what the new rules would allow", () => {
+    const policy = proposal({ dailyCapUsdE6: 900_000_000n, bigActionThresholdUsdE6: 40_000_000n, maxSlippageBps: 2_500, sessionMaxSlots: 9_000n, oracleFeeds: [feed(USDC), feed(STRANGE)],
+      noOracleCapUsdE6: 5_000_000n, speculative: { dailyBuyCapUsdE6: 15_000_000n, maxCostExposureUsdE6: 40_000_000n, maxPositions: 3, baseMints: [pk(USDC.mint)] } });
+    const words = pendingText({ change: { policy }, executableAt: 1_800_086_400n, executableFromSlot: 216_999n });
+    for (const part of ["$900 in any 24 hours", "$40 in one trade", "up to 25% worse", "sessions of about 60 minutes", USDC.mint, STRANGE.mint, "$15 in any 24 hours for tokens without a price"]) {
+      expect(words).toContain(part);
+    }
   });
 });
 

@@ -3,12 +3,13 @@
  * revoke its session, sweep its funds home. Each proof is made here, for
  * that site's origin, with the owner circuit; the relayer submits it.
  */
-import { TIMELOCK_MIN_SLOTS, appId as deriveAppId, domainHash, formatTokenAmount, pk, toBase58 } from "@ghostlink/common";
+import { TIMELOCK_MIN_SLOTS, appId as deriveAppId, domainHash, formatTokenAmount, pk, toBase58, type Policy } from "@ghostlink/common";
 import {
   SweepIncompleteError, appIdToBase58, associatedTokenAddress, recoverPockets,
   type DerivedIdentity, type GhostLink, type PendingChange, type PocketState,
 } from "@ghostlink/sdk";
-import { slotsToText } from "./consent";
+import { LONGEST_SLOT_MS, slotsToText } from "./consent";
+import { dollars, percent } from "./words";
 
 export interface PocketView {
   origin: string;
@@ -34,7 +35,7 @@ export async function sessionText(client: Pick<GhostLink, "currentSlot" | "slotL
   if (sessionExpirySlot === 0n) return "none (ended, or never opened)";
   try {
     const left = sessionExpirySlot - await client.currentSlot();
-    return left > 0n ? `running, ends in ${slotsToText(left, await client.slotLengthMs())}` : "over (its time ran out)";
+    return left > 0n ? `running, ends in ${slotsToText(left, await client.slotLengthMs(LONGEST_SLOT_MS))}` : "over (its time ran out)";
   } catch {
     return `runs until slot ${sessionExpirySlot}`; // the clock could not be read
   }
@@ -47,9 +48,16 @@ export interface OwnerActionParams {
   origin: string;
 }
 
+const newRules = (policy: Policy): string => {
+  const day = policy.dailyCapUsdE6, trade = policy.bigActionThresholdUsdE6 < day ? policy.bigActionThresholdUsdE6 : day;
+  return `at most ${dollars(day)} in any 24 hours and ${dollars(trade)} in one trade, prices up to ${percent(policy.maxSlippageBps)} worse than the ` +
+    `reported one, sessions of ${slotsToText(policy.sessionMaxSlots, LONGEST_SLOT_MS)}, trades in ${policy.oracleFeeds.map((feed) => toBase58(feed.mint)).join(", ")}` +
+    `${policy.speculative ? `, and ${dollars(policy.speculative.dailyBuyCapUsdE6)} in any 24 hours for tokens without a price` : ""}`;
+};
+
 /** When a staged change can take effect. It waits for a time and for a slot, and both have to pass. */
 export function pendingText(pending: Pick<PendingChange, "change" | "executableAt" | "executableFromSlot">): string {
-  const what = "home" in pending.change ? `new home ${toBase58(pending.change.home)}` : "new limits";
+  const what = "home" in pending.change ? `new home ${toBase58(pending.change.home)}` : `new rules (${newRules(pending.change.policy)})`;
   const time = new Date(Number(pending.executableAt) * 1_000).toISOString().slice(0, 16).replace("T", " ");
   return `${what}, not before ${time} UTC (24 hours after it was proposed) and not before slot ${pending.executableFromSlot} ` +
     `(${TIMELOCK_MIN_SLOTS.toLocaleString("en")} slots after it), whichever is later`;
