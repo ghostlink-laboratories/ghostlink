@@ -222,7 +222,8 @@ export class Router {
   }
 
   private async dispatch(req: IncomingMessage, res: ServerResponse, load: Load): Promise<void> {
-    const url = new URL(req.url ?? "/", "http://localhost");
+    let url: URL;
+    try { url = new URL(req.url ?? "/", "http://localhost"); } catch { throw badRequest("malformed path"); }
     const parts = url.pathname.split("/").filter(Boolean);
     const method = req.method === "HEAD" ? "GET" : (req.method ?? "GET");
     const cors = this.corsHeaders();

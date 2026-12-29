@@ -238,6 +238,23 @@ describe("router", () => {
     });
   });
 
+  it("refuses an address that is not one, and one with a broken escape, without calling it a server error", async () => {
+    const onError = vi.fn();
+    const items = new Router({ onError }).get("/items/:id", async ({ params }) => ({ json: params }));
+    await withRouter(items, async (base) => {
+      // fetch would tidy these addresses up, so they go out as they are.
+      const ask = (path: string) => new Promise<[number, string]>((resolve, reject) => {
+        request({ host: "127.0.0.1", port: new URL(base).port, path, agent: false }, (res) => {
+          let text = "";
+          res.on("data", (part) => { text += part; }).on("end", () => resolve([res.statusCode!, text]));
+        }).on("error", reject).end();
+      });
+      for (const path of ["//", "http://", "/items/%zz"]) expect(await ask(path), path).toEqual([400, '{"error":"malformed path"}']);
+      expect(await ask("/items/7")).toEqual([200, '{"id":"7"}']);
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("answers preflight for any registered path and maps errors to statuses", async () => {
     await withRouter(router, async (base) => {
       const pre = await fetch(`${base}/echo`, { method: "OPTIONS" });

@@ -4,6 +4,10 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 
 ## Unreleased
 
+### Fixed
+
+- The services answer 400 to a request whose address cannot be read, such as `GET //`. They answered 500 and logged a failure.
+
 ## 0.2.0 — 2026-12-29
 
 The second tagged release. A full review of the repository found flaws in the programs, the services and the SDK; this release fixes them, and it needs new program IDs. New is that a site can ask for a spending pocket in the sign-in window. Still experimental: development proving keys, no external audit, not for real funds, and not on npm yet.
