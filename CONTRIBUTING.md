@@ -54,7 +54,7 @@ The first start downloads about 1 GB and builds the TypeScript packages. The Sol
 | --- | --- |
 | `packages/*` | `pnpm --filter <package> test`, then the full TypeScript gates above; `pnpm test:package` if exports or packaging changed |
 | `services/*` | `pnpm --filter <service> test`, then the full TypeScript gates |
-| `programs/*` | `bash scripts/build-programs.sh && bash scripts/test-programs.sh` |
+| `programs/*` | `bash scripts/build-programs.sh && bash scripts/test-programs.sh`. The `localnet` checks run the whole product on a local validator for you; [docs/SETUP.md](docs/SETUP.md) says how to do that yourself |
 | `circuits/*` | The fresh proving setup in [docs/SETUP.md](docs/SETUP.md). Proving keys, fixtures and Rust verifying keys must change together |
 | `packages/common/src` encodings | `pnpm test:vectors`. A changed `fixtures/vectors.json` is a protocol change: say so in the PR |
 | `examples/*` | `pnpm --filter "./examples/**" test` |

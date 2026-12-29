@@ -59,6 +59,8 @@ The full test starts a fresh local validator, uses fake oracle accounts, synthet
 
 `CARGO_TARGET_DIR` is supported by the build and test scripts. It must identify the same target directory when building and testing, because LiteSVM loads its `deploy/*.so` files.
 
+You do not need your own proving keys for this test. After `node scripts/proving-artifacts.mjs fetch`, leave out `build-circuits.sh` and the checkout stays as it is. The `localnet` workflow does that on GitHub, for pull requests that change the programs, circuits, services or packages, and once a week.
+
 ## Persistent local services
 
 After the fresh-setup sequence above, start the stack in persistent mode:

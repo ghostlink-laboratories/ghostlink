@@ -134,9 +134,7 @@ jobs:
   # separate processes on a local validator (scripts/selfhost-proof.sh, twice:
   # fresh state, then restarted on the same ledger and state), plus the census
   # fee tool test. Neither makes a zero-knowledge proof, so no proving keys are
-  # needed. scripts/localnet-e2e.sh is not run here: it proves with
-  # development proving keys that match the committed verifying keys, and
-  # those keys are not in the repository.
+  # needed. localnet.yml runs scripts/localnet-e2e.sh, which does.
   selfhost:
     runs-on: ubuntu-latest
     timeout-minutes: 30
