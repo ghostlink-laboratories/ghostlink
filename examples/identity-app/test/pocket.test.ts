@@ -129,7 +129,9 @@ describe("the home of a new pocket", () => {
   const noKey = toBase58(pocketPda(6n, pk(LOCALNET_DEPLOYMENT.pocketProgram)).address);
 
   it("is a whole address and no other text", () => {
-    const address = freshAddress();
+    // Fixed and as long as an address gets: a short random one can still be an address with a "1" added.
+    const address = toBase58(new Uint8Array(32).fill(255));
+    expect(address).toHaveLength(44);
     expect(parseHome(`  ${address}\n`)).toEqual(pk(address));
     for (const text of ["", address.slice(0, 20), `${address} ${address}`, `${address}1`, "0OIl", "shop.example", "1".repeat(31)]) expect(parseHome(text), text).toBeNull();
   });
