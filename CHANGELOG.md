@@ -97,6 +97,9 @@ Also fixed with it:
 
 ### Changed
 
+- The packages use version 2 of `@noble/curves` and `@noble/hashes`, which need Node 20.19 or later. `engines` says so. If your own code passes keys or hashes between these libraries and GhostLink, nothing changes: both are plain byte arrays.
+- The solver refuses a passkey signature with a high S value when it checks an intent. The chain refuses it too, so such a fill could never land.
+- `WATCHER_PAGES_PER_TICK` defaults to 16 instead of 4, because a page now holds 250 signatures instead of 1,000.
 - **`mainnet-beta` is refused while the checkout holds development verifying keys.** `scripts/deployment.mjs` and the build and deploy scripts stop with a pointer to the [ceremony](docs/CEREMONY.md). Devnet and local deployments are not affected.
 - The example self-hosting configuration sets `SOLVER_MAX_SPREAD_BPS=0`: the solver never gives more value than it receives. Existing configurations are not changed; check yours.
 - Packages are published by a separate job that only sees the archives the build job recorded, and only from `main`. npm trusted publishing is supported ([releasing](RELEASING.md)).

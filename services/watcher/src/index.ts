@@ -241,7 +241,7 @@ export class Watcher {
     this.logOverrides = logOverrides ?? new Map();
     this.pace = new RequestPace(paceMs ?? 0, catchUpPaceMs); this.reader = this.pace.reader(connection, () => this.stopping);
     if (largeFillUsdE6 < 0n || largeFillUsdE6 > 0xffffffffffffffffn) throw new Error("invalid watcher alert threshold");
-    this.limits = { maximumPages: 4, maximumTransactions: 1000, maximumDeliveries: 256, maximumTickMs: 10_000, pageSize: DEFAULT_PAGE_SIZE, fetchConcurrency: 16, ...options };
+    this.limits = { maximumPages: 16, maximumTransactions: 1000, maximumDeliveries: 256, maximumTickMs: 10_000, pageSize: DEFAULT_PAGE_SIZE, fetchConcurrency: 16, ...options };
     for (const [name, maximum] of Object.entries({ maximumPages: 100, maximumTransactions: 10_000, maximumDeliveries: 1000, maximumTickMs: 30_000, pageSize: 1000, fetchConcurrency: 32 })) {
       const value = this.limits[name as keyof WatcherLimits];
       if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new Error("invalid watcher work limits");
@@ -518,7 +518,7 @@ async function main() {
     } finally { key.fill(0); }
     const watcher = new Watcher(rpc.connection, notifier, threshold, cranker, state, journal, {
       logOverrides: readLogOverrides(env.WATCHER_LOG_OVERRIDES_PATH),
-      maximumPages: Number(env.WATCHER_PAGES_PER_TICK ?? 4), maximumTransactions: Number(env.WATCHER_TRANSACTIONS_PER_TICK ?? 1000),
+      maximumPages: Number(env.WATCHER_PAGES_PER_TICK ?? 16), maximumTransactions: Number(env.WATCHER_TRANSACTIONS_PER_TICK ?? 1000),
       fetchConcurrency: Number(env.WATCHER_FETCH_CONCURRENCY ?? 16), ...paceVariable(env, "WATCHER_PACE_MS"),
       maximumDeliveries: Number(env.WATCHER_DELIVERIES_PER_TICK ?? 256), maximumTickMs: Number(env.WATCHER_TICK_BUDGET_MS ?? 10_000),
     });
