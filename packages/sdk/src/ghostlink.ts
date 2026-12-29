@@ -695,7 +695,7 @@ export class GhostLink {
    * downloads the whole tree (pages of leaves), rebuilds it locally and
    * reads the path off it. The request reveals nothing about the wallet
    * — the privacy-preserving choice while the tree is small enough
-   * (default cap 50,000 leaves; a 26-hash append per leaf in JS). The
+   * (default cap 50,000 leaves; about one hash per leaf in JS). The
    * indexer lists only leaves of completed root buckets, so the rebuilt
    * root is one the programs keep (checked with a chain reader); a leaf
    * from the last minute may not be listed yet. Pass the result to
@@ -705,8 +705,7 @@ export class GhostLink {
     if (!Number.isSafeInteger(maxLeaves) || maxLeaves < 0 || maxLeaves > 2 ** TREE_DEPTH) {
       throw new Error("local-witness cap is out of range");
     }
-    const local = new IncrementalTree();
-    let index = -1;
+    const leaves: FieldElement[] = [];
     let from = 0;
     let snapshotSize: number | undefined;
     for (;;) {
@@ -726,16 +725,13 @@ export class GhostLink {
       // Finish the prefix announced on page one, even if new leaves are
       // appended while downloading. Never chase a growing tree forever.
       const values = page.leaves.slice(0, snapshotSize - from);
-      for (const raw of values) {
-        const value = fieldFromDecimal(raw);
-        const i = local.append(value);
-        if (value === leaf && index < 0) index = i;
-      }
+      for (const raw of values) leaves.push(fieldFromDecimal(raw));
       from += values.length;
       if (from === snapshotSize) break;
     }
+    const index = leaves.indexOf(leaf);
     if (index < 0) throw new Error(`leaf is not in the ${tree} tree`);
-    const path = local.path(index);
+    const local = IncrementalTree.fromLeaves(leaves), path = local.path(index);
     await this.#checkRoot(tree, local.root);
     return { index, siblings: path.siblings, root: local.root };
   }
