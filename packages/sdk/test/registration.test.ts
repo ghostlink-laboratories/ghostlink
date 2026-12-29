@@ -71,7 +71,8 @@ describe("a registration that never landed", () => {
   }
   const connect = (fetchFn: typeof fetch, chain?: ChainReader) =>
     GhostLink.init({ cluster: "localnet", indexer: "https://indexer.test", relayer: "https://relayer.test", origin: "https://id.example.com", fetchFn, chain });
-  const timing = { timeoutMs: 60, pollMs: 2 };
+  // On a busy machine a wait of 2 ms can take far longer. Only a request that stays pending uses all of `waits`.
+  const timing = { timeoutMs: 10_000, pollMs: 2 }, waits = { timeoutMs: 400, pollMs: 2 };
 
   it("is sent again once by itself, as the same request under a fresh ID", async () => {
     for (const first of ["expires", "had expired"] as const) {
@@ -94,13 +95,13 @@ describe("a registration that never landed", () => {
     // Nothing proves the first one dead: every call asks about that one.
     const waiting = relayer("stays pending");
     for (let i = 0; i < 2; i++) {
-      await expect((await connect(waiting.fetchFn)).register({ identity, wallet, signMessage: sign }, timing)).rejects.toMatchObject({ name: "RelayerOperationPendingError" });
+      await expect((await connect(waiting.fetchFn)).register({ identity, wallet, signMessage: sign }, waits)).rejects.toMatchObject({ name: "RelayerOperationPendingError" });
     }
     expect(waiting.packets.size).toBe(1);
     // The first one is dead and its replacement is on its way: every call finds the replacement.
     const r = relayer("expires", "stays pending");
     for (let i = 0; i < 3; i++) {
-      await expect((await connect(r.fetchFn)).register({ identity, wallet, signMessage: sign }, timing)).rejects.toMatchObject({ name: "RelayerOperationPendingError" });
+      await expect((await connect(r.fetchFn)).register({ identity, wallet, signMessage: sign }, waits)).rejects.toMatchObject({ name: "RelayerOperationPendingError" });
       expect(r.packets.size).toBe(2);
     }
     const [, replacement] = [...r.packets.values()];
