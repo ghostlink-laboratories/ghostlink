@@ -3,9 +3,9 @@
  * run before any fee is spent. Rebuilds the canonical bytes with
  * @ghostlink/common (vector-locked) and verifies the session signature.
  */
-import { ed25519 } from "@noble/curves/ed25519";
-import { p256 } from "@noble/curves/p256";
-import { sha256 } from "@noble/hashes/sha256";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { p256 } from "@noble/curves/nist.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { hexToBytes, intentHash, type Intent, type IntentRequest } from "@ghostlink/common";
 import { decodeBase58 } from "@ghostlink/service-kit";
 
@@ -75,8 +75,9 @@ export function validateIntent(req: IntentRequest): ValidatedIntent {
   const message = new Uint8Array(authData.length + 32);
   message.set(authData, 0);
   message.set(sha256(cdj), authData.length);
-  // ECDSA verifies over SHA-256(message), exactly what the precompile does.
-  if (!p256.verify(signature, sha256(message), sessionKey)) {
+  // As the precompile does: ECDSA over SHA-256(message), low S only. `prehash`
+  // makes the library do the hashing, so the message goes in as it is.
+  if (!p256.verify(signature, message, sessionKey, { prehash: true, lowS: true })) {
     throw new Error("passkey signature does not verify");
   }
   return {

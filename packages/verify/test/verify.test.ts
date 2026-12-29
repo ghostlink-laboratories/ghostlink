@@ -6,7 +6,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bundledLoginVerificationKey, claimMintFields, holdingsClaim, loginChallengeDigest, verifyLogin, verifyLoginChallenge } from "../src/index.js";
 import { LOCALNET_DEPLOYMENT, bytesToHex, conservativePolicy, developmentSessionDeployment, hexToBytes } from "@ghostlink/common";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const vkPath = join(root, "circuits/keys/login_vk.json");

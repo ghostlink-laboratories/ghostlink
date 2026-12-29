@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { AddressLookupTableProgram, ComputeBudgetProgram, Keypair, SystemProgram,
   TransactionInstruction, VersionedTransaction } from "@solana/web3.js";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import bs58 from "bs58";
 import { prepareVersionedTransaction, DEFAULT_TRANSACTION_LIMITS, type TransactionChain } from "../src/transactions.js";
 

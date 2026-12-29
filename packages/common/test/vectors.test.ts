@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import {
   secretToField,
   commitment,
@@ -81,7 +81,7 @@ describe("identity values", () => {
     expect(ownerTag(sField, dHash).toString()).toBe(vectors.identity.ownerTag);
   });
   it("wallet and session keys derive from their seeds", async () => {
-    const { ed25519 } = await import("@noble/curves/ed25519");
+    const { ed25519 } = await import("@noble/curves/ed25519.js");
     expect(bytesToHex(ed25519.getPublicKey(hexToBytes(vectors.identity.walletSeed)))).toBe(
       vectors.identity.walletPubkey,
     );

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Keypair } from "@solana/web3.js";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import bs58 from "bs58";
 import { bytesToHex, hexToBytes, POCKET_PROGRAM_ID } from "@ghostlink/common";
 import { SubmissionJournal } from "../dist/journal.js";

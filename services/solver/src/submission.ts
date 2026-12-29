@@ -1,5 +1,5 @@
 import { PublicKey, VersionedTransaction, type Connection } from "@solana/web3.js";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { bytesToHex, policyHash, type IntentSubmission, type Policy } from "@ghostlink/common";
 import { assertDeploymentGenesis } from "@ghostlink/common";
 import { DEPLOYMENT, POCKET, POCKET_ACCOUNT_SIZE, isPocketNonceUsed, pocketPda, readPocketAccount } from "@ghostlink/service-kit";

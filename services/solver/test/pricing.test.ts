@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { POCKET_PROGRAM_ID, PYTH_RECEIVER_PROGRAM_ID, SPL_TOKEN_PROGRAM_ID, bytesToHex, conservativePolicy, domainHash, fieldToBytes32,
   intentHash, policyHash, pythPushFeedAddress } from "@ghostlink/common";
 import { POCKET, encodePocketAccount, pocketPda } from "@ghostlink/service-kit";

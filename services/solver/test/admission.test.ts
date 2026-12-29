@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { Keypair, PublicKey, type Connection } from "@solana/web3.js";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import bs58 from "bs58";
 import { POCKET_PROGRAM_ID, bytesToHex, conservativePolicy, domainHash, fieldToBytes32, intentHash, policyHash } from "@ghostlink/common";
 import { POCKET, encodePocketAccount, pocketPda } from "@ghostlink/service-kit";

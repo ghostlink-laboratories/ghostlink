@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import * as sdk from "../src/index.js";
 import { PasskeyFactorError, createPasskeyFactor, passkeyFactor } from "../src/index.js";
 

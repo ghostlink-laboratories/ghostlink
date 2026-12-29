@@ -4,8 +4,8 @@
  * the published development vectors and proofs; the network is mocked.
  */
 import { readFileSync } from "node:fs";
-import { sha256 } from "@noble/hashes/sha256";
-import { ed25519 } from "@noble/curves/ed25519";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import bs58 from "bs58";
 import { describe, expect, it, vi } from "vitest";
 import {

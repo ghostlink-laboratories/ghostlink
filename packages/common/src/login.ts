@@ -1,4 +1,4 @@
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 const LOGIN_CHALLENGE_TAG = new TextEncoder().encode("ghostlink:login-challenge:v1");
 

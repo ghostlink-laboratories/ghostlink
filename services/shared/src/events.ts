@@ -8,7 +8,7 @@
  * attributes each line to the program that was executing, accepting an
  * event only when its rightful program emitted it at the top level.
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import type { VersionedTransactionResponse } from "@solana/web3.js";
 import bs58 from "bs58";
 import { DEPLOYMENT } from "./deployment.js";

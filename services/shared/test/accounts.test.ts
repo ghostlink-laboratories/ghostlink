@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { BorshWriter, POCKET, POCKET_ACCOUNT_SIZE, encodePocketAccount, isPocketAccount, isPocketNonceUsed, proposedChange, readClusterClock, readPocketAccount,
   rollingWindowTotal, writeChange, writePolicy, type ChangeFields } from "../src/index.js";

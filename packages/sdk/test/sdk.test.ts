@@ -8,9 +8,9 @@ import { describe, expect, it } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sha256 } from "@noble/hashes/sha256";
-import { sha512 } from "@noble/hashes/sha512";
-import { ed25519 } from "@noble/curves/ed25519";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { sha512 } from "@noble/hashes/sha2.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import bs58 from "bs58";
 import { fixturePolicy } from "./fixture-policy.js";
 import {
@@ -135,10 +135,10 @@ describe("identity derivation", () => {
     };
     const sign = async (msg: Uint8Array) => {
       const r = BigInt(++i);
-      const R = ed25519.ExtendedPoint.BASE.multiply(r).toRawBytes();
+      const R = ed25519.Point.BASE.multiply(r).toBytes();
       const h = sha512(new Uint8Array([...R, ...key.pointBytes, ...msg]));
-      const k = BigInt("0x" + bytesToHex(h.slice().reverse())) % ed25519.CURVE.n;
-      const S = (r + k * key.scalar) % ed25519.CURVE.n;
+      const k = BigInt("0x" + bytesToHex(h.slice().reverse())) % ed25519.Point.Fn.ORDER;
+      const S = (r + k * key.scalar) % ed25519.Point.Fn.ORDER;
       const signature = new Uint8Array([...R, ...le(S)]);
       expect(ed25519.verify(signature, msg, key.pointBytes)).toBe(true);
       return signature;
@@ -298,15 +298,15 @@ describe("webauthn signature normalization", () => {
   });
 
   it("normalizes real P-256 signatures to low-S that still verify", async () => {
-    const { p256 } = await import("@noble/curves/p256");
+    const { p256 } = await import("@noble/curves/nist.js");
     const key = label("p256 test key");
     const pub = p256.getPublicKey(key, true);
     let highSeen = 0;
     for (let i = 0; i < 64; i++) {
       const msg = sha256(new Uint8Array([i]));
-      const sig = p256.sign(msg, key, { lowS: false });
+      const sig = p256.Signature.fromBytes(p256.sign(msg, key, { lowS: false }));
       if (sig.hasHighS()) highSeen++;
-      const raw = normalizeDerToLowS(sig.toDERRawBytes());
+      const raw = normalizeDerToLowS(sig.toBytes("der"));
       expect(p256.verify(raw, msg, pub, { lowS: true })).toBe(true);
     }
     expect(highSeen).toBeGreaterThan(0);

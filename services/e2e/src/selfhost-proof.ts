@@ -18,7 +18,7 @@
  * ACTIONS_URL, WATCHER_URL and GHOSTLINK_DEPLOYMENT.
  */
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, type TransactionInstruction } from "@solana/web3.js";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { assertDeploymentGenesis, bytesToHex, fieldToBytes32 } from "@ghostlink/common";
 import { GhostLink, deriveIdentity, jsonRpcChainReader } from "@ghostlink/sdk";
 import {

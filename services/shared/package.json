@@ -43,14 +43,14 @@
   },
   "dependencies": {
     "@ghostlink/common": "workspace:*",
-    "@noble/curves": "^1.7.0",
-    "@noble/hashes": "^1.6.0",
+    "@noble/curves": "^2.5.1",
+    "@noble/hashes": "^2.5.1",
     "@solana/web3.js": "^1.95.0",
     "bs58": "^6.0.0"
   },
   "devDependencies": {
     "@types/node": "^22",
     "typescript": "^5.6.0",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   }
 }

@@ -10,7 +10,7 @@
  *
  * Nothing here touches a network or a wallet. Run it:  pnpm --filter @ghostlink/example-bot-session start
  */
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { bytesToHex, conservativePolicy, hexToBytes, intentHash, pk, policyHash, toBase58 } from "@ghostlink/common";
 import { derivePocket, sessionPublicKey, signIntent, softwareSession, SESSION_KIND_ED25519 } from "@ghostlink/sdk";
 
@@ -33,7 +33,7 @@ console.log(`bot session public key   ${toBase58(shared.key32)}  (the only thing
 // 2. Owner side: the pocket is derived from the owner's private, app-scoped user ID.
 //    In a real flow it comes from the owner's identity via the SDK. This is a fixed test value.
 const appUserId = 12825688885195816974784361026181585588691881531552287423485218219078933215697n;
-const home = ed25519.getPublicKey(ed25519.utils.randomPrivateKey()); // the owner's wallet: recovery always pays here
+const home = ed25519.getPublicKey(ed25519.utils.randomSecretKey()); // the owner's wallet: recovery always pays here
 const policy = conservativePolicy({ oracleFeeds, dailyCapUsdE6: 50_000_000n }); // $50 a day, 1% slippage, sessions up to about half a day
 const pocket = derivePocket(appUserId, home, policy);
 console.log(`pocket                   ${toBase58(pocket.address)}  (holds the bot's budget)`);

@@ -16,7 +16,7 @@
  *   deadline_slot u64 LE
  *   policy_hash   32 bytes
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { INTENT_TAG } from "./constants.js";
 import { bigIntToBytesBE } from "./field.js";
 import { assertPolicyCanTrade } from "./tradable.js";

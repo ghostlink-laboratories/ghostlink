@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { p256 } from "@noble/curves/p256";
+import { p256 } from "@noble/curves/nist.js";
 import { hexToBytes } from "@ghostlink/common";
 import { GhostLink, copySessionPublicKey, sessionPublicKey, softwareSession } from "../src/index.js";
 import { verifyLogin } from "../../verify/src/index.js";

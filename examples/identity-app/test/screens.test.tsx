@@ -20,7 +20,7 @@ const {
   SweepIncompleteError,
 } = await import("@ghostlink/sdk");
 const { bytesToHex } = await import("@ghostlink/common");
-const { ed25519 } = await import("@noble/curves/ed25519");
+const { ed25519 } = await import("@noble/curves/ed25519.js");
 const { Handoff } = await import("../components/handoff");
 const { Pockets, Registration, Snapshot } = await import("../components/home");
 const { Unlock } = await import("../components/ui");

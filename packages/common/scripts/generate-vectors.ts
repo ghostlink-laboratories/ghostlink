@@ -4,8 +4,8 @@
  * derived from a readable label via SHA-256, so the file never changes
  * unless the protocol does.
  */
-import { sha256 } from "@noble/hashes/sha256";
-import { ed25519 } from "@noble/curves/ed25519";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

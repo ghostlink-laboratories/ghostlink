@@ -1,4 +1,4 @@
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "./field.js";
 import type { RegisterRequest, SnapshotRequest, OpenSessionRequest, OwnerActionRequest } from "./api.js";
 

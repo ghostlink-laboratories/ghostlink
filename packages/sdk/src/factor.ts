@@ -23,7 +23,7 @@
  * `createPasskeyFactor` is public, and an app that saves it can ask for
  * exactly that passkey and exclude it from later creations.
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 const PRF_SALT = sha256(new TextEncoder().encode("ghostlink:identity-factor:v1"));
 

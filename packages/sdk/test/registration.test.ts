@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { REGISTRY_PROGRAM_ID, bytesToHex, fieldToBytes32, hexToBytes, pk, relayerRequestDigest, toBase58 } from "@ghostlink/common";
 import {
   GhostLink, buildRegistration, identityMessageBytes, registrationClusterTag, type ChainReader, type PreparedRelayerOperation,

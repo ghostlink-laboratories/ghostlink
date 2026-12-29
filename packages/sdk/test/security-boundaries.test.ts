@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { ed25519 } from "@noble/curves/ed25519";
-import { p256 } from "@noble/curves/p256";
-import { sha256 } from "@noble/hashes/sha256";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { p256 } from "@noble/curves/nist.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import {
   commitment, hexToBytes, IncrementalTree, loginChallengeDigest, registryLeaf, secretToField, toBase58,
 } from "@ghostlink/common";
@@ -175,7 +175,7 @@ describe("funding and signatures", () => {
     const key = new Uint8Array(32).fill(9);
     for (let i = 0; i < 4096; i++) {
       const message = sha256(new TextEncoder().encode(String(i)));
-      const raw = p256.sign(message, key).toCompactRawBytes();
+      const raw = p256.sign(message, key);
       if (raw[0] !== 0x30) continue;
       expect(p256.verify(normalizeDerToLowS(raw), message, p256.getPublicKey(key))).toBe(true);
       return;

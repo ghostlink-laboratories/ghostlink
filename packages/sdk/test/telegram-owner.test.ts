@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { verifyTelegramOwnerInitData } from "../src/index.js";
 import { verifyTelegramSignatureWithKey } from "../src/telegram-signature.js";
 

@@ -3,8 +3,8 @@
  * PDA = SHA-256(seed_1 || ... || seed_n || bump || program_id || "ProgramDerivedAddress"),
  * walking bump down from 255 until the result is off the ed25519 curve.
  */
-import { sha256 } from "@noble/hashes/sha256";
-import { ed25519 } from "@noble/curves/ed25519";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import bs58 from "bs58";
 import { fieldToBytes32, FieldElement } from "./field.js";
 import {
@@ -15,7 +15,7 @@ const PDA_MARKER = new TextEncoder().encode("ProgramDerivedAddress");
 
 function isOnCurve(bytes: Uint8Array): boolean {
   try {
-    ed25519.ExtendedPoint.fromHex(bytes);
+    ed25519.Point.fromBytes(bytes);
     return true;
   } catch {
     return false;

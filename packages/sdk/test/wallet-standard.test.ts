@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { hexToBytes, loginChallengeDigest, toBase58 } from "@ghostlink/common";
 import {
   createGhostLinkWallet, deriveIdentity, proveLogin, signInMessageText, signInOutputToDto, softwareSession, type SolanaSignInInput,

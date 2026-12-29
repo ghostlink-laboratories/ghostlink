@@ -14,8 +14,8 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import bs58 from "bs58";
-import { ed25519 } from "@noble/curves/ed25519";
-import { p256 } from "@noble/curves/p256";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { p256 } from "@noble/curves/nist.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 // The digests, policy bytes and context the fixtures bind come from the

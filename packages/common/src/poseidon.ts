@@ -7,7 +7,7 @@
  * value computed in any of the three stacks matches the other two.
  */
 import { poseidon2, poseidon3, poseidon6 } from "poseidon-lite";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import {
   FieldElement,
   hashToField,

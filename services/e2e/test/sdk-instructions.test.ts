@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { Keypair, PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { conservativePolicy, fieldToBytes32, type Policy } from "@ghostlink/common";
 import { GhostLink, associatedTokenAddress, pocketChangeBorsh, type GhostLinkInstruction, type OwnerAuthorization } from "@ghostlink/sdk";
 import {

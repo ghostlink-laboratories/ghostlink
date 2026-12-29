@@ -8,7 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import {
   IncrementalTree, bytesToHex, domainHash, hexToBytes, loginChallengeDigest, registryLeaf, toBase58,
 } from "@ghostlink/common";

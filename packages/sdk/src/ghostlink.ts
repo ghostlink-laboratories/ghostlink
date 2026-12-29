@@ -5,8 +5,8 @@
  * state is read through an injected `ChainReader` (chain.ts), never a
  * bundled RPC client.
  */
-import { ed25519 } from "@noble/curves/ed25519";
-import { sha256 } from "@noble/hashes/sha256";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import {
   Cluster,
   DeploymentError,

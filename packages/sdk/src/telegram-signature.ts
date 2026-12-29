@@ -1,4 +1,4 @@
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 
 /** Internal implementation, not exported by the SDK. Public API pins Telegram's keys. */
 export function verifyTelegramSignatureWithKey(raw: string, botId: string, publicKey: Uint8Array, now: number) {

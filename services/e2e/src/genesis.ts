@@ -11,7 +11,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PublicKey } from "@solana/web3.js";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { PYTH_RECEIVER_PROGRAM_ID, pythPushFeedAddress } from "@ghostlink/common";
 import { writeWatcherGenesis } from "./watcher-fixture.js";
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import {
   POCKET_AUTHORIZATION_EPOCH_OFFSET, conservativePolicy, developmentSessionDeployment, hashToField, hexToBytes,
   pocketAuthorizationContext, pocketAuthorizationEpoch, policyHash,

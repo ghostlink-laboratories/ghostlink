@@ -8,7 +8,7 @@
  * programs/* and the services' builders (services/shared), which the
  * program integration tests prove on chain.
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import {
   ED25519_PROGRAM_ID, SPL_TOKEN_PROGRAM_ID, SYSVAR_INSTRUCTIONS_ID, bindingPda, censusConfigPda, censusFeeVaultPda,
   censusTreePda, findProgramAddress, pk, policyBytes, registryTreePda,

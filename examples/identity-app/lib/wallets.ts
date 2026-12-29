@@ -6,7 +6,7 @@
  * derived from a signature, and registration is a signed message the
  * relayer submits. This app never asks a wallet to sign a transaction.
  */
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { requestJson, toBase58 } from "@ghostlink/common";
 import type { IdentitySigner, SolanaSignInInput, SolanaSignInOutput } from "@ghostlink/sdk";
 

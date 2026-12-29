@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { LOCALNET_DEPLOYMENT, POCKET_ACCOUNT_SIZE, bytesToHex, conservativePolicy, fieldToBytes32, hexToBytes, pk, pocketPda, toBase58,
   type Policy } from "@ghostlink/common";
 import { appIdToBase58, pocketChangeBorsh, policyToDto, softwareSession } from "@ghostlink/sdk";

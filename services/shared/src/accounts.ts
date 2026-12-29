@@ -1,4 +1,4 @@
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { PublicKey, type AccountInfo, type Connection } from "@solana/web3.js";
 import { POCKET_ACCOUNT_SIZE, SYSVAR_CLOCK_ID, decodeClockAccount, type ClusterClock, type Policy } from "@ghostlink/common";
 import { BorshWriter } from "./borsh.js";

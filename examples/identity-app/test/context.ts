@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 import { LOCALNET_DEPLOYMENT, bytesToHex, toBase58 } from "@ghostlink/common";
 import { deriveIdentity, type DerivedIdentity } from "@ghostlink/sdk";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import type { IdentityContextValue } from "../components/identity";
 import type { PublicConfig } from "../lib/public-config";
 import { builtInTokens } from "../lib/tokens";

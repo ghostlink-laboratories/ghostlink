@@ -25,7 +25,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { LOCALNET_DEPLOYMENT, bytesToHex, conservativePolicy, hexToBytes, policyHash, toBase58 } from "@ghostlink/common";
 import {
   GhostLink, HandoffError, deriveIdentity, jsonRpcChainReader, listenForHandoffRequest, policyToDto, requestLogin, requestPocket,

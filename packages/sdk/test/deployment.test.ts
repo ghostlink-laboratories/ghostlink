@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import {
   CENSUS_PROGRAM_ID, DeploymentError, LOCALNET_DEPLOYMENT, POCKET_PROGRAM_ID, PUBLIC_GENESIS_HASHES, REGISTRY_PROGRAM_ID,

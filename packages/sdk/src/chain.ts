@@ -15,7 +15,7 @@
  * later time than you meant. So a lying RPC can waste or delay an action,
  * never redirect one.
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import bs58 from "bs58";
 import {
   POCKET_ACCOUNT_SIZE, ROOT_HISTORY_SIZE, TIMELOCK_MIN_SLOTS, TREE_DEPTH, assertSecureUrl, requestJson, type Policy,

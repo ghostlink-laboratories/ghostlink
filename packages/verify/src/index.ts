@@ -20,7 +20,7 @@
  * compiled in (./login-vk.js) and snarkjs is imported on first use.
  */
 export { loginChallengeDigest, holdingsClaim, claimMintFields, type HoldingsClaim, type HoldingsClaimFields } from "@ghostlink/common";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { LOGIN_VERIFICATION_KEY } from "./login-vk.js";
 import {
   BASE_FIELD_PRIME,
@@ -432,7 +432,7 @@ export function verifyLoginChallenge(input: LoginChallengeSignature): boolean {
     if (!(signature instanceof Uint8Array) || signature.length !== 64) return false;
     // Anyone can sign for a small-order key; the SDK refuses such session
     // keys (and mixed-order ones), so a backend must as well.
-    const point = ed25519.ExtendedPoint.fromHex(key32);
+    const point = ed25519.Point.fromBytes(key32);
     if (point.isSmallOrder() || !point.isTorsionFree()) return false;
     // RFC 8032 encoding rules rather than ZIP-215; honest signatures pass both.
     return ed25519.verify(signature, loginChallengeDigest(nonce), key32, { zip215: false });

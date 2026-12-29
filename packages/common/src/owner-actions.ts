@@ -8,7 +8,7 @@
  * invalidate an authorization for another (docs/adr/0009). Byte-for-byte
  * programs/pocket/src/actions.rs, vector-tested in both languages.
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { u64le } from "./intent.js";
 import type { ClusterClock } from "./time.js";
 

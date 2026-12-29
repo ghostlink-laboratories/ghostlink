@@ -13,7 +13,7 @@
  *
  * A manifest holds no secrets: only public addresses and key digests.
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import bs58 from "bs58";
 import type { SessionDeployment } from "./authorization.js";
 import { CENSUS_PROGRAM_ID, POCKET_PROGRAM_ID, REGISTRY_PROGRAM_ID, type Cluster } from "./constants.js";

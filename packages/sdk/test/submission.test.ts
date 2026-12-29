@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { bytesToHex, intentHash, toBase58 } from "@ghostlink/common";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { GhostLink, derivePocket, signIntent, softwareSession, type IntentSubmission } from "../src/index.js";
 import { fixturePolicy } from "./fixture-policy.js";
 

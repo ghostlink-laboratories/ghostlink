@@ -1,4 +1,4 @@
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, checkBotDeployment, type BotDeployment, type PolicyDto } from "@ghostlink/common";
 import { canonicalConsentPolicy, consentAddress, consentDecimal, consentObject } from "./policy.js";
 

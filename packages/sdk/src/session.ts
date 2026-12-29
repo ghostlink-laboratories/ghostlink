@@ -7,9 +7,9 @@
  * 32 bytes entering the session commitment are SHA-256 of the 33-byte
  * compressed public key.
  */
-import { ed25519 } from "@noble/curves/ed25519";
-import { p256 } from "@noble/curves/p256";
-import { sha256 } from "@noble/hashes/sha256";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { p256 } from "@noble/curves/nist.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { FieldElement, sessionCommitment } from "@ghostlink/common";
 
 export const SESSION_KIND_ED25519 = 0 as const;
@@ -34,7 +34,7 @@ export function sessionPublicKey(kind: SessionKind, publicKey: Uint8Array): Sess
   if (!(publicKey instanceof Uint8Array)) throw new Error("expected session public key bytes");
   if (kind === SESSION_KIND_ED25519) {
     if (publicKey.length !== 32) throw new Error("expected 32-byte Ed25519 public key");
-    const point = ed25519.ExtendedPoint.fromHex(publicKey);
+    const point = ed25519.Point.fromBytes(publicKey);
     if (point.isSmallOrder() || !point.isTorsionFree()) throw new Error("invalid Ed25519 session public key");
     const key33 = new Uint8Array(33);
     key33.set(publicKey);
@@ -44,7 +44,7 @@ export function sessionPublicKey(kind: SessionKind, publicKey: Uint8Array): Sess
     if (publicKey.length !== 33 || (publicKey[0] !== 2 && publicKey[0] !== 3)) {
       throw new Error("expected compressed P-256 public key");
     }
-    p256.ProjectivePoint.fromHex(publicKey).assertValidity();
+    p256.Point.fromBytes(publicKey).assertValidity();
     return { kind, key32: sha256(publicKey), key33: publicKey.slice() };
   }
   throw new Error("unsupported session kind");

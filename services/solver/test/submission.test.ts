@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Keypair, PublicKey, SystemProgram, Transaction, type SignatureStatus } from "@solana/web3.js";
 import { conservativePolicy, domainHash, fieldToBytes32, intentHash, policyHash } from "@ghostlink/common";
 import { POCKET, POCKET_ACCOUNT_SIZE, encodePocketAccount, pocketPda } from "@ghostlink/service-kit";
-import { ed25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import bs58 from "bs58";
 import { SubmissionJournal, type PreparedTransaction } from "../src/journal.js";
 import { SubmissionCoordinator, identityFor, type SubmissionChain } from "../src/submission.js";
