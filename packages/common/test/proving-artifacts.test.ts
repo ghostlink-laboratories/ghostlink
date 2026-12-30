@@ -15,7 +15,7 @@ const run = (...args: string[]) => spawnSync(process.execPath, [script, ...args]
 describe("development proving artifact pins", () => {
   it("pin the four files of one release by size and SHA-256", () => {
     expect(Object.keys(pins.files).sort()).toEqual(["login.wasm", "login_dev.zkey", "owner.wasm", "owner_dev.zkey"]);
-    expect(pins.baseUrl).toBe(`https://github.com/Ghostlink-Labs/ghostlink/releases/download/${pins.release}`);
+    expect(pins.baseUrl).toBe(`https://github.com/ghostlink-laboratories/ghostlink/releases/download/${pins.release}`);
     for (const file of Object.values(pins.files)) {
       expect(file.sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(Number.isSafeInteger(file.bytes) && file.bytes > 0).toBe(true);

@@ -5,7 +5,7 @@
 <p align="center">Private sign-in for token holders, and spending accounts with rules you set, for Solana apps and bots.<br>No wallet address in the login proof. No private key handed to the bot.</p>
 
 <p align="center">
-  <a href="https://github.com/Ghostlink-Labs/ghostlink/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Ghostlink-Labs/ghostlink/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/ghostlink-laboratories/ghostlink/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ghostlink-laboratories/ghostlink/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
   <img alt="Solana · Anchor 0.32" src="https://img.shields.io/badge/Solana-Anchor%200.32-9945FF.svg">
   <img alt="Groth16 · circom" src="https://img.shields.io/badge/ZK-Groth16%20%C2%B7%20circom-111111.svg">
@@ -20,7 +20,7 @@
   <a href="https://app.ghostlink.software">Devnet demo (V1)</a> ·
   <a href="https://ghostlink.software">Website</a> ·
   <a href="CONTRIBUTING.md">Contribute</a> ·
-  <a href="https://github.com/Ghostlink-Labs/ghostlink/discussions">Discussions</a> ·
+  <a href="https://github.com/ghostlink-laboratories/ghostlink/discussions">Discussions</a> ·
   <a href="https://x.com/Ghostlink_labs">X</a> ·
   <a href="https://t.me/ghostlink_labs">Telegram</a>
 </p>
@@ -49,7 +49,7 @@ GhostLink lets people sign in to a site by proving something about their Solana 
 Check a real zero-knowledge login proof. It takes a few minutes, nearly all of it installing and building. You need Node 22.16 or newer (or Node 24) and pnpm 10; `corepack enable` installs the pinned version. On Windows, if `corepack enable` fails with `EPERM`, run it once in an administrator terminal, or install pnpm with `npm install -g pnpm@10.33.2`.
 
 ```bash
-git clone https://github.com/Ghostlink-Labs/ghostlink.git
+git clone https://github.com/ghostlink-laboratories/ghostlink.git
 cd ghostlink
 corepack enable
 pnpm install --frozen-lockfile
@@ -283,7 +283,7 @@ pnpm test:package    # installs the archives into a clean project and checks the
 | Self-hosted deployments | Supported: generate keys, build, deploy and configure from one [deployment manifest](docs/DEPLOYMENTS.md), then run the five services with one [script](docs/SELF-HOSTING.md). Tested on a local validator with fresh program IDs |
 | Sign-in for any site | A reference [identity app](examples/identity-app) and a [popup handoff](docs/IDENTITY-HANDOFF.md): a site adds a button and never holds the user's identity. [Next.js guide](docs/guides/nextjs-login.md) |
 | A budget for a site's bot | A site can ask for a pocket in the same window, and its server opens it ([guide](docs/guides/bot-budget.md)). New. The whole journey has run against a local validator, never on a public chain |
-| Releases | [v0.2.0](https://github.com/Ghostlink-Labs/ghostlink/releases/tag/v0.2.0): package archives. The development proving files are the ones of [v0.1.0](https://github.com/Ghostlink-Labs/ghostlink/releases/tag/v0.1.0). [Changelog](CHANGELOG.md). Not on npm yet |
+| Releases | [v0.2.0](https://github.com/ghostlink-laboratories/ghostlink/releases/tag/v0.2.0): notes and source. The development proving files are the ones of [v0.1.0](https://github.com/ghostlink-laboratories/ghostlink/releases/tag/v0.1.0). [Changelog](CHANGELOG.md). Not on npm yet |
 | Official public V2 deployment | Not yet; mainnet not yet |
 
 **On the way to mainnet:**
@@ -297,7 +297,7 @@ pnpm test:package    # installs the archives into a clean project and checks the
 - [ ] Public phase-2 trusted-setup ceremony to replace the development keys
 - [ ] External security audit of the circuits, programs and SDK
 - [ ] Token-2022 support, more routes, copy-trading and DCA triggers
-- [ ] Python, Rust and Go clients ([help wanted](https://github.com/Ghostlink-Labs/ghostlink/labels/help%20wanted))
+- [ ] Python, Rust and Go clients ([help wanted](https://github.com/ghostlink-laboratories/ghostlink/labels/help%20wanted))
 - [ ] Capped mainnet pilot
 
 The full checklist, with the evidence each gate needs, is in [mainnet readiness](docs/MAINNET-READINESS.md).
@@ -329,7 +329,7 @@ The full checklist, with the evidence each gate needs, is in [mainnet readiness]
 
 ## Contributing
 
-GhostLink is early, and contributions shape it. Good places to start: the [examples](examples/), issues labelled [`good first issue`](https://github.com/Ghostlink-Labs/ghostlink/labels/good%20first%20issue), tests for authorization and recovery paths, and integrations such as language clients or DEX adapters. Read [CONTRIBUTING.md](CONTRIBUTING.md) to get set up, and follow the [code of conduct](CODE_OF_CONDUCT.md).
+GhostLink is early, and contributions shape it. Good places to start: the [examples](examples/), issues labelled [`good first issue`](https://github.com/ghostlink-laboratories/ghostlink/labels/good%20first%20issue), tests for authorization and recovery paths, and integrations such as language clients or DEX adapters. Read [CONTRIBUTING.md](CONTRIBUTING.md) to get set up, and follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 If GhostLink is useful to you, a star helps other developers find it.
 

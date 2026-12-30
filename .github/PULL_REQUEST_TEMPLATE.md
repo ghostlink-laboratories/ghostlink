@@ -25,4 +25,4 @@ Never include secrets, real keypairs, private RPC URLs or .env contents.
 - [ ] Conventional Commit messages (`feat:`, `fix:`, `docs:`, `test:`, `chore:`)
 - [ ] Regression test added for any authorization, funds or persistence change
 - [ ] Docs updated where behaviour changed
-- [ ] No secrets, keys, private application source or brand assets, in **any** commit: `bash scripts/check-source-scope.sh` passes ([why, and how to fix it](https://github.com/Ghostlink-Labs/ghostlink/blob/main/CONTRIBUTING.md#files-ci-refuses))
+- [ ] No secrets, keys, private application source or brand assets, in **any** commit: `bash scripts/check-source-scope.sh` passes ([why, and how to fix it](https://github.com/ghostlink-laboratories/ghostlink/blob/main/CONTRIBUTING.md#files-ci-refuses))

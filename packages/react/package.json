@@ -11,13 +11,13 @@
     "login",
     "authentication"
   ],
-  "homepage": "https://github.com/Ghostlink-Labs/ghostlink/tree/main/packages/react#readme",
+  "homepage": "https://github.com/ghostlink-laboratories/ghostlink/tree/main/packages/react#readme",
   "bugs": {
-    "url": "https://github.com/Ghostlink-Labs/ghostlink/issues"
+    "url": "https://github.com/ghostlink-laboratories/ghostlink/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Ghostlink-Labs/ghostlink.git",
+    "url": "git+https://github.com/ghostlink-laboratories/ghostlink.git",
     "directory": "packages/react"
   },
   "license": "Apache-2.0",

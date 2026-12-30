@@ -18,7 +18,7 @@ Development networks only. The proving keys made below come from a single-party 
 You need Node 22 or 24, pnpm 10.33.2, and for the local stack the Solana and Anchor toolchains and circom listed in [SETUP.md](../SETUP.md).
 
 ```sh
-git clone https://github.com/Ghostlink-Labs/ghostlink.git
+git clone https://github.com/ghostlink-laboratories/ghostlink.git
 cd ghostlink
 pnpm install --frozen-lockfile
 pnpm -r build

@@ -21,7 +21,7 @@ Operator ports serve metrics on `127.0.0.1` only. Each service's operations guid
 Linux or WSL. The versions are in [setup](SETUP.md#toolchain): Node 22.16 or later (24 works), pnpm 10.33.2, and for building and deploying programs Rust 1.97.1, Agave/Solana 4.4.x and SBF platform tools v1.57. circom 2.2.3 is needed only if you build circuit artifacts yourself.
 
 ```bash
-git clone https://github.com/Ghostlink-Labs/ghostlink.git
+git clone https://github.com/ghostlink-laboratories/ghostlink.git
 cd ghostlink
 pnpm install --frozen-lockfile
 pnpm -r build

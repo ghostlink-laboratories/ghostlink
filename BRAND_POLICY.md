@@ -12,7 +12,7 @@ Keep the distinction clear between your product, the source project and the offi
 
 This repository grants no general permission to adopt the GhostLink logo or product-identifying artwork as the branding of another product, to use confusing official-service claims, or to extract branded graphics from the documentation screenshots for marketing assets.
 
-Use your own branding for a separately operated product. Permission for additional GhostLink asset use should be requested from the maintainers of [Ghostlink-Labs/ghostlink](https://github.com/Ghostlink-Labs/ghostlink). A public permission request should contain no credentials or private materials.
+Use your own branding for a separately operated product. Permission for additional GhostLink asset use should be requested from the maintainers of [ghostlink-laboratories/ghostlink](https://github.com/ghostlink-laboratories/ghostlink). A public permission request should contain no credentials or private materials.
 
 ## Screenshots and legal scope
 

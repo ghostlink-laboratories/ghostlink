@@ -15,7 +15,7 @@
 # root Cargo.toml or from --base-image; pin the Agave release CI builds with.
 # Publish the commit; anyone then runs:
 #   solana-verify verify-from-repo -u <rpc> --program-id <id> \
-#     https://github.com/Ghostlink-Labs/ghostlink --commit-hash <commit> \
+#     https://github.com/ghostlink-laboratories/ghostlink --commit-hash <commit> \
 #     --library-name ghostlink_pocket --mount-path programs/pocket --arch v3
 #
 # A match says nothing about who may upgrade the program next; check its

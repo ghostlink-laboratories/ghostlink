@@ -20,7 +20,7 @@ With [trusted publishing](https://docs.npmjs.com/trusted-publishers), npm accept
 
 | Field | Value |
 | --- | --- |
-| Organization or user | `Ghostlink-Labs` |
+| Organization or user | `ghostlink-laboratories` |
 | Repository | `ghostlink` |
 | Workflow filename | `release.yml` |
 | Environment name | `npm` |
@@ -30,7 +30,7 @@ Or from a terminal, with npm 11.15 or newer and two-factor authentication on you
 
 ```bash
 for package in common sdk verify prover-wasm react service-kit bot; do
-  npm trust github "@ghostlink/$package" --file release.yml --repo Ghostlink-Labs/ghostlink --env npm --allow-publish
+  npm trust github "@ghostlink/$package" --file release.yml --repo ghostlink-laboratories/ghostlink --env npm --allow-publish
 done
 ```
 

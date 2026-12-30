@@ -5,10 +5,10 @@ Thanks for helping build GhostLink. The project is early, so now is a good time 
 ## Ways to help
 
 - **Try the [quickstart](README.md#quickstart)** and open an issue for anything confusing. Fresh eyes find real problems.
-- **Pick up an issue** labelled [`good first issue`](https://github.com/Ghostlink-Labs/ghostlink/labels/good%20first%20issue) or [`help wanted`](https://github.com/Ghostlink-Labs/ghostlink/labels/help%20wanted).
+- **Pick up an issue** labelled [`good first issue`](https://github.com/ghostlink-laboratories/ghostlink/labels/good%20first%20issue) or [`help wanted`](https://github.com/ghostlink-laboratories/ghostlink/labels/help%20wanted).
 - **Add tests.** Regression tests for authorization, funds and persistence are the most valuable.
 - **Improve the developer experience**: error messages, examples, typed APIs, docs.
-- **Build integrations.** Wanted: language clients (Python, Rust, Go), DEX route adapters, Token-2022 extension support and wallet integrations. Open a [feature request](https://github.com/Ghostlink-Labs/ghostlink/issues/new?template=feature_request.yml) first so we can agree on the design.
+- **Build integrations.** Wanted: language clients (Python, Rust, Go), DEX route adapters, Token-2022 extension support and wallet integrations. Open a [feature request](https://github.com/ghostlink-laboratories/ghostlink/issues/new?template=feature_request.yml) first so we can agree on the design.
 
 ## Set up your machine
 
@@ -19,7 +19,7 @@ Thanks for helping build GhostLink. The project is early, so now is a good time 
 | Circuits | circom 2.2.3 and the TypeScript setup above |
 
 ```bash
-git clone https://github.com/Ghostlink-Labs/ghostlink.git
+git clone https://github.com/ghostlink-laboratories/ghostlink.git
 cd ghostlink
 corepack enable
 pnpm install --frozen-lockfile
@@ -43,7 +43,7 @@ Install `node_modules` separately on each operating system. Copying it between W
 
 The programs build only on Linux. On Windows or a Mac, the quickest way is the container in `.devcontainer/`: it has Node, pnpm, Rust, Agave and the platform tools at the versions CI uses, and it checks the same SHA-256 digests.
 
-- **On your machine:** install Docker and the [Dev Containers](https://code.visualstudio.com/docs/devcontainers/containers) extension for VS Code, then run "Dev Containers: Clone Repository in Container Volume" and give it `https://github.com/Ghostlink-Labs/ghostlink`. A volume keeps the files on a Linux disk; a folder opened from Windows works too, but builds are much slower.
+- **On your machine:** install Docker and the [Dev Containers](https://code.visualstudio.com/docs/devcontainers/containers) extension for VS Code, then run "Dev Containers: Clone Repository in Container Volume" and give it `https://github.com/ghostlink-laboratories/ghostlink`. A volume keeps the files on a Linux disk; a folder opened from Windows works too, but builds are much slower.
 - **In the browser:** Code → Codespaces → Create codespace. GitHub gives personal accounts a monthly free allowance; choose a machine with at least 8 GB of memory.
 
 The first start downloads about 1 GB and builds the TypeScript packages. The Solana tools exist only for x86-64, so on a Mac with an Apple chip the container runs under emulation: it works, but slowly. For circuit work, add circom afterwards with `bash scripts/install-solana-tools.sh ~/.local/share/ghostlink-tools circom`.
@@ -71,7 +71,7 @@ Known advisories in our dependencies are checked apart from that, by the `depend
 3. Open the pull request with the template. Start with one plain-language paragraph, then **What changed**, **How it was tested** and **Risks**.
 4. Add a regression test for anything that could move funds, weaken authorization or lose persisted state.
 
-**"Closed" can mean your work is in.** Your commits often reach `main` through a maintainer's pull request, with you as the author. GitHub then shows yours as closed, not merged, so we add the label [`landed`](https://github.com/Ghostlink-Labs/ghostlink/pulls?q=label%3Alanded) and link the commits.
+**"Closed" can mean your work is in.** Your commits often reach `main` through a maintainer's pull request, with you as the author. GitHub then shows yours as closed, not merged, so we add the label [`landed`](https://github.com/ghostlink-laboratories/ghostlink/pulls?q=label%3Alanded) and link the commits.
 
 Changes to authorization rules, account layouts, proof public inputs or the trust model need a short decision record in [`docs/adr/`](docs/adr/). Read the [threat model](docs/THREAT-MODEL.md) first. A maintainer can help you write it.
 
@@ -116,15 +116,15 @@ If you need one of these file types for a good reason, ask in an issue first.
 
 ## Asking questions
 
-- **How do I…, is this a good idea, what are you building:** [GitHub Discussions](https://github.com/Ghostlink-Labs/ghostlink/discussions).
-- **Something is broken, or a doc is wrong:** [an issue](https://github.com/Ghostlink-Labs/ghostlink/issues/new/choose).
+- **How do I…, is this a good idea, what are you building:** [GitHub Discussions](https://github.com/ghostlink-laboratories/ghostlink/discussions).
+- **Something is broken, or a doc is wrong:** [an issue](https://github.com/ghostlink-laboratories/ghostlink/issues/new/choose).
 - **A vulnerability:** privately, as in [SECURITY.md](SECURITY.md).
 
 There is no support contract and no private support channel. No maintainer will ever ask you for a seed phrase, a private key or a payment.
 
 ## How the project is run
 
-GhostLink is run by its maintainers, the owners of the [Ghostlink-Labs](https://github.com/Ghostlink-Labs) account, who review and merge pull requests and make releases. Anyone can propose a change. Small decisions are made in the pull request. Decisions about authorization, account layouts, proofs, the trust model or public APIs are written down in [`docs/adr/`](docs/adr/) with the alternatives, so that anyone can see why and argue for something else later. A maintainer decides when people disagree, and gives the reason in public. Regular contributors can be asked to become maintainers.
+GhostLink is run by its maintainers, the owners of the [ghostlink-laboratories](https://github.com/ghostlink-laboratories) account, who review and merge pull requests and make releases. Anyone can propose a change. Small decisions are made in the pull request. Decisions about authorization, account layouts, proofs, the trust model or public APIs are written down in [`docs/adr/`](docs/adr/) with the alternatives, so that anyone can see why and argue for something else later. A maintainer decides when people disagree, and gives the reason in public. Regular contributors can be asked to become maintainers.
 
 We aim for a first answer to issues and pull requests within a week, and within three working days for security reports. The project is small, so sometimes it takes longer; a friendly reminder after a week is welcome.
 

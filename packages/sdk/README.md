@@ -6,7 +6,7 @@ For Telegram backend authentication, encrypted session storage and confirmed con
 
 ## Install from reviewed source
 
-Use Node 22 and pnpm 10.33.2. From a reviewed checkout of `Ghostlink-Labs/ghostlink`:
+Use Node 22 and pnpm 10.33.2. From a reviewed checkout of `ghostlink-laboratories/ghostlink`:
 
 ```sh
 pnpm install --frozen-lockfile

@@ -13,13 +13,13 @@
     "wallet-standard",
     "trading-bot"
   ],
-  "homepage": "https://github.com/Ghostlink-Labs/ghostlink/tree/main/packages/sdk#readme",
+  "homepage": "https://github.com/ghostlink-laboratories/ghostlink/tree/main/packages/sdk#readme",
   "bugs": {
-    "url": "https://github.com/Ghostlink-Labs/ghostlink/issues"
+    "url": "https://github.com/ghostlink-laboratories/ghostlink/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Ghostlink-Labs/ghostlink.git",
+    "url": "git+https://github.com/ghostlink-laboratories/ghostlink.git",
     "directory": "packages/sdk"
   },
   "license": "Apache-2.0",

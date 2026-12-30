@@ -6,7 +6,7 @@ GhostLink is experimental software for local development and test networks. Its 
 
 Report vulnerabilities privately. Never use a public issue, pull request or discussion.
 
-1. Use [private vulnerability reporting](https://github.com/Ghostlink-Labs/ghostlink/security/advisories/new): Security tab → "Report a vulnerability". Only the maintainers can read it, and you can discuss the fix there.
+1. Use [private vulnerability reporting](https://github.com/ghostlink-laboratories/ghostlink/security/advisories/new): Security tab → "Report a vulnerability". Only the maintainers can read it, and you can discuss the fix there.
 2. If that page does not work for you, open an issue titled **"Private security contact request"** with no details, and a maintainer will arrange a private channel.
 
 Include the affected revision, the component, expected and observed behaviour, and a minimal reproduction on a local validator with disposable keys. Never include live secrets. Do not test against other people's deployments, pockets or funds.
