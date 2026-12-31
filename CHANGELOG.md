@@ -4,6 +4,10 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-31
+
+A small release. The programs can be deployed on Solana again, and there is a public demo to try. The protocol, the accounts and the package APIs did not change, and a deployment of 0.2.0 keeps its program IDs. Still experimental: development proving keys, no external audit, not for real funds, and not on npm yet.
+
 ### Added
 
 - A public demo of this version on devnet: [demo.ghostlink.software](https://demo.ghostlink.software) with the identity app at [id.ghostlink.software](https://id.ghostlink.software). The documentation names its program IDs and says [what it is for](docs/DEPLOYMENTS.md#the-public-devnet-demo). Try it with a spare wallet; do not build on it.

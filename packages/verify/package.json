@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/verify",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Server-side GhostLink login verification: check a proof, the domain it is bound to, and the roots it was built against — no transaction needed.",
   "keywords": [
     "ghostlink",

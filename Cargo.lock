@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "ghostlink-census"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anchor-lang",
  "bytemuck",
@@ -1555,14 +1555,14 @@ dependencies = [
 
 [[package]]
 name = "ghostlink-cpi-caller"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anchor-lang",
 ]
 
 [[package]]
 name = "ghostlink-itests"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "borsh 1.8.1",
  "bs58",
@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "ghostlink-pocket"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anchor-lang",
  "ghostlink-verifier",
@@ -1596,7 +1596,7 @@ dependencies = [
 
 [[package]]
 name = "ghostlink-registry"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anchor-lang",
  "bs58",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "ghostlink-verifier"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "groth16-solana",
  "num-bigint",

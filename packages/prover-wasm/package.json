@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/prover-wasm",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Browser prover for GhostLink with artifact integrity checks; proves in a Web Worker or on the calling thread.",
   "keywords": [
     "ghostlink",

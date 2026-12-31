@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/relayer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "The fee payer. Accepts registration bundles, session openings, census cranks and owner actions; builds and pays for the transaction. Carries liveness only — every instruction it submits carries the user's signature or proof.",
   "license": "Apache-2.0",

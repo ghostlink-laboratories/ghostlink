@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/solver",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Localnet reference solver with encrypted transaction persistence, explicit confirmation states and atomic bounded-intent settlement.",
   "license": "Apache-2.0",

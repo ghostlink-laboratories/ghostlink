@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/bot",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Localnet candidate for authenticated Telegram bot onboarding and encrypted delegated session storage.",
   "keywords": ["ghostlink", "solana", "telegram", "telegram-bot", "trading-bot", "session-keys", "delegation"],
   "homepage": "https://github.com/ghostlink-laboratories/ghostlink/tree/main/packages/bot#readme",

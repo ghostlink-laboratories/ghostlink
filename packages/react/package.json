@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/react",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "React bindings for GhostLink: a provider, a useGhostLink hook and a drop-in ContinueWithGhostLink button.",
   "keywords": [
     "ghostlink",

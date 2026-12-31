@@ -284,7 +284,7 @@ pnpm test:package    # installs the archives into a clean project and checks the
 | Self-hosted deployments | Supported: generate keys, build, deploy and configure from one [deployment manifest](docs/DEPLOYMENTS.md), then run the five services with one [script](docs/SELF-HOSTING.md). Tested on a local validator with fresh program IDs |
 | Sign-in for any site | A reference [identity app](examples/identity-app) and a [popup handoff](docs/IDENTITY-HANDOFF.md): a site adds a button and never holds the user's identity. [Next.js guide](docs/guides/nextjs-login.md) |
 | A budget for a site's bot | A site can ask for a pocket in the same window, and its server opens it ([guide](docs/guides/bot-budget.md)). New. The whole journey has run against a local validator, never on a public chain |
-| Releases | [v0.2.0](https://github.com/ghostlink-laboratories/ghostlink/releases/tag/v0.2.0): notes and source. The development proving files are the ones of [v0.1.0](https://github.com/ghostlink-laboratories/ghostlink/releases/tag/v0.1.0). [Changelog](CHANGELOG.md). Not on npm yet |
+| Releases | [v0.2.1](https://github.com/ghostlink-laboratories/ghostlink/releases/tag/v0.2.1): package archives. The development proving files are the ones of [v0.1.0](https://github.com/ghostlink-laboratories/ghostlink/releases/tag/v0.1.0). [Changelog](CHANGELOG.md). Not on npm yet |
 | Mainnet | Not yet |
 
 **On the way to mainnet:**

@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/actions",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Solana Actions (Blinks) endpoint: builds pocket deposit transactions for the user's own wallet to simulate and sign. The wallet's simulation — and the SDK recomputing the pocket address — is the safety story.",
   "license": "Apache-2.0",

@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/e2e",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Localnet end-to-end: boots the services in-process against a real validator and walks the whole user journey over HTTP — register, snapshot, prove, open a session, fund through the Blink, fill through the solver, sweep home.",
   "license": "Apache-2.0",

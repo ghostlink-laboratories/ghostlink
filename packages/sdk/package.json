@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/sdk",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Experimental browser and Node.js SDK for GhostLink identity proofs, policy-controlled pockets and delegated bot sessions. Development networks only.",
   "keywords": [
     "ghostlink",

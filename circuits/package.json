@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/circuits",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "GhostLink zero-knowledge circuits: login (the main proof) and owner (sweep, changes, revoke). Compiled with circom; tests check witnesses against the shared fixture vectors.",
   "license": "Apache-2.0",

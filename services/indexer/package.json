@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/indexer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Rebuilds the registry and census Merkle trees from on-chain events and serves paths and roots. Carries no trust: the SDK verifies every served path against an on-chain root.",
   "license": "Apache-2.0",

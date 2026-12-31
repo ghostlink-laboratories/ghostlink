@@ -1,6 +1,6 @@
 {
   "name": "@ghostlink/common",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Shared encodings, hashes, Merkle trees, intent schema and PDA derivation for GhostLink. The fixture vectors in fixtures/vectors.json are the contract between TypeScript, Rust and circom.",
   "keywords": [
     "ghostlink",
