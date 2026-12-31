@@ -12,6 +12,10 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 
 - The project moved to [ghostlink-laboratories/ghostlink](https://github.com/ghostlink-laboratories/ghostlink) on GitHub. The history and the tags are the same; issues and pull requests did not move. Update your clone with `git remote set-url origin https://github.com/ghostlink-laboratories/ghostlink.git`.
 
+### Security
+
+- `ws`, which `@solana/web3.js` brings in, is updated to 7.5.16 and 8.23.4. Earlier versions let a malicious WebSocket peer stall the process ([GHSA-25qv-j4h4-x525](https://github.com/advisories/GHSA-25qv-j4h4-x525), [GHSA-8862-65x6-997w](https://github.com/advisories/GHSA-8862-65x6-997w)). If you installed the packages in your own project, update `ws` there too.
+
 ### Fixed
 
 - The programs can be deployed again. In December 2026 Solana stopped accepting programs in sBPF versions before v3 on every cluster ([SIMD-0500](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0500-disable-deployment-of-sbpf-v0-v1-v2.md)), and 0.2.0 builds v0: its deploy fails with `Detected sbpf_version required by the executable which are not enabled`, after the program bytes were uploaded. The scripts now build v3, and need Agave 4.3 or later and platform tools v1.57. `deploy-programs.sh` refuses an older build before it sends anything. The program source did not change. If a deploy of 0.2.0 failed this way, close its buffer to get the SOL back ([deployments](docs/DEPLOYMENTS.md#4-deploy)).
