@@ -1,6 +1,6 @@
 # ADR 0010: Pocket approval through the identity handoff
 
-Status: implemented development candidate, 2026-12-28. Not deployed and not independently reviewed. Amends [ADR 0008](0008-identity-handoff.md) ("Login only"). Protocol version stays 1; the messages and checks are specified in [IDENTITY-HANDOFF.md](../IDENTITY-HANDOFF.md#asking-for-a-pocket). Programs and circuits are unchanged.
+Status: implemented development candidate, 2026-12-28. Deployed only for the [devnet demo](../DEPLOYMENTS.md#the-public-devnet-demo), not independently reviewed. Amends [ADR 0008](0008-identity-handoff.md) ("Login only"). Protocol version stays 1; the messages and checks are specified in [IDENTITY-HANDOFF.md](../IDENTITY-HANDOFF.md#asking-for-a-pocket). Programs and circuits are unchanged.
 
 ## Context
 

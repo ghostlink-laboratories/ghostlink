@@ -85,6 +85,14 @@ With it `npm audit` reports nothing for our packages' dependencies. Before each 
 npm view @solana/web3.js@1 version dependencies.jayson
 ```
 
+## Known advisories in Cargo.lock
+
+A scan of `Cargo.lock` reports three advisories: `ed25519-dalek` 1.0.1, and through it `curve25519-dalek` 3.2.0 and `rand` 0.7.3. They come from `agave-precompiles`, which LiteSVM needs and which pins that exact version, also in its newest release (checked on 2026-12-31 with 4.5.2 and 5.0.0-beta.0). Only the integration tests in `programs/itests` use it, with throwaway keys. No program, package or service contains it. To check that this is still so:
+
+```bash
+cargo tree --locked --workspace -e no-dev -i ed25519-dalek@1.0.1   # "nothing to print"
+```
+
 ## GitHub release and proving files
 
 Each tagged release carries the package archives (`pnpm pack:bot` writes them and `SHA256SUMS` to `artifacts/sdk/`). A release that changes the verifying keys also carries the development proving files that match them: `login.wasm`, `login_dev.zkey`, `owner.wasm` and `owner_dev.zkey`. Other releases keep using the files of the release the pins name. `circuits/keys/proving-artifacts.json` pins their release, sizes and SHA-256 digests, and `node scripts/proving-artifacts.mjs fetch` downloads and checks them.

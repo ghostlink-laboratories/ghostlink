@@ -1,6 +1,6 @@
 # @ghostlink/react
 
-A React button for private sign-in with GhostLink. The button opens the user's identity app in a small window, the user approves there, and your page gets a login proof to send to your server. Your site never holds the user's identity. **Experimental: it runs on a local validator out of the box, and on other networks with your own [deployment](../../docs/DEPLOYMENTS.md); there is no official public deployment yet.**
+A React button for private sign-in with GhostLink. The button opens the user's identity app in a small window, the user approves there, and your page gets a login proof to send to your server. Your site never holds the user's identity. **Experimental: it runs on a local validator out of the box, and on other networks with your own [deployment](../../docs/DEPLOYMENTS.md). The maintainers run only a [devnet demo](../../docs/DEPLOYMENTS.md#the-public-devnet-demo).**
 
 ## Sign in to your site
 

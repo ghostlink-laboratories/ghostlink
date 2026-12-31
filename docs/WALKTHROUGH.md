@@ -1,6 +1,6 @@
 # App walkthrough
 
-These screenshots show the **hosted devnet app** at [app.ghostlink.software](https://app.ghostlink.software), which runs the earlier V1 protocol deployment. The code in this repository is the newer V2 protocol, tested on a local validator. The screens were captured on 17 October 2026 directly from the running app with a fresh, disposable demo identity. No real wallet, personal balance or seed phrase appears, and empty balances are intentional: the images illustrate the controls, not a successful trade.
+These screenshots show the **hosted devnet app** at [app.ghostlink.software](https://app.ghostlink.software), which runs the earlier V1 protocol deployment. The code in this repository is the newer V2 protocol; its own [sign-in demo](DEPLOYMENTS.md#the-public-devnet-demo) looks different. The screens were captured on 17 October 2026 directly from the running app with a fresh, disposable demo identity. No real wallet, personal balance or seed phrase appears, and empty balances are intentional: the images illustrate the controls, not a successful trade.
 
 The application source is private. The screenshots have their own [image terms](media/screenshots/LICENSE.md).
 

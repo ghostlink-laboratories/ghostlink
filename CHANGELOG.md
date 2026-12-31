@@ -4,6 +4,10 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 
 ## Unreleased
 
+### Added
+
+- A public demo of this version on devnet: [demo.ghostlink.software](https://demo.ghostlink.software) with the identity app at [id.ghostlink.software](https://id.ghostlink.software). The documentation names its program IDs and says [what it is for](docs/DEPLOYMENTS.md#the-public-devnet-demo). Try it with a spare wallet; do not build on it.
+
 ### Changed
 
 - The project moved to [ghostlink-laboratories/ghostlink](https://github.com/ghostlink-laboratories/ghostlink) on GitHub. The history and the tags are the same; issues and pull requests did not move. Update your clone with `git remote set-url origin https://github.com/ghostlink-laboratories/ghostlink.git`.

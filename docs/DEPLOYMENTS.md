@@ -2,11 +2,29 @@
 
 A **deployment** is one set of GhostLink programs on one chain: a registry, a census and a Pocket program at three program IDs, built with one pair of verifying keys. Anyone can create their own, free, from this repository: generate three program keypairs, build the programs for them, deploy them with your own wallet and point the SDK, services and bot at the result.
 
-There is still **no official public GhostLink V2 deployment**. A deployment you create is yours: you choose its keys, pay for it, hold its upgrade authority and answer for its security. The development proving keys in this repository come from a single-party setup, so whoever ran it could forge proofs; do not hold real funds in a deployment built with them (see [ceremony](CEREMONY.md) and [mainnet readiness](MAINNET-READINESS.md)).
+The maintainers run one deployment of this version, a [demo on devnet](#the-public-devnet-demo). There is none on mainnet. A deployment you create is yours: you choose its keys, pay for it, hold its upgrade authority and answer for its security. The development proving keys in this repository come from a single-party setup, so whoever ran it could forge proofs; do not hold real funds in a deployment built with them (see [ceremony](CEREMONY.md) and [mainnet readiness](MAINNET-READINESS.md)).
 
 **Every version with a new pocket account needs new program IDs.** This source reads and writes `PocketV4` accounts only ([ADR 0009](adr/0009-cluster-time-and-owner-actions.md)). There is no migration: a `PocketV3` or older pocket stays with the programs that made it. If you run a deployment with such pockets, do not upgrade its programs to this source, which would lock them. Create a second deployment, keep the old programs and services running, and have each owner sweep their old pocket home with the matching earlier SDK.
 
 The design and the alternatives considered are in [ADR 0007](adr/0007-deployment-manifest.md).
+
+## The public devnet demo
+
+[demo.ghostlink.software](https://demo.ghostlink.software) is a small site with private sign-in, and [id.ghostlink.software](https://id.ghostlink.software) is the identity app it opens. They run this version against our own programs on devnet:
+
+| Program | ID |
+| --- | --- |
+| registry | `HjrpxXoQzM78y3koBEji5BquUjWSna11zCrS3Q7syk6y` |
+| census | `6ztUKGdnDbx28ZJm8dSL1Sv3JU5T1d8ue7QrVMUtefNo` |
+| pocket | `D8dubXsuAg5dkgtK5EUFD8gAYWE5WQPwXKFrTsuWPSuk` |
+
+It is there to try, not to build on:
+
+- Use a spare wallet and test tokens. The proving keys are the development keys of this repository, and nothing has been independently audited.
+- It can be slow, stop, or be reset to new program IDs without notice. An identity registered there does not move to another deployment.
+- Its indexer and relayer are not a public service. For your own site or bot, create your own deployment as described below.
+
+The app at [app.ghostlink.software](https://app.ghostlink.software) is older. It runs the V1 programs listed in [DEVNET.md](DEVNET.md), which this version does not work with.
 
 ## The deployment manifest
 

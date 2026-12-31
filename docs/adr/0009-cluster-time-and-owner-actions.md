@@ -1,6 +1,6 @@
 # ADR 0009: Cluster time, independent owner actions and price age
 
-Status: implemented development candidate, 2026-12-28. Not deployed and not independently audited. Amends [ADR 0002](0002-open-source-review.md) (freshness of owner actions), [ADR 0003](0003-session-authorization-v2.md) and [ADR 0004](0004-bounded-speculative-trading.md) (sessions and policy changes), [ADR 0005](0005-census-spam-resistance.md) (durations, native snapshots) and [ADR 0006](0006-pocket-hardening.md) (daily windows, revocation, price freshness).
+Status: implemented development candidate, 2026-12-28. Deployed only for the [devnet demo](../DEPLOYMENTS.md#the-public-devnet-demo), not independently audited. Amends [ADR 0002](0002-open-source-review.md) (freshness of owner actions), [ADR 0003](0003-session-authorization-v2.md) and [ADR 0004](0004-bounded-speculative-trading.md) (sessions and policy changes), [ADR 0005](0005-census-spam-resistance.md) (durations, native snapshots) and [ADR 0006](0006-pocket-hardening.md) (daily windows, revocation, price freshness).
 
 ## Context
 

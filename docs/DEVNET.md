@@ -1,12 +1,14 @@
-# Devnet
+# Devnet (V1)
 
-> V2 candidate notice: this page records the preserved **V1** deployment. The commands and results below are historical V1 procedures, not runnable V2 release instructions. V2 changes the login proof and session instruction. Its program IDs default to these V1 addresses, so the SDK, services and bot refuse devnet unless given a [deployment manifest](DEPLOYMENTS.md) for different programs, and `scripts/deploy-programs.sh` refuses these IDs on every cluster. To run V2 on devnet, create your own deployment. The historical devnet runner is retired; the local validator runner refuses funded payer keys and public-chain genesis. The pocket account has changed again since: this source reads and writes `PocketV4` only, no pocket of an earlier version is migrated to it, and there is no official deployment of it on devnet or mainnet. See [ADR 0003](adr/0003-session-authorization-v2.md), [ADR 0007](adr/0007-deployment-manifest.md) and [ADR 0009](adr/0009-cluster-time-and-owner-actions.md). The private live app remains on its compatible V1 code.
+> Looking for the current version? Its public demo and program IDs are in [deployments](DEPLOYMENTS.md#the-public-devnet-demo).
+
+> V2 candidate notice: this page records the preserved **V1** deployment. The commands and results below are historical V1 procedures, not runnable V2 release instructions. V2 changes the login proof and session instruction. Its program IDs default to these V1 addresses, so the SDK, services and bot refuse devnet unless given a [deployment manifest](DEPLOYMENTS.md) for different programs, and `scripts/deploy-programs.sh` refuses these IDs on every cluster. To run V2 on devnet, create your own deployment. The historical devnet runner is retired; the local validator runner refuses funded payer keys and public-chain genesis. The pocket account has changed again since: this source reads and writes `PocketV4` only, no pocket of an earlier version is migrated to it, and its only deployment by the maintainers is the [devnet demo](DEPLOYMENTS.md#the-public-devnet-demo), with other program IDs. See [ADR 0003](adr/0003-session-authorization-v2.md), [ADR 0007](adr/0007-deployment-manifest.md) and [ADR 0009](adr/0009-cluster-time-and-owner-actions.md). The app at app.ghostlink.software remains on its compatible V1 code.
 
 > Updated 2026-10-16: the reviewed Pocket program is deployed at a fresh devnet address. The old program and its seven legacy accounts were preserved. The V1 clients of that release target its 2,089-byte layout; they do not migrate or reinterpret older accounts. See [ADR 0002](adr/0002-open-source-review.md).
 
 Devnet is Solana's public test network. This deployment uses development proving keys and test tokens. Mainnet requires separate security review, a production key ceremony and explicit release authorization.
 
-## Current devnet program IDs
+## V1 devnet program IDs
 
 | Program | ID |
 | --- | --- |

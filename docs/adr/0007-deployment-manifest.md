@@ -1,6 +1,6 @@
 # ADR 0007: Deployment manifests for self-hosted deployments
 
-Status: implemented development candidate, 2026-11-10. Not deployed by the maintainers; there is still no official public V2 deployment. Builds on [ADR 0003](0003-session-authorization-v2.md), which binds the three program IDs into every pocket authorization.
+Status: implemented development candidate, 2026-11-10. The maintainers deployed it once, in December 2026, for the [devnet demo](../DEPLOYMENTS.md#the-public-devnet-demo). Builds on [ADR 0003](0003-session-authorization-v2.md), which binds the three program IDs into every pocket authorization.
 
 ## Context
 

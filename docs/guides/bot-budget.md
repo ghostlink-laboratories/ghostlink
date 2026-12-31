@@ -2,7 +2,7 @@
 
 This guide lets a website's bot trade for a user with money the user set aside, within rules the user approved. The website asks for it in the same window that signs the user in. Read the [Next.js login guide](nextjs-login.md) first: this one starts where it ends, with a signed-in user.
 
-**Development networks only.** Nothing here has been audited, and there is no official deployment. Trades inside the rules can still lose money, and this guide does not include a bot.
+**Development networks only.** Nothing here has been audited, and the maintainers run only a [devnet demo](../DEPLOYMENTS.md#the-public-devnet-demo), which is not for building on. Trades inside the rules can still lose money, and this guide does not include a bot.
 
 ## The words used here
 

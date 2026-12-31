@@ -1,6 +1,6 @@
 # GhostLink SDK
 
-Experimental TypeScript/JavaScript SDK for Solana identity proofs and policy-controlled pockets. Node.js bot backends and browser applications can use the same intent format. **V2 candidate: no official public deployment.** It runs on a local validator by default, and on devnet or mainnet only against a [deployment](../../docs/DEPLOYMENTS.md) you create and pass as a manifest. This is not an integration with any named trading bot, and installing it does not grant a bot permission to trade.
+Experimental TypeScript/JavaScript SDK for Solana identity proofs and policy-controlled pockets. Node.js bot backends and browser applications can use the same intent format. **V2 candidate: the maintainers run only a [devnet demo](../../docs/DEPLOYMENTS.md#the-public-devnet-demo).** It runs on a local validator by default, and on devnet or mainnet only against a [deployment](../../docs/DEPLOYMENTS.md) you create and pass as a manifest. This is not an integration with any named trading bot, and installing it does not grant a bot permission to trade.
 
 For Telegram backend authentication, encrypted session storage and confirmed consent checks, see the separate [`@ghostlink/bot` package](../bot/README.md). It uses this SDK without sharing owner identity secrets with the bot.
 

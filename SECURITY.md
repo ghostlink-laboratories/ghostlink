@@ -14,7 +14,7 @@ Include the affected revision, the component, expected and observed behaviour, a
 ## Scope
 
 - The `main` branch: programs, circuits, SDKs, verifier, reference services and scripts. Report against the latest commit.
-- The hosted devnet demonstration at app.ghostlink.software is operated separately and runs an earlier protocol version with test tokens. Report problems with it the same way, and do not disrupt shared infrastructure or other users.
+- The public devnet demo at demo.ghostlink.software and id.ghostlink.software, which runs this version ([what it is](docs/DEPLOYMENTS.md#the-public-devnet-demo)), and the app at app.ghostlink.software, which runs an earlier protocol version with test tokens. Report problems with them the same way, and do not disrupt shared infrastructure or other users.
 
 We aim for a first reply within three working days and tell you what we found and when we expect a fix. That is an aim, not a guarantee: the project is small. There is no bug bounty yet. Please give us a reasonable time to fix the problem before you publish it; we credit you in the advisory if you want that.
 

@@ -17,7 +17,7 @@
   <a href="#words-you-will-meet">Concepts</a> ·
   <a href="#packages">Packages</a> ·
   <a href="#documentation">Docs</a> ·
-  <a href="https://app.ghostlink.software">Devnet demo (V1)</a> ·
+  <a href="https://demo.ghostlink.software">Devnet demo</a> ·
   <a href="https://ghostlink.software">Website</a> ·
   <a href="CONTRIBUTING.md">Contribute</a> ·
   <a href="https://github.com/ghostlink-laboratories/ghostlink/discussions">Discussions</a> ·
@@ -40,7 +40,7 @@ GhostLink lets people sign in to a site by proving something about their Solana 
 >
 > - **No external security audit** has been done of the circuits, the programs or the SDK.
 > - **Development proving keys.** They come from a single-party setup, so whoever ran it could forge proofs.
-> - **Local and test networks only.** The code on `main` runs on a local validator out of the box. There is no official public devnet or mainnet deployment. You can [create your own](docs/DEPLOYMENTS.md) with your own program keys; the SDK and the services refuse public clusters without such a deployment manifest.
+> - **Local and test networks only.** The code on `main` runs on a local validator out of the box. We run one [public demo on devnet](docs/DEPLOYMENTS.md#the-public-devnet-demo) for trying the sign-in with a test wallet. It is not a service to build on, and there is no mainnet deployment. You can [create your own](docs/DEPLOYMENTS.md) with your own program keys; the SDK and the services refuse public clusters without such a deployment manifest.
 >
 > See [project status](#project-status) for what is tested and what is missing.
 
@@ -279,12 +279,13 @@ pnpm test:package    # installs the archives into a clean project and checks the
 | --- | --- |
 | Programs, circuits, SDK and services (V2 protocol) | Built and tested. CI runs more than 590 automated tests: TypeScript, Rust, LiteSVM program flows, circuits, runnable examples and installed-package checks |
 | Full journey on a local validator | Passing: register, snapshot, consent, prove, open, fund, trade and recover |
-| [Hosted devnet app](https://app.ghostlink.software) | Live with test tokens, running the earlier V1 deployment. [Walkthrough](docs/WALKTHROUGH.md) |
+| [Sign-in demo](https://demo.ghostlink.software) | Live on devnet, running this version (V2) with its own [identity app](https://id.ghostlink.software). Use a spare wallet. [What it is and is not](docs/DEPLOYMENTS.md#the-public-devnet-demo) |
+| [Earlier V1 app](https://app.ghostlink.software) | Live on devnet with test tokens, running the earlier V1 deployment. [Walkthrough](docs/WALKTHROUGH.md) |
 | Self-hosted deployments | Supported: generate keys, build, deploy and configure from one [deployment manifest](docs/DEPLOYMENTS.md), then run the five services with one [script](docs/SELF-HOSTING.md). Tested on a local validator with fresh program IDs |
 | Sign-in for any site | A reference [identity app](examples/identity-app) and a [popup handoff](docs/IDENTITY-HANDOFF.md): a site adds a button and never holds the user's identity. [Next.js guide](docs/guides/nextjs-login.md) |
 | A budget for a site's bot | A site can ask for a pocket in the same window, and its server opens it ([guide](docs/guides/bot-budget.md)). New. The whole journey has run against a local validator, never on a public chain |
 | Releases | [v0.2.0](https://github.com/ghostlink-laboratories/ghostlink/releases/tag/v0.2.0): notes and source. The development proving files are the ones of [v0.1.0](https://github.com/ghostlink-laboratories/ghostlink/releases/tag/v0.1.0). [Changelog](CHANGELOG.md). Not on npm yet |
-| Official public V2 deployment | Not yet; mainnet not yet |
+| Mainnet | Not yet |
 
 **On the way to mainnet:**
 

@@ -1,6 +1,6 @@
 # GhostLink bot backend
 
-Experimental Node.js backend for Telegram Mini App authentication, public-key consent requests, encrypted bot session storage and constrained intent signing. **V2 candidate with no official public deployment. No real-funds approval or commercial bot integration is implied.** The owner proving interface is a separate trusted application; no product interface is included here.
+Experimental Node.js backend for Telegram Mini App authentication, public-key consent requests, encrypted bot session storage and constrained intent signing. **V2 candidate; the maintainers run only a [devnet demo](../../docs/DEPLOYMENTS.md#the-public-devnet-demo). No real-funds approval or commercial bot integration is implied.** The owner proving interface is a separate trusted application; no product interface is included here.
 
 Use Node 22.16+ within the 22 release line, or Node 24. `node:sqlite` is experimental in these runtimes; later major versions require validation before support. The package contains no browser bundle. ESM imports and CommonJS dynamic imports are supported.
 

@@ -2,7 +2,7 @@
 
 The TypeScript workspaces run on Node. Solana binaries and circuit compilation use Linux; Windows developers can use WSL, and everyone can use the [development container](../CONTRIBUTING.md#development-container), which has the whole toolchain below. Use test assets only.
 
-By default the V2 candidate runs on a disposable local validator with the committed program IDs. Its login proofs and `open_session_v2` instruction are incompatible with the preserved V1 devnet deployment at those same IDs, so the SDK and services refuse devnet and mainnet unless you give them a [deployment manifest](DEPLOYMENTS.md) for your own programs ([ADR 0003](adr/0003-session-authorization-v2.md), [ADR 0007](adr/0007-deployment-manifest.md)). There is no official public V2 deployment.
+By default the V2 candidate runs on a disposable local validator with the committed program IDs. Its login proofs and `open_session_v2` instruction are incompatible with the preserved V1 devnet deployment at those same IDs, so the SDK and services refuse devnet and mainnet unless you give them a [deployment manifest](DEPLOYMENTS.md) for your own programs ([ADR 0003](adr/0003-session-authorization-v2.md), [ADR 0007](adr/0007-deployment-manifest.md)). The maintainers run one V2 deployment, a [demo on devnet](DEPLOYMENTS.md#the-public-devnet-demo).
 
 ## Toolchain
 
