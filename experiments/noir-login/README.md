@@ -43,12 +43,32 @@ ProveKit turns the program into 18,353 constraints. The circom circuit has 30,13
 For comparison, today's Groth16 proof of the same login on the same laptop (snarkjs, Node on Windows, 20 threads) takes
 about 0.6 s, or 2.4 s on one thread. Its proof is 256 bytes and its proving key is 13 MB.
 
+## In a browser
+
+The same proof in headless Chrome 159 on the same laptop, with ProveKit compiled to WebAssembly and Noir's own package
+working out the witness. Median of 6 runs, from key and inputs in memory to a finished proof.
+
+| | 4 threads | 1 thread |
+| --- | --- | --- |
+| WHIR, `sha256` | 0.58 s | 0.69 s |
+| WHIR, `skyscraper` | 0.62 s | 0.81 s |
+| Groth16 today, snarkjs | 0.57 s (uses all 20 threads) | 2.43 s |
+
+So on a fast laptop a user would notice no difference. On one thread WHIR is about three times faster, which is
+promising for phones but is not a phone measurement.
+
+Most of the WHIR time is not the proof: with `sha256` and 4 threads, loading the key takes 0.25 s, working out the
+witness 0.22 s and proving 0.10 s. The key could be kept loaded between logins. The first login also downloads
+about 10.5 MB of WebAssembly before compression, plus the 1 MB key; today it downloads about 16 MB.
+
+The WebAssembly was not run through `wasm-opt`. The page we used is not in this repository yet.
+
 ## What this does not tell us
 
-- **Browsers and phones.** These are native numbers. WebAssembly will be slower, and we have not measured by how much.
+- **Phones.** Nobody has measured one yet.
 - **On-chain use.** A proof this size does not fit in a Solana transaction, so this helps sign-in, where a server
   checks the proof. `open_session_v2` checks the login proof on-chain and still needs another answer.
 - **Security.** We have not reviewed ProveKit, WHIR's parameters or this program.
 
-If you can run it on a phone or in a browser, please post the numbers on
+If you can run it on a phone, please post the numbers on
 [issue 13](https://github.com/ghostlink-laboratories/ghostlink/issues/13).
