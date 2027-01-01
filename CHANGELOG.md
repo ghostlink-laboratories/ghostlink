@@ -4,6 +4,10 @@ Notable changes to GhostLink. The format follows [Keep a Changelog](https://keep
 
 ## Unreleased
 
+### Added
+
+- An experiment: the login statement in Noir, proved with WHIR instead of Groth16, with tests against the shared values and timings. Nothing uses it yet. See [experiments/noir-login](experiments/noir-login/README.md).
+
 ### Security
 
 - The documentation now warns that every proof relies on BN254, which the Ethereum Foundation [advises treating as insecure](https://blog.ethereum.org/en/2026/12/06/bn254-security-warning) since 6 December 2026. This affects every release so far. No code changed. The ceremony and mainnet are on hold until it is [replaced](https://github.com/ghostlink-laboratories/ghostlink/issues/11).

@@ -17,6 +17,10 @@ record the numbers with the device names. The private benchmark UI is
 not distributed in this technology repository.
 rapidsnark-wasm is the planned fallback if a phone exceeds 5 s.
 
+A hash-based WHIR proof of the same login, which would replace this one, takes
+about 0.15 s natively on the same laptop and is about 290 KB. It is an experiment:
+see [`experiments/noir-login`](../experiments/noir-login/README.md).
+
 ## On-chain
 
 | Operation | Budget requested | Notes |
