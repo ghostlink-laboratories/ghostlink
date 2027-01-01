@@ -38,6 +38,7 @@ GhostLink lets people sign in to a site by proving something about their Solana 
 > [!WARNING]
 > **Experimental. Not for real funds.**
 >
+> - **The curve under our proofs is no longer considered safe.** Every proof here uses BN254, and the Ethereum Foundation [said on 6 December 2026](https://blog.ethereum.org/en/2026/12/06/bn254-security-warning) to treat it as insecure. If it breaks, anyone could forge a proof and sign in as someone else, or act as a pocket's owner. We are replacing it: [the plan, and where you can help](https://github.com/ghostlink-laboratories/ghostlink/issues/11).
 > - **No external security audit** has been done of the circuits, the programs or the SDK.
 > - **Development proving keys.** They come from a single-party setup, so whoever ran it could forge proofs.
 > - **Local and test networks only.** The code on `main` runs on a local validator out of the box. We run one [public demo on devnet](docs/DEPLOYMENTS.md#the-public-devnet-demo) for trying the sign-in with a test wallet. It is not a service to build on, and there is no mainnet deployment. You can [create your own](docs/DEPLOYMENTS.md) with your own program keys; the SDK and the services refuse public clusters without such a deployment manifest.
@@ -222,7 +223,7 @@ The [SDK guide](packages/sdk/README.md) covers each step, the errors and the opt
 
 ## How it works
 
-Proofs are Groth16 over BN254. The user's device makes them. A site's server checks a login off-chain; the Solana programs check pocket actions on-chain.
+Proofs are Groth16 over BN254, a curve we are [replacing](https://github.com/ghostlink-laboratories/ghostlink/issues/11). The user's device makes them. A site's server checks a login off-chain; the Solana programs check pocket actions on-chain.
 
 ```mermaid
 sequenceDiagram
@@ -295,7 +296,7 @@ pnpm test:package    # installs the archives into a clean project and checks the
 - [x] Spam-resistant root history and snapshot fees ([ADR 0005](docs/adr/0005-census-spam-resistance.md)); pinned oracle prices, rolling daily caps, revoke epochs and frozen-token recovery ([ADR 0006](docs/adr/0006-pocket-hardening.md))
 - [x] Trusted-setup [ceremony tooling](docs/CEREMONY.md), rehearsed end to end
 - [ ] npm releases with provenance ([release process](RELEASING.md))
-- [ ] Public phase-2 trusted-setup ceremony to replace the development keys
+- [ ] Replace BN254 in every proof ([the plan](https://github.com/ghostlink-laboratories/ghostlink/issues/11)). Until then there will be no trusted-setup ceremony and no mainnet
 - [ ] External security audit of the circuits, programs and SDK
 - [ ] Token-2022 support, more routes, copy-trading and DCA triggers
 - [ ] Python, Rust and Go clients ([help wanted](https://github.com/ghostlink-laboratories/ghostlink/labels/help%20wanted))

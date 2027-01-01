@@ -1,5 +1,8 @@
 # @ghostlink/verify
 
+> [!WARNING]
+> This package checks Groth16 proofs over BN254, a curve that is [no longer considered safe](https://blog.ethereum.org/en/2026/12/06/bn254-security-warning). Do not let a login it accepts guard anything of value. [The plan to replace it](https://github.com/ghostlink-laboratories/ghostlink/issues/11).
+
 Server-side verification of GhostLink login proofs. A backend checks that a zero-knowledge proof is valid, was made for **its** domain, makes the claims it asked for, and was built against tree roots it trusts. No transaction and no wallet address are involved.
 
 ```ts

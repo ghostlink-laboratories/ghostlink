@@ -2,6 +2,8 @@
 
 GhostLink is experimental software for local development and test networks. Its development proving keys come from a single-party setup, the code has not had an independent security audit, and nothing here is approved for real funds. Read the [threat model](docs/THREAT-MODEL.md) for the known limitations before you report.
 
+**Known issue: BN254.** All proofs use Groth16 over BN254, which the Ethereum Foundation [advises treating as insecure](https://blog.ethereum.org/en/2026/12/06/bn254-security-warning). A break would let an attacker forge login and owner proofs. Use test wallets and test tokens only. The replacement is discussed in the open in [issue 11](https://github.com/ghostlink-laboratories/ghostlink/issues/11), so you do not need to report this privately. Do report privately any way to forge a proof against this code.
+
 ## Reporting a vulnerability
 
 Report vulnerabilities privately. Never use a public issue, pull request or discussion.

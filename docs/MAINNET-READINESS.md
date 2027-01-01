@@ -1,6 +1,6 @@
 # Mainnet readiness and compatibility plan
 
-Status: development release, 2026-10-17. **Not approved for real funds.** This document defines the implementation and evidence needed for a release; planned entries are not shipped features. The public repository contains protocol code and integration documentation only. Product application code, design assets, credentials and internal handoffs remain private.
+Status: development release, 2026-10-17. **Not approved for real funds.** **Blocked on replacing BN254**, the curve under every proof, which is [no longer considered safe](https://blog.ethereum.org/en/2026/12/06/bn254-security-warning); see [the plan](https://github.com/ghostlink-laboratories/ghostlink/issues/11). Where this document asks for a ceremony, that now waits for the replacement. This document defines the implementation and evidence needed for a release; planned entries are not shipped features. The public repository contains protocol code and integration documentation only. Product application code, design assets, credentials and internal handoffs remain private.
 
 ## Product scope
 

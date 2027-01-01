@@ -1,5 +1,8 @@
 # Trusted-setup ceremony
 
+> [!WARNING]
+> **On hold.** These proofs use BN254, which is [no longer considered safe](https://blog.ethereum.org/en/2026/12/06/bn254-security-warning). A ceremony cannot fix that, so none will run on this curve. See [the plan to replace it](https://github.com/ghostlink-laboratories/ghostlink/issues/11). The rest of this page describes the tooling as built.
+
 GhostLink's proofs use Groth16, which needs a one-time setup for each circuit. Whoever knows the randomness behind a setup can forge proofs for it. A multi-party ceremony splits that randomness among many independent contributors, and forgery stays impossible as long as **one** of them destroyed their share. The repository's current keys come from `scripts/build-circuits.sh`, a single-party development setup that must never reach mainnet. No production ceremony has run yet; it is a release gate in [mainnet readiness](MAINNET-READINESS.md).
 
 The scripts in [`scripts/ceremony/`](../scripts/ceremony/) run the ceremony on Linux or WSL. `verify.sh` checks every step, and anyone can run it without trusting the coordinator.
