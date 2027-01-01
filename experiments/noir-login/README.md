@@ -61,7 +61,18 @@ Most of the WHIR time is not the proof: with `sha256` and 4 threads, loading the
 witness 0.22 s and proving 0.10 s. The key could be kept loaded between logins. The first login also downloads
 about 10.5 MB of WebAssembly before compression, plus the 1 MB key; today it downloads about 16 MB.
 
-The WebAssembly was not run through `wasm-opt`. The page we used is not in this repository yet.
+The WebAssembly was not run through `wasm-opt`.
+
+## Try it on your phone
+
+Open [ghostlink.software/speed](https://ghostlink.software/speed) and press **Start the test**. It makes the `sha256`
+proof five times with made-up inputs and shows the middle time, then can do the same for today's Groth16 proof. It needs
+no wallet and sends nothing back. Please post what you get, with your phone's model, on
+[issue 13](https://github.com/ghostlink-laboratories/ghostlink/issues/13).
+
+[`browser.js`](browser.js) is the script behind that page. It uses up to 4 threads and caps the WebAssembly memory at
+512 MB, because phones may refuse ProveKit's default of 4 GB. To host it yourself, serve it from a page with the headers
+`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
 
 ## What this does not tell us
 
@@ -69,6 +80,3 @@ The WebAssembly was not run through `wasm-opt`. The page we used is not in this 
 - **On-chain use.** A proof this size does not fit in a Solana transaction, so this helps sign-in, where a server
   checks the proof. `open_session_v2` checks the login proof on-chain and still needs another answer.
 - **Security.** We have not reviewed ProveKit, WHIR's parameters or this program.
-
-If you can run it on a phone, please post the numbers on
-[issue 13](https://github.com/ghostlink-laboratories/ghostlink/issues/13).
