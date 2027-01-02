@@ -50,16 +50,27 @@ working out the witness. Median of 6 runs, from key and inputs in memory to a fi
 
 | | 4 threads | 1 thread |
 | --- | --- | --- |
+| WHIR, `sha256`, sped up (below) | 0.27 s | 0.37 s |
 | WHIR, `sha256` | 0.58 s | 0.69 s |
 | WHIR, `skyscraper` | 0.62 s | 0.81 s |
 | Groth16 today, snarkjs | 0.57 s (uses all 20 threads) | 2.43 s |
 
-So on a fast laptop a user would notice no difference. On one thread WHIR is about three times faster, which is
-promising for phones.
+Most of the first version's time was not the proof: loading the key took 0.25 s, working out the witness 0.22 s and proving
+only 0.10 s. Three changes in `browser.js` halved the total, with ProveKit itself unchanged:
 
-Most of the WHIR time is not the proof: with `sha256` and 4 threads, loading the key takes 0.25 s, working out the
-witness 0.22 s and proving 0.10 s. The key could be kept loaded between logins. The first login also downloads
-about 10.5 MB of WebAssembly before compression, plus the 1 MB key; today it downloads about 16 MB.
+- **The key is packed with zstd instead of xz.** ProveKit's reader takes both, and zstd unpacks much faster. The file grows
+  from 1.0 MB to 1.2 MB. [`repack-key.mjs`](repack-key.mjs) converts it and checks that the contents are identical.
+- **The circuit is read out of the key once**, not on every login. It is the same each time. The first run still pays for it
+  and takes about 0.6 s.
+- **The witness is used directly.** `noir_js` compresses it, and the prover's input needs it unpacked again.
+
+A prover can make only one proof, so the key has to be loaded again for each login. Loading it ahead of time, for example
+while the wallet window is open, would leave about 0.20 s of waiting (measured on the same laptop, 4 threads). `browser.js`
+does not do that yet.
+
+We have not tried to speed up the Groth16 side, so this compares a tuned WHIR prover with the way the SDK proves today.
+
+The first login also downloads about 10.5 MB of WebAssembly before compression, plus the key; today it downloads about 16 MB.
 
 The WebAssembly was not run through `wasm-opt`.
 
@@ -80,7 +91,7 @@ no wallet and sends nothing back. Please post what you get, with your phone's mo
 | --- | --- | --- | --- | --- |
 | Samsung Galaxy S24 | Brave (Chrome 159), 4 threads | 0.95 s | 1.83 s | 2 January 2027 |
 
-On the S24 the first WHIR run took 1.14 s. Of the 0.95 s, loading the key took 0.41 s, working out the witness 0.34 s
+These S24 times are from before the speed-up above. The first WHIR run took 1.14 s. Of the 0.95 s, loading the key took 0.41 s, working out the witness 0.34 s
 and proving 0.20 s. Checking the proof took 0.08 s. Its battery was at 16%, which may have slowed it down.
 
 ## What this does not tell us
