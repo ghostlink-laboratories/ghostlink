@@ -55,7 +55,7 @@ working out the witness. Median of 6 runs, from key and inputs in memory to a fi
 | Groth16 today, snarkjs | 0.57 s (uses all 20 threads) | 2.43 s |
 
 So on a fast laptop a user would notice no difference. On one thread WHIR is about three times faster, which is
-promising for phones but is not a phone measurement.
+promising for phones.
 
 Most of the WHIR time is not the proof: with `sha256` and 4 threads, loading the key takes 0.25 s, working out the
 witness 0.22 s and proving 0.10 s. The key could be kept loaded between logins. The first login also downloads
@@ -74,9 +74,18 @@ no wallet and sends nothing back. Please post what you get, with your phone's mo
 512 MB, because phones may refuse ProveKit's default of 4 GB. To host it yourself, serve it from a page with the headers
 `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
 
+### Results so far
+
+| Phone | Browser | New proof (WHIR) | Today's proof (Groth16) | Date |
+| --- | --- | --- | --- | --- |
+| Samsung Galaxy S24 | Brave (Chrome 159), 4 threads | 0.95 s | 1.83 s | 2 January 2027 |
+
+On the S24 the first WHIR run took 1.14 s. Of the 0.95 s, loading the key took 0.41 s, working out the witness 0.34 s
+and proving 0.20 s. Checking the proof took 0.08 s. Its battery was at 16%, which may have slowed it down.
+
 ## What this does not tell us
 
-- **Phones.** Nobody has measured one yet.
+- **Other phones.** One recent high-end Android is not enough. We still need an iPhone and a cheaper or older Android.
 - **On-chain use.** A proof this size does not fit in a Solana transaction, so this helps sign-in, where a server
   checks the proof. `open_session_v2` checks the login proof on-chain and still needs another answer.
 - **Security.** We have not reviewed ProveKit, WHIR's parameters or this program.
